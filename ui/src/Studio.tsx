@@ -8,6 +8,7 @@ import ImportDoc, { importProgress, importStatus, type Import } from './ImportDo
 import { stateColor } from './draw'
 import { profile } from './instrument'
 import ProgressView from './Progress'
+import { partColor, partSwatch } from './theme'
 import { LessonView, marksOf, ON_TIME_MS, ReportView } from './Review'
 import { jamSongTime, type CommandResult, type JamTag, type SessionTake, type Telemetry } from './telemetry'
 
@@ -411,7 +412,8 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
               onSaved={() => { setPartVersion((v) => v + 1); load(song.song_id) }}
               toolbar={drill
                 ? <button className="tool" onClick={() => setTarget({ kind: 'song' })} disabled={playing}>‹ Back to the song</button>
-                : <label className="inline">Part<select value={trackId} onChange={(e) => setTrackId(e.target.value)} disabled={playing || !parts.length}>
+                : <label className="inline">Part{shown && <span className="part-swatch" aria-hidden
+                    style={{ background: partColor(partSwatch(shown.instrument, shown.track_id)) }} />}<select value={trackId} onChange={(e) => setTrackId(e.target.value)} disabled={playing || !parts.length}>
                     {parts.map((t) => <option key={t.track_id} value={t.track_id}>
                       {partName(t)} ({t.notes} notes{t.provenance === 'human_verified' ? ', checked' : ''})</option>)}
                   </select></label>} />

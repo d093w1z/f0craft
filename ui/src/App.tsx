@@ -4,6 +4,7 @@ import { drawFretboard, drawHarp, drawKeyboard, expectedAt, drawPitchScope, draw
          type ScopePoint, SCOPE_SECONDS } from './draw'
 import { chordName, guitarPositions, HARP_KEYS, harpTab, noteName, profile, PROFILES } from './instrument'
 import Studio from './Studio'
+import { currentTheme, setTheme, THEMES, type ThemeName } from './theme'
 import { connect, epochMs, jamSongTime, type Calibration, type CommandResult, type Harmonica, type InstrumentKind,
          type SessionTake, type Telemetry } from './telemetry'
 
@@ -292,7 +293,7 @@ export default function App() {
             aria-label={instrument.kind === 'harmonica' ? 'Pitch relative to the reed, last six seconds' : 'Pitch over the last six seconds'} />
         </div>
         <canvas ref={keyboardEl} className={`map ${instrument.kind}`} aria-label={MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard} />
-        <p className="hint">{MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard}.{instrument.kind === 'keyboard' ? ' While the Studio plays a part, the key to play now is marked in rose and the next one dashed.' : ' The Studio shows the same note while you play along.'}</p>
+        <p className="hint">{MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard}.{instrument.kind === 'keyboard' ? ' While the Studio plays a part, the key to play now is filled in blue and the next one dashed.' : ' The Studio shows the same note while you play along.'}</p>
       </section>
 
       <Studio hidden={view !== 'studio'} connected={connected} panel={panel} latest={latest} instrument={instrument} send={send}
@@ -322,7 +323,21 @@ export default function App() {
           <p className="hint">Start the engine with <code>./build/engine-rt/f0craft-rt</code> and the library with
             <code> uv run python -m api.main</code>. The instrument above sets how the engine listens.</p>
         </div>
+        <Appearance />
       </section>
+    </div>
+  )
+}
+
+function Appearance() {
+  const [name, setName] = useState<ThemeName>(currentTheme)
+  return (
+    <div className="setup-col">
+      <h2>Appearance</h2>
+      <label className="inline">Theme<select value={name} onChange={(e) => { const t = e.target.value as ThemeName; setTheme(t); setName(t) }}>
+        {THEMES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+      </select></label>
+      <p className="hint">High contrast pushes text, lines and the grid further apart, for bright rooms or tired eyes.</p>
     </div>
   )
 }

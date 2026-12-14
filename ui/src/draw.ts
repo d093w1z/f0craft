@@ -1,10 +1,10 @@
 // Canvas renderers for the keyboard, the pitch scope and the harmonica bend scope. Called from
 // one requestAnimationFrame loop with the latest telemetry; no React involvement per frame.
+import { theme } from './theme'
 import { GUITAR, GUITAR_FRETS, HARP_BLOW, HARP_DRAW, harpOffset, NOTE, noteName } from './instrument'
 import type { AudioInput, Harmonica, Telemetry } from './telemetry'
 
 const FONT = '"Atkinson Hyperlegible", system-ui, sans-serif'
-const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 
 export function fit(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
   const dpr = window.devicePixelRatio || 1
@@ -34,19 +34,19 @@ export function drawKeyboard(canvas: HTMLCanvasElement, notes: Telemetry['active
   const held = new Map(notes.map((n) => [n.note, n.velocity]))
   const whites = Array.from({ length: HIGH - LOW + 1 }, (_, i) => LOW + i).filter((n) => !isBlack(n))
   const kw = w / whites.length
-  const on = css('--stable')
+  const on = theme['pitch-stable']
   ctx.clearRect(0, 0, w, h)
 
   const pos = new Map<number, number>()
   whites.forEach((n, i) => {
     pos.set(n, i * kw)
     const v = held.get(n)
-    ctx.fillStyle = v ? on : css('--key-white')
+    ctx.fillStyle = v ? on : theme['key-white']
     ctx.globalAlpha = v ? 0.35 + (0.65 * v) / 127 : 1
     ctx.fillRect(i * kw + 0.5, 0, kw - 1, h)
     ctx.globalAlpha = 1
     if (n % 12 === 0) {
-      ctx.fillStyle = css('--muted')
+      ctx.fillStyle = theme['text-muted']
       ctx.font = `${Math.min(11, kw * 0.8)}px ${FONT}`
       ctx.textAlign = 'center'
       ctx.fillText(`C${n / 12 - 1}`, i * kw + kw / 2, h - 6)
@@ -56,7 +56,7 @@ export function drawKeyboard(canvas: HTMLCanvasElement, notes: Telemetry['active
     if (!isBlack(n)) continue
     const x = pos.get(n - 1)! + kw * 0.68
     const v = held.get(n)
-    ctx.fillStyle = v ? on : css('--key-black')
+    ctx.fillStyle = v ? on : theme['key-black']
     ctx.globalAlpha = v ? 0.45 + (0.55 * v) / 127 : 1
     ctx.fillRect(x, 0, kw * 0.64, h * 0.62)
     ctx.globalAlpha = 1
@@ -66,7 +66,7 @@ export function drawKeyboard(canvas: HTMLCanvasElement, notes: Telemetry['active
     return { x: black ? pos.get(n - 1)! + kw * 0.68 : pos.get(n)!, w: black ? kw * 0.64 : kw, h: black ? h * 0.62 : h }
   }
   const inRange = (n: number) => n >= LOW && n <= HIGH
-  ctx.strokeStyle = css('--muted')
+  ctx.strokeStyle = theme['text-muted']
   ctx.lineWidth = 2
   ctx.setLineDash([4, 3])
   for (const n of expected.next.filter((n) => inRange(n) && !expected.now.includes(n))) {
@@ -76,18 +76,18 @@ export function drawKeyboard(canvas: HTMLCanvasElement, notes: Telemetry['active
   ctx.setLineDash([])
   for (const n of expected.now.filter(inRange)) {
     const k = key(n)
-    ctx.fillStyle = css('--bend')
+    ctx.fillStyle = theme['accent-select']
     ctx.globalAlpha = 0.3
     ctx.fillRect(k.x + 1, 0, k.w - 2, k.h)
     ctx.globalAlpha = 1
     ctx.fillRect(k.x + 1, 0, k.w - 2, 6)
-    ctx.strokeStyle = css('--bend')
+    ctx.strokeStyle = theme['accent-select']
     ctx.lineWidth = 2
     ctx.strokeRect(k.x + 2, 1, k.w - 4, k.h - 3)
   }
   if (heard !== null && inRange(heard)) {
     const k = key(heard)
-    ctx.strokeStyle = css('--vibrato')
+    ctx.strokeStyle = theme['pitch-stable']
     ctx.lineWidth = 3
     ctx.strokeRect(k.x + 1.5, 1.5, k.w - 3, k.h - 3)
   }
@@ -131,19 +131,19 @@ export function drawPitchScope(canvas: HTMLCanvasElement, pts: PitchPoint[], bar
   ctx.textBaseline = 'middle'
   for (let m = Math.ceil(lo); m <= Math.floor(hi); m++) {
     const natural = ![1, 3, 6, 8, 10].includes(m % 12)
-    ctx.strokeStyle = css(m % 12 === 0 ? '--lane' : '--lane-faint')
+    ctx.strokeStyle = m % 12 === 0 ? theme['grid-bar'] : theme['grid-beat']
     ctx.lineWidth = 1
     ctx.beginPath()
     ctx.moveTo(gutter, y(m))
     ctx.lineTo(w, y(m))
     ctx.stroke()
     if (natural && (laneH >= 9 || m % 12 === 0)) {
-      ctx.fillStyle = css('--muted')
+      ctx.fillStyle = theme['text-muted']
       ctx.fillText(noteName(m), gutter - 8, y(m))
     }
   }
 
-  ctx.fillStyle = css('--stable')
+  ctx.fillStyle = theme['pitch-stable']
   for (const b of bars) {
     const end = b.off ?? now
     if (end < from) continue
@@ -186,14 +186,14 @@ export function scopeValue(a: AudioInput | null): number | null {
 }
 
 export function stateColor(state: string): string {
-  if (state === 'vibrato') return css('--vibrato')
-  if (state === 'bend' || state === 'bend_hold') return css('--bend')
-  if (state === 'stable') return css('--stable')
-  return css('--muted')
+  if (state === 'vibrato') return theme['pitch-vibrato']
+  if (state === 'bend' || state === 'bend_hold') return theme['pitch-bend']
+  if (state === 'stable') return theme['pitch-stable']
+  return theme['text-muted']
 }
 
 // The maps light the heard note even while it settles; the scopes keep grey for transitions.
-const litColor = (state: string) => (state === 'transition' || state === 'unpitched' ? css('--stable') : stateColor(state))
+const litColor = (state: string) => (state === 'transition' || state === 'unpitched' ? theme['pitch-stable'] : stateColor(state))
 
 export function drawScope(canvas: HTMLCanvasElement, pts: ScopePoint[], now: number) {
   const ctx = fit(canvas)
@@ -208,14 +208,14 @@ export function drawScope(canvas: HTMLCanvasElement, pts: ScopePoint[], now: num
   ctx.textBaseline = 'middle'
   for (const lane of LANES) {
     const whole = lane.cents % 100 === 0
-    ctx.strokeStyle = css(whole ? '--lane' : '--lane-faint')
+    ctx.strokeStyle = whole ? theme['grid-bar'] : theme['grid-beat']
     ctx.lineWidth = 1
     ctx.setLineDash(whole ? [] : [4, 6])
     ctx.beginPath()
     ctx.moveTo(gutter, y(lane.cents))
     ctx.lineTo(w, y(lane.cents))
     ctx.stroke()
-    ctx.fillStyle = css('--muted')
+    ctx.fillStyle = theme['text-muted']
     ctx.fillText(lane.label, gutter - 8, y(lane.cents))
   }
   ctx.setLineDash([])
@@ -235,7 +235,7 @@ export function drawScope(canvas: HTMLCanvasElement, pts: ScopePoint[], now: num
   // Hole label where each note starts.
   ctx.textAlign = 'left'
   ctx.textBaseline = 'bottom'
-  ctx.fillStyle = css('--ink')
+  ctx.fillStyle = theme['text-primary']
   for (const p of pts) {
     const id = p.y === null || p.hole === null ? null : `${p.breath === 'draw' ? '−' : ''}${p.hole}`
     if (id && id !== lastHole && p.y !== null) ctx.fillText(id, x(p.t) + 4, y(p.y) - 6)
@@ -261,7 +261,7 @@ export function drawHarp(canvas: HTMLCanvasElement, key: string, h: Harmonica | 
 
   for (let i = 0; i < 10; i++) {
     const x = i * cw, hole = i + 1
-    ctx.fillStyle = css('--muted')
+    ctx.fillStyle = theme['text-muted']
     ctx.font = `13px ${FONT}`
     ctx.fillText(String(hole), x + cw / 2, top.num + 11)
     for (const breath of ['blow', 'draw'] as const) {
@@ -269,9 +269,9 @@ export function drawHarp(canvas: HTMLCanvasElement, key: string, h: Harmonica | 
       const reed = (breath === 'blow' ? HARP_BLOW : HARP_DRAW)[i] + off
       const other = (breath === 'blow' ? HARP_DRAW : HARP_BLOW)[i] + off
       const on = h?.hole === hole && h.breath === breath
-      ctx.fillStyle = on && h!.bend_semitones === 0 ? lit : css('--lane-faint')
+      ctx.fillStyle = on && h!.bend_semitones === 0 ? lit : theme['surface-raised']
       ctx.fillRect(x + 2, y + 2, cw - 4, row - 4)
-      ctx.fillStyle = on && h!.bend_semitones === 0 ? css('--bg') : css('--ink')
+      ctx.fillStyle = on && h!.bend_semitones === 0 ? theme['surface-app'] : theme['text-primary']
       ctx.font = `${Math.min(15, cw / 3.2)}px ${FONT}`
       ctx.fillText(noteName(reed), x + cw / 2, y + row / 2)
       if (on && h!.bend_semitones !== 0) {
@@ -285,7 +285,7 @@ export function drawHarp(canvas: HTMLCanvasElement, key: string, h: Harmonica | 
       for (let b = 1; b <= depth; b++) {
         const bx = x + (cw * b) / (depth + 1)
         const reached = on && -h!.bend_semitones === b
-        ctx.fillStyle = reached ? lit : css('--lane')
+        ctx.fillStyle = reached ? lit : theme['border-subtle']
         ctx.beginPath()
         ctx.arc(bx, sy + strip / 2, reached ? 6 : 4, 0, Math.PI * 2)
         ctx.fill()
@@ -310,24 +310,24 @@ export function drawFretboard(canvas: HTMLCanvasElement, heard: number | null, s
   const fx = (f: number) => (f === 0 ? nut / 2 : nut + (f - 0.5) * fw) // middle of the fret space
   ctx.clearRect(0, 0, w, h)
 
-  ctx.fillStyle = css('--lane-faint')
+  ctx.fillStyle = theme['surface-raised']
   for (const f of INLAYS) {
     ctx.beginPath(); ctx.arc(fx(f), sy(2.5), 5, 0, Math.PI * 2); ctx.fill()
   }
   for (const y of [sy(1.5), sy(3.5)]) { ctx.beginPath(); ctx.arc(fx(12), y, 5, 0, Math.PI * 2); ctx.fill() }
-  ctx.strokeStyle = css('--lane')
+  ctx.strokeStyle = theme['border-subtle']
   for (let f = 0; f <= GUITAR_FRETS; f++) {
     ctx.lineWidth = f === 0 ? 4 : 1
     ctx.beginPath(); ctx.moveTo(nut + f * fw, sy(0)); ctx.lineTo(nut + f * fw, sy(5)); ctx.stroke()
   }
-  ctx.strokeStyle = css('--muted')
+  ctx.strokeStyle = theme['text-muted']
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   GUITAR.forEach((_, s) => {
     ctx.lineWidth = 1 + s * 0.35
     ctx.beginPath(); ctx.moveTo(nut, sy(s)); ctx.lineTo(w, sy(s)); ctx.stroke()
   })
-  ctx.fillStyle = css('--muted')
+  ctx.fillStyle = theme['text-muted']
   ctx.font = `11px ${FONT}`
   for (let f = 0; f <= GUITAR_FRETS; f++) if (f === 0 || INLAYS.includes(f) || f === 12) ctx.fillText(String(f), fx(f), h - foot / 2)
 
@@ -339,7 +339,7 @@ export function drawFretboard(canvas: HTMLCanvasElement, heard: number | null, s
     if (f < 0 || f > GUITAR_FRETS) return
     ctx.fillStyle = litColor(state)
     ctx.beginPath(); ctx.arc(fx(f), sy(s), r, 0, Math.PI * 2); ctx.fill()
-    ctx.fillStyle = css('--bg')
+    ctx.fillStyle = theme['surface-app']
     ctx.fillText(NOTE[((heard % 12) + 12) % 12], fx(f), sy(s) + 0.5)
   })
 }

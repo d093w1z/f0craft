@@ -56,8 +56,8 @@ export function ReportView({ r, audio }: { r: Report; audio: boolean }) {
           return <span key={i} className={m} title={`${noteName(n.pitch_midi)} at ${n.ref_start_sec.toFixed(1)} s: ${what}`} />
         })}
       </div>
-      <p className="legend"><span className="hit" /> on time <span className="early" /> early <span className="late" /> late
-        <span className="missed" /> missed. The same marks are drawn on the part above.</p>
+      <p className="legend"><i><span className="hit" /> on time</i> <i><span className="early" /> early</i> <i><span className="late" /> late</i>
+        <i><span className="missed" /> missed.</i> The same marks are drawn on the part above.</p>
     </>
   )
 }

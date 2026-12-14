@@ -8,6 +8,7 @@ import { api } from './api'
 import type { Instrument } from './App'
 import { guitarSpot, harpTabFor, noteName, parseChord } from './instrument'
 import { jamSongTime, type Telemetry } from './telemetry'
+import { partColor, partSwatch, theme, useThemeVersion } from './theme'
 
 export type Note = { note_id: string; pitch_midi: number; start_sec: number; duration_sec: number; cents_offset: number;
                      confidence: number; source: string; velocity?: number | null; pitch_contour?: unknown[] | null;
@@ -29,7 +30,6 @@ const HEAD = 156, KEYS = 34, RULER = 26, WAVE = 60, SECTIONS = 26, CHORDS = 30, 
 const SNAPS: Record<string, number> = { Beat: 1, '1/8': 2, '1/16': 4, Off: 0 }  // subdivisions of a beat
 const EDITED = { source: 'human_edit', confidence: 1 }
 const FONT = '"Atkinson Hyperlegible", system-ui, sans-serif'
-const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 const clock = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`
 const BLACK = [1, 3, 6, 8, 10]
 let nextId = 0
@@ -73,6 +73,8 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
   const playhead = useRef<HTMLDivElement>(null)
   const drag = useRef<{ id: string; mode: 'move' | 'resize'; x: number; y: number; orig: Note; before: Draft } | null>(null)
   const brace = useRef<{ t: number; x: number } | null>(null)
+  useThemeVersion()  // redraw in the new colours when the theme changes
+  const hue = partSwatch(part.instrument, part.track_id)
 
   useEffect(() => { setDraft(pick(part)); setUndo([]); setRedo([]); setSel(null) }, [part])
   useEffect(() => {
@@ -157,25 +159,43 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.font = `12px ${FONT}`
     ctx.textBaseline = 'middle'
-    const col = { bg: css('--bg'), panel: css('--panel'), head: css('--panel-2'), line: css('--lane'), faint: css('--lane-faint'),
-                  ink: css('--ink'), muted: css('--muted'), brass: css('--stable'), cyan: css('--vibrato'), rose: css('--bend'),
-                  wave: css('--wave') }
+    const col = { lane: theme['surface-lane'], panel: theme['surface-panel'], head: theme['surface-raised'], line: theme['border-subtle'],
+                  strong: theme['border-strong'], ink: theme['text-primary'], muted: theme['text-muted'], select: theme['accent-select'],
+                  early: theme['take-early'], late: theme['take-late'], wave: theme['wave'], loop: theme['loop-region'],
+                  bar: theme['grid-bar'], beat: theme['grid-beat'], sub: theme['grid-sub'], shade: theme['grid-shade'],
+                  onNote: theme['key-label'], error: theme['text-error'],
+                  note: partColor(hue), noteTint: partColor(hue, 'tint') }
     const t0 = T(HEAD), t1 = T(w)
     const inView = (a: number, b: number) => b >= t0 && a <= t1
 
     // Bars and beats where they were detected, else a tempo grid, else seconds.
-    const grid = (yTop: number, yBot: number, strongC: string, weakC: string) => {
-      const line = (t: number, strong: boolean) => {
-        const x = Math.round(X(t))
+    // Bars brighter than beats, beats than subdivisions (shown once a beat is 48px wide), and
+    // every other bar shaded so the place is kept when zoomed out (THEMING §2).
+    const grid = (yTop: number, yBot: number) => {
+      const times: [number, boolean][] = beats.length
+        ? beats.filter((b) => b.time_sec >= t0 - 4 && b.time_sec <= t1 + 4).map((b) => [b.time_sec, b.is_downbeat])
+        : Array.from({ length: Math.max(0, Math.ceil((t1 - t0) / (beatLen || 1)) + 2) }, (_, k) => {
+            const i = Math.max(0, Math.floor(t0 / (beatLen || 1))) + k
+            return [i * (beatLen || 1), beatLen ? i % 4 === 0 : true] as [number, boolean]
+          })
+      const xs = (t: number) => Math.round(X(t))
+      let barNo = beats.length ? beats.filter((b) => b.time_sec < (times[0]?.[0] ?? 0) && b.is_downbeat).length : 0
+      times.forEach(([t, down], i) => {
+        if (down) barNo++
+        const next = times[i + 1]?.[0]
+        if (down && barNo % 2 === 0) {
+          const end = times.slice(i + 1).find(([, d]) => d)?.[0] ?? t1
+          ctx.fillStyle = col.shade; ctx.fillRect(Math.max(HEAD, xs(t)), yTop, Math.max(0, xs(end) - Math.max(HEAD, xs(t))), yBot - yTop)
+        }
+        if (next !== undefined && (next - t) * pps >= 48) {
+          ctx.fillStyle = col.sub
+          for (let k = 1; k < 4; k++) { const x = xs(t + ((next - t) * k) / 4); if (x >= HEAD && x <= w) ctx.fillRect(x, yTop, 1, yBot - yTop) }
+        }
+        const x = xs(t)
         if (x < HEAD || x > w) return
-        ctx.fillStyle = strong ? strongC : weakC
+        ctx.fillStyle = down ? col.bar : col.beat
         ctx.fillRect(x, yTop, 1, yBot - yTop)
-      }
-      if (beats.length) for (const b of beats) { if (b.time_sec >= t0 - 1 && b.time_sec <= t1 + 1) line(b.time_sec, b.is_downbeat) }
-      else {
-        const step = beatLen || 1
-        for (let i = Math.max(0, Math.floor(t0 / step)); i * step <= t1 + step; i++) line(i * step, beatLen ? i % 4 === 0 : true)
-      }
+      })
     }
     const round = (x: number, y: number, ww: number, hh: number, r = 3) => {
       ctx.beginPath(); ctx.roundRect(x, y, Math.max(2, ww), hh, Math.min(r, ww / 2)); ctx.fill()
@@ -185,36 +205,40 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
       ctx.fillStyle = color; ctx.fillText(text, Math.max(x0, HEAD) + 6, y); ctx.restore()
     }
 
-    ctx.fillStyle = col.bg
+    ctx.fillStyle = col.lane
     ctx.fillRect(0, 0, w, h)
 
     // Piano roll and tablature, under the fixed top lanes.
     ctx.save()
     ctx.beginPath(); ctx.rect(HEAD, topH, w - HEAD, h - topH); ctx.clip()
     for (let p = lo; p <= hi; p++) {
-      if (BLACK.includes(p % 12)) { ctx.fillStyle = 'rgba(0,0,0,0.16)'; ctx.fillRect(HEAD, Y(p), w - HEAD, ROW) }
-      if (p % 12 === 0) { ctx.fillStyle = col.faint; ctx.fillRect(HEAD, Y(p) + ROW - 1, w - HEAD, 1) }
+      if (BLACK.includes(p % 12)) { ctx.fillStyle = theme['row-black']; ctx.fillRect(HEAD, Y(p), w - HEAD, ROW) }
+      if (p % 12 === 0) { ctx.fillStyle = col.beat; ctx.fillRect(HEAD, Y(p) + ROW - 1, w - HEAD, 1) }
     }
-    grid(topH, h, col.line, col.faint)
+    grid(topH, h)
     for (const n of draft.notes) {
       if (!inView(n.start_sec, n.start_sec + n.duration_sec)) continue
       const x0 = X(n.start_sec), ww = Math.max(4, n.duration_sec * pps - 1), y = Y(n.pitch_midi)
       if (y < topH - ROW || y > h) continue
       const mark = marks?.get(n.note_id)
       const edited = n.source === 'human_edit'
-      ctx.globalAlpha = mark === 'missed' ? 0.3 : edited ? 1 : 0.4 + 0.6 * n.confidence  // paler: the analysis was less sure
-      ctx.fillStyle = edited ? col.cyan : col.brass
+      // The part's colour (a note is one row, so all header: THEMING's darker body would fall
+      // under 3:1 on the lane); paler where the analysis was less sure. Your own notes are solid
+      // with a pale line along the top.
+      ctx.globalAlpha = mark === 'missed' ? 0.3 : edited ? 1 : 0.4 + 0.6 * n.confidence
+      ctx.fillStyle = col.note
       round(x0, y + 1, ww, ROW - 2)
+      if (edited) { ctx.fillStyle = col.noteTint; ctx.fillRect(x0 + 1, y + 1, Math.max(2, ww - 2), 2) }
       ctx.globalAlpha = 1
       if (mark === 'missed') {
-        ctx.strokeStyle = col.rose; ctx.lineWidth = 1.5; ctx.setLineDash([3, 2])
+        ctx.strokeStyle = col.late; ctx.lineWidth = 1.5; ctx.setLineDash([3, 2])
         ctx.strokeRect(x0 + 0.5, y + 1.5, ww - 1, ROW - 3); ctx.setLineDash([])
-      } else if (mark === 'early' || mark === 'late') {
-        ctx.fillStyle = mark === 'early' ? col.cyan : col.rose
+      } else if (mark === 'early' || mark === 'late') {  // a tick before the note (early) or after it (late)
+        ctx.fillStyle = mark === 'early' ? col.early : col.late
         ctx.fillRect(mark === 'early' ? x0 - 3 : x0 + ww, y + 2, 3, ROW - 4)
       }
-      if (sel?.id === n.note_id) { ctx.strokeStyle = col.ink; ctx.lineWidth = 2; ctx.strokeRect(x0 - 1, y, ww + 2, ROW) }
-      if (ww > 30) label(noteName(n.pitch_midi), x0, x0 + ww, y + ROW / 2 + 0.5, col.bg)
+      if (sel?.id === n.note_id) { ctx.strokeStyle = col.select; ctx.lineWidth = 2; ctx.strokeRect(x0 - 1, y, ww + 2, ROW) }
+      if (ww > 30) label(noteName(n.pitch_midi), x0, x0 + ww, y + ROW / 2 + 0.5, col.onNote)
     }
     const tabTop = topH + rollH - view.y
     if (tab) {
@@ -225,7 +249,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
         for (const n of draft.notes) {
           if (!inView(n.start_sec, n.start_sec)) continue
           const t = harpTabFor(n.pitch_midi, instrument.key)
-          ctx.fillStyle = t ? col.ink : col.rose
+          ctx.fillStyle = t ? col.ink : col.error
           ctx.fillText(t ?? '×', X(n.start_sec), tabTop + tab / 2)
         }
       } else {
@@ -249,7 +273,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
 
     // Fixed lanes: ruler, recording, sections, chords.
     ctx.fillStyle = col.panel; ctx.fillRect(HEAD, 0, w - HEAD, topH)
-    grid(RULER, topH, col.line, col.faint)
+    grid(RULER, topH)
     if (peaks) {
       ctx.fillStyle = col.wave
       const mid = RULER + WAVE / 2
@@ -263,19 +287,20 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     }
     draft.sections.forEach((s, i) => {
       if (!inView(s.start_sec, s.end_sec)) return
-      ctx.fillStyle = i % 2 ? col.faint : col.line
+      ctx.fillStyle = i % 2 ? col.head : col.line
       round(X(s.start_sec) + 1, secTop + 3, X(s.end_sec) - X(s.start_sec) - 2, SECTIONS - 6)
-      if (sel?.id === s.section_id) { ctx.strokeStyle = col.ink; ctx.lineWidth = 2; ctx.strokeRect(X(s.start_sec), secTop + 2, X(s.end_sec) - X(s.start_sec), SECTIONS - 4) }
+      if (sel?.id === s.section_id) { ctx.strokeStyle = col.select; ctx.lineWidth = 2; ctx.strokeRect(X(s.start_sec), secTop + 2, X(s.end_sec) - X(s.start_sec), SECTIONS - 4) }
       label(s.label || 'section', X(s.start_sec), X(s.end_sec), secTop + SECTIONS / 2, col.ink)
     })
     for (const ch of draft.chords) {
       if (!inView(ch.start_sec, ch.end_sec)) continue
       const edited = ch.source === 'human_edit'
-      ctx.globalAlpha = edited ? 0.9 : 0.25 + 0.6 * ch.confidence
-      ctx.fillStyle = edited ? col.cyan : col.brass
+      ctx.globalAlpha = edited ? 1 : 0.3 + 0.7 * ch.confidence  // paler: the analysis was less sure
+      ctx.fillStyle = col.strong
       round(X(ch.start_sec) + 1, chordTop + 3, X(ch.end_sec) - X(ch.start_sec) - 2, CHORDS - 6)
+      if (edited) { ctx.fillStyle = col.ink; ctx.fillRect(X(ch.start_sec) + 2, chordTop + 3, Math.max(2, X(ch.end_sec) - X(ch.start_sec) - 4), 2) }
       ctx.globalAlpha = 1
-      if (sel?.id === ch.chord_id) { ctx.strokeStyle = col.ink; ctx.lineWidth = 2; ctx.strokeRect(X(ch.start_sec), chordTop + 2, X(ch.end_sec) - X(ch.start_sec), CHORDS - 4) }
+      if (sel?.id === ch.chord_id) { ctx.strokeStyle = col.select; ctx.lineWidth = 2; ctx.strokeRect(X(ch.start_sec), chordTop + 2, X(ch.end_sec) - X(ch.start_sec), CHORDS - 4) }
       ctx.font = `bold 12px ${FONT}`
       label(ch.symbol, X(ch.start_sec), X(ch.end_sec), chordTop + CHORDS / 2, col.ink)
       ctx.font = `12px ${FONT}`
@@ -301,13 +326,14 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     // The loop brace, across every lane.
     if (loop.from > 0 || loop.to > 0) {
       const a = X(loop.from), b = loop.to > 0 ? X(loop.to) : null
-      ctx.fillStyle = col.cyan
       ctx.save(); ctx.beginPath(); ctx.rect(HEAD, 0, w - HEAD, h); ctx.clip()
       if (b !== null) {
-        ctx.globalAlpha = 0.08; ctx.fillRect(a, RULER, b - a, h - RULER)
+        ctx.fillStyle = col.loop; ctx.fillRect(a, RULER, b - a, h - RULER)
+        ctx.fillStyle = col.select
         ctx.globalAlpha = 0.85; ctx.fillRect(a, 2, b - a, 7)
         ctx.globalAlpha = 1; ctx.fillRect(b - 1, 0, 2, h)
       }
+      ctx.fillStyle = col.select
       ctx.globalAlpha = 1; ctx.fillRect(a - 1, 0, 2, h)
       ctx.beginPath(); ctx.moveTo(a - 6, 0); ctx.lineTo(a + 6, 0); ctx.lineTo(a, 8); ctx.fill()
       ctx.restore()
@@ -334,11 +360,12 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     ctx.save(); ctx.beginPath(); ctx.rect(0, topH, HEAD, h - topH); ctx.clip()
     for (let p = lo; p <= hi; p++) {
       const y = Y(p), black = BLACK.includes(p % 12)
-      ctx.fillStyle = black ? css('--key-black') : css('--key-white')
+      ctx.fillStyle = black ? theme['key-black'] : theme['key-white']
       ctx.fillRect(HEAD - KEYS, y, KEYS, ROW - (black ? 0 : 1))
-      if (p % 12 === 0) { ctx.fillStyle = col.bg; ctx.font = `10px ${FONT}`; ctx.fillText(noteName(p), HEAD - KEYS + 3, y + ROW / 2); ctx.font = `12px ${FONT}` }
+      if (p % 12 === 0) { ctx.fillStyle = col.onNote; ctx.font = `10px ${FONT}`; ctx.fillText(noteName(p), HEAD - KEYS + 3, y + ROW / 2); ctx.font = `12px ${FONT}` }
     }
     ctx.fillStyle = col.head; ctx.fillRect(0, topH, HEAD - KEYS, rollH)
+    ctx.fillStyle = col.note; ctx.fillRect(0, topH, 4, rollH)  // the part's colour
     ctx.fillStyle = col.ink; ctx.font = `bold 12px ${FONT}`
     ctx.fillText(partLabel.length > 18 ? `${partLabel.slice(0, 17)}…` : partLabel, 10, topH + 14)
     ctx.fillStyle = col.muted; ctx.font = `11px ${FONT}`
@@ -660,7 +687,7 @@ function Inspector({ sel, item, part, draft, readOnly, marks, status, setNote, s
         {!readOnly && <div><dt>Chords</dt><dd>{draft.chords.length}{weak ? <span className="muted">, {weak} uncertain</span> : null}</dd></div>}
         {!readOnly && <div><dt>Sections</dt><dd>{draft.sections.length}</dd></div>}
       </dl>
-      {marks && <p className="legend"><span className="hit" /> on time <span className="early" /> early <span className="late" /> late <span className="missed" /> missed</p>}
+      {marks && <p className="legend"><i><span className="hit" /> on time</i> <i><span className="early" /> early</i> <i><span className="late" /> late</i> <i><span className="missed" /> missed</i></p>}
       {!readOnly && <ul className="keys">
         <li><kbd>Space</kbd> play or stop</li>
         <li>Drag the ruler to loop a stretch</li>
