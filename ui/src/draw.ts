@@ -1,7 +1,7 @@
 // Canvas renderers for the keyboard, the pitch scope and the harmonica bend scope. Called from
 // one requestAnimationFrame loop with the latest telemetry; no React involvement per frame.
-import { noteName } from './instrument'
-import type { AudioInput, Telemetry } from './telemetry'
+import { GUITAR, GUITAR_FRETS, HARP_BLOW, HARP_DRAW, harpOffset, NOTE, noteName } from './instrument'
+import type { AudioInput, Harmonica, Telemetry } from './telemetry'
 
 const FONT = '"Atkinson Hyperlegible", system-ui, sans-serif'
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
@@ -157,6 +157,9 @@ export function stateColor(state: string): string {
   return css('--muted')
 }
 
+// The maps light the heard note even while it settles; the scopes keep grey for transitions.
+const litColor = (state: string) => (state === 'transition' || state === 'unpitched' ? css('--stable') : stateColor(state))
+
 export function drawScope(canvas: HTMLCanvasElement, pts: ScopePoint[], now: number) {
   const ctx = fit(canvas)
   const { width: w, height: h } = canvas.getBoundingClientRect()
@@ -203,4 +206,105 @@ export function drawScope(canvas: HTMLCanvasElement, pts: ScopePoint[], now: num
     if (id && id !== lastHole && p.y !== null) ctx.fillText(id, x(p.t) + 4, y(p.y) - 6)
     lastHole = id
   }
+}
+
+// --- Harmonica hole map: blow above, draw below, the bends each hole has beyond them ----------
+
+// Each hole bends on the side whose reed is higher, by one semitone less than the gap between
+// its reeds: draw 1-4 and 6, blow 8-10. The heard hole is lit, and so is the bend it reaches.
+export function drawHarp(canvas: HTMLCanvasElement, key: string, h: Harmonica | null) {
+  const ctx = fit(canvas)
+  const { width: w, height: hgt } = canvas.getBoundingClientRect()
+  const off = harpOffset(key)
+  const cw = w / 10
+  const strip = 18, row = (hgt - 2 * strip - 22) / 2
+  const top = { bend: 0, blow: strip, num: strip + row, draw: strip + row + 22, drawBend: strip + 2 * row + 22 }
+  ctx.clearRect(0, 0, w, hgt)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const lit = h ? litColor(h.state) : ''
+
+  for (let i = 0; i < 10; i++) {
+    const x = i * cw, hole = i + 1
+    ctx.fillStyle = css('--muted')
+    ctx.font = `13px ${FONT}`
+    ctx.fillText(String(hole), x + cw / 2, top.num + 11)
+    for (const breath of ['blow', 'draw'] as const) {
+      const y = breath === 'blow' ? top.blow : top.draw
+      const reed = (breath === 'blow' ? HARP_BLOW : HARP_DRAW)[i] + off
+      const other = (breath === 'blow' ? HARP_DRAW : HARP_BLOW)[i] + off
+      const on = h?.hole === hole && h.breath === breath
+      ctx.fillStyle = on && h!.bend_semitones === 0 ? lit : css('--lane-faint')
+      ctx.fillRect(x + 2, y + 2, cw - 4, row - 4)
+      ctx.fillStyle = on && h!.bend_semitones === 0 ? css('--bg') : css('--ink')
+      ctx.font = `${Math.min(15, cw / 3.2)}px ${FONT}`
+      ctx.fillText(noteName(reed), x + cw / 2, y + row / 2)
+      if (on && h!.bend_semitones !== 0) {
+        ctx.strokeStyle = lit
+        ctx.lineWidth = 2
+        ctx.strokeRect(x + 3, y + 3, cw - 6, row - 6)
+      }
+      // Bend slots: one per semitone, outward from the reed's row.
+      const depth = reed - other - 1
+      const sy = breath === 'blow' ? top.bend : top.drawBend
+      for (let b = 1; b <= depth; b++) {
+        const bx = x + (cw * b) / (depth + 1)
+        const reached = on && -h!.bend_semitones === b
+        ctx.fillStyle = reached ? lit : css('--lane')
+        ctx.beginPath()
+        ctx.arc(bx, sy + strip / 2, reached ? 6 : 4, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+  }
+}
+
+// --- Guitar fretboard: every place the heard note can be played -------------------------------
+
+const INLAYS = [3, 5, 7, 9, 15, 17, 19]
+
+// High E on top, as in tab. Frets are evenly spaced so the high ones stay readable.
+export function drawFretboard(canvas: HTMLCanvasElement, heard: number | null, state: string) {
+  const ctx = fit(canvas)
+  const { width: w, height: h } = canvas.getBoundingClientRect()
+  const nut = 30, foot = 18
+  const fw = (w - nut) / GUITAR_FRETS
+  const pad = 14
+  const gap = (h - foot - 2 * pad) / 5
+  const sy = (s: number) => pad + s * gap // s = 0 (string 1) .. 5
+  const fx = (f: number) => (f === 0 ? nut / 2 : nut + (f - 0.5) * fw) // middle of the fret space
+  ctx.clearRect(0, 0, w, h)
+
+  ctx.fillStyle = css('--lane-faint')
+  for (const f of INLAYS) {
+    ctx.beginPath(); ctx.arc(fx(f), sy(2.5), 5, 0, Math.PI * 2); ctx.fill()
+  }
+  for (const y of [sy(1.5), sy(3.5)]) { ctx.beginPath(); ctx.arc(fx(12), y, 5, 0, Math.PI * 2); ctx.fill() }
+  ctx.strokeStyle = css('--lane')
+  for (let f = 0; f <= GUITAR_FRETS; f++) {
+    ctx.lineWidth = f === 0 ? 4 : 1
+    ctx.beginPath(); ctx.moveTo(nut + f * fw, sy(0)); ctx.lineTo(nut + f * fw, sy(5)); ctx.stroke()
+  }
+  ctx.strokeStyle = css('--muted')
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  GUITAR.forEach((_, s) => {
+    ctx.lineWidth = 1 + s * 0.35
+    ctx.beginPath(); ctx.moveTo(nut, sy(s)); ctx.lineTo(w, sy(s)); ctx.stroke()
+  })
+  ctx.fillStyle = css('--muted')
+  ctx.font = `11px ${FONT}`
+  for (let f = 0; f <= GUITAR_FRETS; f++) if (f === 0 || INLAYS.includes(f) || f === 12) ctx.fillText(String(f), fx(f), h - foot / 2)
+
+  if (heard === null) return
+  const r = Math.min(11, gap / 2 - 1, fw / 2 - 1)
+  ctx.font = `bold ${Math.round(r * 0.95)}px ${FONT}`
+  GUITAR.forEach((open, s) => {
+    const f = heard - open
+    if (f < 0 || f > GUITAR_FRETS) return
+    ctx.fillStyle = litColor(state)
+    ctx.beginPath(); ctx.arc(fx(f), sy(s), r, 0, Math.PI * 2); ctx.fill()
+    ctx.fillStyle = css('--bg')
+    ctx.fillText(NOTE[((heard % 12) + 12) % 12], fx(f), sy(s) + 0.5)
+  })
 }

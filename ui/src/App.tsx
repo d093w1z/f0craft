@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from './api'
-import { drawKeyboard, drawPitchScope, drawScope, scopeValue, stateColor, type NoteBar, type PitchPoint,
+import { drawFretboard, drawHarp, drawKeyboard, drawPitchScope, drawScope, scopeValue, stateColor, type NoteBar, type PitchPoint,
          type ScopePoint, SCOPE_SECONDS } from './draw'
 import { chordName, guitarPositions, HARP_KEYS, harpTab, noteName, profile, PROFILES } from './instrument'
 import Practice from './Practice'
@@ -9,6 +9,12 @@ import { connect, epochMs, type Calibration, type CommandResult, type Harmonica,
 
 // ?probe=1: report when each MIDI note-on and pitch onset is drawn, for the latency gate.
 const PROBE = new URLSearchParams(location.search).has('probe')
+
+const MAP_LABEL: Partial<Record<InstrumentKind, string>> = {
+  keyboard: 'Keyboard: held keys, and the note being heard outlined',
+  harmonica: 'Harmonica holes: blow above, draw below, bends beyond; the note being heard lit',
+  guitar: 'Fretboard: every place the note being heard can be played',
+}
 
 export type Instrument = { kind: InstrumentKind; key: string }
 export type Panel = Pick<Telemetry, 'calibration' | 'transport_state' | 'song_time_sec' | 'stats' | 'jam' | 'audio_links'>
@@ -152,7 +158,11 @@ export default function App() {
         else drawPitchScope(scopeEl.current, pitchScope.current, [...bars.current.values()], now)
       }
       const heard = kind !== 'keyboard' && a?.pitched && a.midi_float !== null ? Math.round(a.midi_float) : null
-      if (keyboardEl.current) drawKeyboard(keyboardEl.current, notes, heard)
+      if (keyboardEl.current) {
+        if (kind === 'harmonica') drawHarp(keyboardEl.current, inst.current.key, a?.pitched ? a.harmonica : null)
+        else if (kind === 'guitar') drawFretboard(keyboardEl.current, heard, a?.harmonica?.state ?? 'stable')
+        else drawKeyboard(keyboardEl.current, notes, heard)
+      }
 
       const next = readoutFor(inst.current, t, (t?.active_midi_notes ?? []).map((n) => n.note))
       const sig = JSON.stringify(next)
@@ -254,7 +264,7 @@ export default function App() {
           aria-label={instrument.kind === 'harmonica' ? 'Pitch relative to the reed, last six seconds' : 'Pitch over the last six seconds'} />
       </section>
 
-      <canvas ref={keyboardEl} className="keyboard" aria-label="Keyboard: held keys, and the note being heard outlined" />
+      <canvas ref={keyboardEl} className={`map ${instrument.kind}`} aria-label={MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard} />
 
       <Practice connected={connected} panel={panel} latest={latest} instrument={instrument} send={send} take={take}
                 result={result} />

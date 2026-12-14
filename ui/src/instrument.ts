@@ -5,8 +5,13 @@ export const NOTE = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A
 export const noteName = (midi: number) => `${NOTE[((midi % 12) + 12) % 12]}${Math.floor(midi / 12) - 1}`
 
 export const HARP_KEYS = ['G', 'Ab', 'A', 'Bb', 'B', 'C', 'Db', 'D', 'Eb', 'E', 'F', 'F#']
-const GUITAR = [64, 59, 55, 50, 45, 40] // string 1 (high E) to 6
-const GUITAR_FRETS = 19
+export const GUITAR = [64, 59, 55, 50, 45, 40] // string 1 (high E) to 6
+export const GUITAR_FRETS = 19
+
+// Richter layout of a C harp, holes 1..10 (core/harmonica.py); other keys shift by harpOffset.
+export const HARP_BLOW = [60, 64, 67, 72, 76, 79, 84, 88, 91, 96]
+export const HARP_DRAW = [62, 67, 71, 74, 77, 81, 83, 86, 89, 93]
+export const harpOffset = (key: string) => HARP_KEYS.indexOf(key) - 5 // G is 5 below C ... F# 6 above
 
 export type Profile = {
   kind: InstrumentKind
