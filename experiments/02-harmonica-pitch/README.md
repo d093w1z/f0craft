@@ -43,14 +43,20 @@ paired with the tab tokens in order. So:
 
 If the number of notes found doesn't match the tab, the scorer lists where it heard notes.
 
-How notes are scored:
+The gate judges the tracker, not the player or the harp. A real take has no ground-truth
+pitch, so each frame is checked against an independent reference: f0 from the harmonic peaks
+(H1–H6) of an 85 ms FFT around the frame. How far each note is from the reed's nominal pitch
+(your intonation plus the reed's tuning) is reported per note but not gated. A flat reed, or
+a note that sags, doesn't fail the tracker.
 
-- **Steady notes:** against the reed's nominal pitch. `tuning_a4_hz = "auto"` estimates the
-  harp's tuning (often A=442) from the steady notes. A pitch two reeds share (G4 = 2 draw =
-  3 blow on a C harp) counts as correct on either reed.
+- **Steady notes:** must resolve to the labelled reed and be within ±25 c of the reference.
+  A pitch two reeds share (G4 = 2 draw = 3 blow on a C harp) counts as correct on either reed.
 - **Bends:** the scorer takes the longest stable stretch at least 50 cents below the natural
-  pitch as the held bend. Each bend, held or not, reports the deepest point reached. So
+  pitch as the held bend. It must resolve to the labelled hole/breath/depth and be within
+  ±30 c of the reference. Each bend, held or not, reports the deepest point reached, so
   practice takes are useful before a bend can be held.
+- **Tuning:** `tuning_a4_hz = "auto"` estimates the harp's tuning (often A=442) for the
+  intonation column.
 
 Differences from the spec:
 

@@ -14,6 +14,7 @@ scores its frames against ground truth.
 from __future__ import annotations
 
 import json
+import wave
 import os
 import subprocess
 import sys
@@ -220,3 +221,35 @@ def test_recordings_scorer_reports_incomplete_bend(tmp_path, exe):
     (note,) = rep["notes"]
     assert "no held bend found" in note["error"]
     assert -55 < note["deepest_cents"] < -25 and note["target_cents"] == -100.0
+
+
+def test_reference_follows_a_drifting_pitch():
+    sr = 48000
+    t = np.arange(int(1.5 * sr)) / sr
+    midi = 67.0 - 0.45 * t / t[-1]  # a 2-draw-like sag: G4 down 45 cents
+    phase = 2 * np.pi * np.cumsum(440 * 2 ** ((midi - 69) / 12)) / sr
+    x = sum(a * np.sin(k * phase) for k, a in [(1, 0.5), (2, 1.0), (3, 0.4), (4, 0.2)])
+    times = np.linspace(0.1, 1.4, 40)
+    ref = score_recordings.reference_midi(x, sr, times, 67.0)
+    truth = np.interp(times, t, midi)
+    assert np.max(np.abs(ref - truth)) * 100 < 2.0
+
+
+def test_recordings_scorer_catches_tracker_error(tmp_path, exe):
+    labels = labelled_set(tmp_path, TAKES)
+    cfg, takes = score_recordings.load_labels(labels)
+    frames = [score_recordings.analyze(exe, tk["path"], tk["key"]) for tk in takes]
+    for fr in frames:  # a tracker reading 40 cents sharp (still the right reed)
+        fr["frames"]["midi"] = [m and m + 0.40 for m in fr["frames"]["midi"]]
+    rep = score_recordings.score(cfg, takes, frames, [score_recordings.read_wav(tk["path"]) for tk in takes])
+    assert rep["steady"]["correct"] < 0.05
+    assert any(f.startswith("steady notes") for f in score_recordings.gate(rep))
+
+
+def test_read_wav_24bit_stereo(tmp_path):
+    vals = np.array([0, 1, -1, 2**23 - 1, -(2**23), 12345, -12345, 0])  # L/R pairs
+    raw = b"".join(int(v).to_bytes(3, "little", signed=True) for v in vals)
+    with wave.open(str(tmp_path / "s.wav"), "wb") as w:
+        w.setnchannels(2), w.setsampwidth(3), w.setframerate(44100), w.writeframes(raw)
+    x, sr = score_recordings.read_wav(tmp_path / "s.wav")
+    assert sr == 44100 and np.allclose(x * 2**23, vals.reshape(-1, 2).mean(axis=1))

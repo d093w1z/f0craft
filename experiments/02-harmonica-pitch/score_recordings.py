@@ -18,11 +18,17 @@ labels.toml (paths relative to it):
 Each tab token is one note, separated from the next by a breath (>= 0.15 s of silence works).
 The scorer finds notes as pitched regions and pairs them with the tokens in order.
 
+The gate judges the tracker, not the player or the harp. Real takes have no ground-truth
+pitch, so each frame is checked against an independent reference: f0 from the harmonic peaks
+of an 85 ms FFT around the frame. How far each note is from the reed's nominal pitch (player
+intonation, reed tuning) is reported, not gated.
+
 Scoring, per token:
-  steady (4, -4)  frames 80 ms inside each end must be within ±25 cents of the reed's
-                  nominal pitch (after the tuning offset) and on the right hole/breath.
-  bend (-3'')     the longest stable stretch below the natural pitch is the held bend;
-                  its frames must resolve to the right hole/breath/depth within ±30 cents.
+  steady (4, -4)  frames 80 ms inside each end must resolve to the labelled reed and be
+                  within ±25 cents of the reference.
+  bend (-3'')     the longest stable stretch below the natural pitch is the held bend; its
+                  frames must resolve to the labelled hole/breath/depth and be within ±30
+                  cents of the reference.
   vibrato (-4~)   reported only (share of frames labelled vibrato).
   octave errors   any pitched frame >= 600 cents outside the note's expected pitch range.
 """
@@ -35,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import wave
 from collections import defaultdict
 from pathlib import Path
 
@@ -48,6 +55,51 @@ ROOT = HERE.parents[1]
 STEADY_CENTS, BEND_CENTS, OCTAVE_MAX, FRAME_PASS = 25.0, 30.0, 0.02, 0.95
 MERGE_GAP, MIN_NOTE, STEADY_TRIM, BEND_TRIM = 0.060, 0.150, 0.080, 0.030  # seconds
 RUN_TOL, BEND_BELOW = 0.35, 0.5  # semitones: stable-run tolerance, how far below natural a hold must be
+REF_WIN, REF_SEARCH, REF_HARMONICS = 0.085, 0.06, 6  # reference: window (s), ±search per harmonic, harmonics used
+
+
+def read_wav(path: Path) -> tuple[np.ndarray, int]:
+    """Mono float samples from 8/16/24/32-bit integer PCM WAV."""
+    try:
+        with wave.open(str(path)) as w:
+            sr, ch, sw = w.getframerate(), w.getnchannels(), w.getsampwidth()
+            raw = w.readframes(w.getnframes())
+    except wave.Error as e:
+        raise ValueError(f"{path}: {e} (export as 16- or 24-bit integer PCM WAV)") from e
+    if sw == 3:
+        b = np.frombuffer(raw, np.uint8).reshape(-1, 3).astype(np.int32)
+        v = b[:, 0] | b[:, 1] << 8 | b[:, 2] << 16
+        v = np.where(v & 0x800000, v - (1 << 24), v)
+    else:
+        v = np.frombuffer(raw, {1: np.uint8, 2: "<i2", 4: "<i4"}[sw]).astype(np.int64) - (128 if sw == 1 else 0)
+    return v.reshape(-1, ch).mean(axis=1) / float(1 << (8 * sw - 1)), sr
+
+
+def reference_midi(x: np.ndarray, sr: int, times: np.ndarray, nominal_midi: float) -> np.ndarray:
+    """Independent f0 per time: amplitude-weighted harmonic peaks (H1..H6, parabolic
+    interpolation) of a Hann-windowed FFT, each searched ±6% around k x the nominal pitch."""
+    n = int(REF_WIN * sr)
+    nfft = 1 << (int(np.ceil(np.log2(n))) + 2)
+    df, f_nom = sr / nfft, 440.0 * 2 ** ((nominal_midi - 69) / 12)
+    starts = np.round(times * sr).astype(int) - n // 2
+    ok = (starts >= 0) & (starts + n <= len(x))
+    out = np.full(len(times), np.nan)
+    if not ok.any():
+        return out
+    seg = x[starts[ok][:, None] + np.arange(n)] * np.hanning(n)
+    spec = np.abs(np.fft.rfft(seg, nfft, axis=1)) + 1e-12
+    num = den = 0.0
+    for k in range(1, REF_HARMONICS + 1):
+        lo, hi = int(k * f_nom * (1 - REF_SEARCH) / df), int(k * f_nom * (1 + REF_SEARCH) / df) + 1
+        if hi + 1 >= spec.shape[1]:
+            break
+        i = lo + np.argmax(spec[:, lo:hi], axis=1)
+        a, b, c = (np.log(spec[np.arange(len(i)), i + d]) for d in (-1, 0, 1))
+        peak = (i + 0.5 * (a - c) / (a - 2 * b + c)) * df / k
+        w = spec[np.arange(len(i)), i]
+        num, den = num + w * peak, den + w
+    out[ok] = 69 + 12 * np.log2((num / den) / 440.0)
+    return out
 
 
 def analyze(exe: Path, wav: Path, key: str) -> dict:
@@ -112,10 +164,10 @@ def load_labels(path: Path) -> tuple[dict, list[dict]]:
     return cfg, takes
 
 
-def score(cfg: dict, takes: list[dict], frames: list[dict]) -> dict:
+def score(cfg: dict, takes: list[dict], frames: list[dict], audio: list[tuple[np.ndarray, int]]) -> dict:
     # 1. Pair notes with pitched regions.
     files, notes = [], []
-    for tk, est in zip(takes, frames):
+    for tk, est, (x, sr) in zip(takes, frames, audio):
         f = est["frames"]
         t = np.array(f["t"])
         pitched = np.array(f["pitched"])
@@ -129,7 +181,7 @@ def score(cfg: dict, takes: list[dict], frames: list[dict]) -> dict:
                               + ", ".join(f"{t[a]:.2f}-{t[b - 1]:.2f}s" for a, b in regs))
             continue
         for n, (a, b) in zip(tk["notes"], regs):
-            notes.append({**n, "file": tk["file"], "key": tk["key"], "t": t[a:b], "midi": midi[a:b],
+            notes.append({**n, "file": tk["file"], "key": tk["key"], "x": x, "sr": sr, "t": t[a:b], "midi": midi[a:b],
                           "pitched": pitched[a:b], "state": f["state"][a:b],
                           "pos": list(zip(f["hole"][a:b], f["breath"][a:b], f["bend"][a:b]))})
 
@@ -176,9 +228,12 @@ def score(cfg: dict, takes: list[dict], frames: list[dict]) -> dict:
                 continue
             a, b = run
             sel = np.arange(a, b)[(n["t"][a:b] >= n["t"][a] + BEND_TRIM) & (n["t"][a:b] <= n["t"][b - 1] - BEND_TRIM)]
-            cents = (n["midi"][sel] - target) * 100
-            ok = [same_reed_pitch(n["pos"][i], want, n["key"]) and abs(c) <= BEND_CENTS for i, c in zip(sel, cents)]
+            ref = reference_midi(n["x"], n["sr"], n["t"][sel], target)
+            err = (n["midi"][sel] - ref) * 100  # tracker vs reference: gated
+            cents = (n["midi"][sel] - target) * 100  # player vs target: reported
+            ok = [same_reed_pitch(n["pos"][i], want, n["key"]) and abs(e) <= BEND_CENTS for i, e in zip(sel, err)]
             row |= {"held_sec": float(n["t"][b - 1] - n["t"][a]), "held_median_cents": float(np.median(cents)),
+                    "tracker_error_cents": float(np.nanmedian(np.abs(err))) if len(sel) else None,
                     "frames": len(ok), "correct": float(np.mean(ok)) if ok else 0.0,
                     "resolved": max(set(n["pos"][i] for i in sel), key=[n["pos"][i] for i in sel].count)}
             by_depth[n["bend"]].append(row)
@@ -191,10 +246,13 @@ def score(cfg: dict, takes: list[dict], frames: list[dict]) -> dict:
                 row |= {"vibrato_share": share, "median_cents": float(np.median(cents)) if len(sel) else None}
                 vib.append(share)
             else:
-                ok = [same_reed_pitch(n["pos"][i], want, n["key"]) and abs(c) <= STEADY_CENTS for i, c in zip(sel, cents)]
+                ref = reference_midi(n["x"], n["sr"], n["t"][sel], nat)
+                err = (n["midi"][sel] - ref) * 100  # tracker vs reference: gated
+                ok = [same_reed_pitch(n["pos"][i], want, n["key"]) and abs(e) <= STEADY_CENTS for i, e in zip(sel, err)]
                 ok += [False] * (total - len(sel))  # unpitched frames inside the note count against it
                 steady_ok += ok
                 row |= {"median_cents": float(np.median(cents)) if len(sel) else None, "frames": total,
+                        "tracker_error_cents": float(np.nanmedian(np.abs(err))) if len(sel) else None,
                         "correct": float(np.mean(ok)) if ok else 0.0}
         rows.append(row)
 
@@ -216,13 +274,13 @@ def gate(report: dict) -> list[str]:
         fails.append(report["error"])
     s = report["steady"]["correct"]
     if s is None or s < FRAME_PASS:
-        fails.append("steady notes: " + ("none recorded" if s is None else f"{s:.1%} of frames within ±25 c on the right reed"))
+        fails.append("steady notes: " + ("none recorded" if s is None else f"{s:.1%} of frames on the right reed within ±25 c of the reference"))
     for d in ("-1", "-2"):
         b = report["bends"].get(d)
         if not b:
             fails.append(f"draw bend {d}: none recorded")
         elif b["correct"] < FRAME_PASS:
-            fails.append(f"bend {d}: {b['correct']:.1%} of held frames correct within ±30 c")
+            fails.append(f"bend {d}: {b['correct']:.1%} of held frames on the right reed within ±30 c of the reference")
     if report["octave_errors"]["rate"] >= OCTAVE_MAX:
         fails.append(f"octave errors {report['octave_errors']['rate']:.2%}")
     return fails
@@ -232,6 +290,8 @@ def print_report(r: dict) -> None:
     print(f"tuning: A4 = {r['tuning_a4_hz']:.1f} Hz ({r['tuning_offset_cents']:+.1f} cents)")
     for f in r["files"]:
         print(f"{f['file']}: {f['notes_found']}/{f['notes_expected']} notes" + (f"  ERROR {f['error']}" if "error" in f else ""))
+    print("\nresult = frames where the tracker is on the labelled reed and agrees with an independent")
+    print("FFT reference (±25 c steady, ±30 c bends). intonation = your pitch vs the reed's nominal (not gated).")
     print(f"\n{'file':<24} {'tab':<6} {'start':>6} {'result':>8}  detail")
     for n in r["notes"]:
         if "error" in n:
@@ -242,10 +302,12 @@ def print_report(r: dict) -> None:
             res, det = "-", f"vibrato {n['vibrato_share']:.0%} of frames, centre {n['median_cents']:+.0f} c"
         elif "held_sec" in n:
             res = f"{n['correct']:.0%}"
-            det = (f"held {n['held_sec']:.2f}s at {n['held_median_cents']:+.0f} c from target, "
-                   f"deepest {n['deepest_cents']:+.0f} c, resolved {n['resolved']}")
+            det = (f"tracker ±{n['tracker_error_cents']:.1f} c; held {n['held_sec']:.2f}s at {n['held_median_cents']:+.0f} c "
+                   f"from target, deepest {n['deepest_cents']:+.0f} c, resolved {n['resolved']}")
         else:
-            res, det = f"{n['correct']:.0%}", f"{n['median_cents']:+.1f} c" if n["median_cents"] is not None else "unpitched"
+            res = f"{n['correct']:.0%}"
+            det = (f"tracker ±{n['tracker_error_cents']:.1f} c; intonation {n['median_cents']:+.1f} c"
+                   if n["median_cents"] is not None else "unpitched")
         if n.get("octave_frames"):
             det += f", {n['octave_frames']} octave-error frames"
         print(f"{n['file']:<24} {n['token']:<6} {n['start_sec']:>5.2f}s {res:>8}  {det}")
@@ -260,7 +322,7 @@ def print_report(r: dict) -> None:
 
 def run(labels: Path, exe: Path) -> dict:
     cfg, takes = load_labels(labels)
-    return score(cfg, takes, [analyze(exe, tk["path"], tk["key"]) for tk in takes])
+    return score(cfg, takes, [analyze(exe, tk["path"], tk["key"]) for tk in takes], [read_wav(tk["path"]) for tk in takes])
 
 
 def main(argv=None) -> int:
