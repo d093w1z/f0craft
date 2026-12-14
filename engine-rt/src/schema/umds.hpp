@@ -24,9 +24,11 @@ struct Metadata {
     int sample_rate = 48000;
     double audio_offset_sec = 0.0;
     double tuning_a4_hz = 440.0;
+    std::optional<double> loudness_lufs;
 };
 
-struct Tempo { double bpm; double confidence; std::string source; };
+struct TempoAlternative { double bpm; double confidence; std::string source; };
+struct Tempo { double bpm; double confidence; std::string source; std::vector<TempoAlternative> alternatives; };
 struct Key { std::string root, mode; double confidence; std::string source; };
 struct TimeSignature { int numerator, denominator; double confidence; std::string source; };
 
@@ -129,11 +131,13 @@ template <class T> void get_or(const nlohmann::json& j, const char* k, T& v) {
 
 F0C_JSON(Metadata,
     F0C_PUT(title); F0C_PUT(artist); F0C_PUT(duration_sec); F0C_PUT(source_type); F0C_PUT(source_uri);
-    F0C_PUT(sample_rate); F0C_PUT(audio_offset_sec); F0C_PUT(tuning_a4_hz);,
+    F0C_PUT(sample_rate); F0C_PUT(audio_offset_sec); F0C_PUT(tuning_a4_hz); F0C_PUT(loudness_lufs);,
     F0C_GET(title); F0C_GET(artist); F0C_GET(duration_sec); F0C_GET(source_type); F0C_GET(source_uri);
-    F0C_GET(sample_rate); F0C_GET_OR(audio_offset_sec); F0C_GET_OR(tuning_a4_hz);)
-F0C_JSON(Tempo, F0C_PUT(bpm); F0C_PUT(confidence); F0C_PUT(source);,
-                F0C_GET(bpm); F0C_GET(confidence); F0C_GET(source);)
+    F0C_GET(sample_rate); F0C_GET_OR(audio_offset_sec); F0C_GET_OR(tuning_a4_hz); F0C_GET(loudness_lufs);)
+F0C_JSON(TempoAlternative, F0C_PUT(bpm); F0C_PUT(confidence); F0C_PUT(source);,
+                           F0C_GET(bpm); F0C_GET(confidence); F0C_GET(source);)
+F0C_JSON(Tempo, F0C_PUT(bpm); F0C_PUT(confidence); F0C_PUT(source); F0C_PUT(alternatives);,
+                F0C_GET(bpm); F0C_GET(confidence); F0C_GET(source); F0C_GET_OR(alternatives);)
 F0C_JSON(Key, F0C_PUT(root); F0C_PUT(mode); F0C_PUT(confidence); F0C_PUT(source);,
               F0C_GET(root); F0C_GET(mode); F0C_GET(confidence); F0C_GET(source);)
 F0C_JSON(TimeSignature,

@@ -10,13 +10,21 @@
     "source_uri": "/library/audio/autumn_leaves.flac",
     "sample_rate": 48000,
     "audio_offset_sec": 0.042,
-    "tuning_a4_hz": 440.0
+    "tuning_a4_hz": 440.0,
+    "loudness_lufs": -14.2
   },
   "global_analysis": {
     "tempo": {
       "bpm": 120.0,
       "confidence": 0.94,
-      "source": "essentia_rhythm_extractor_2013"
+      "source": "essentia_rhythm_extractor_2013",
+      "alternatives": [
+        {
+          "bpm": 60.0,
+          "confidence": 0.41,
+          "source": "librosa_beat_track"
+        }
+      ]
     },
     "key": {
       "root": "G",
@@ -68,7 +76,11 @@
           "confidence": 0.88,
           "source": "chordino_nnls",
           "alternatives": [
-            { "symbol": "Eb6", "confidence": 0.61, "source": "chordino_nnls" }
+            {
+              "symbol": "Eb6",
+              "confidence": 0.61,
+              "source": "chordino_nnls"
+            }
           ]
         }
       ],
@@ -83,8 +95,16 @@
           "confidence": 0.91,
           "source": "mic_yinfft",
           "pitch_contour": [
-            { "t_offset_sec": 0.0, "freq_hz": 440.0, "cents": 0.0 },
-            { "t_offset_sec": 0.3, "freq_hz": 415.3, "cents": -100.0 }
+            {
+              "t_offset_sec": 0.0,
+              "freq_hz": 440.0,
+              "cents": 0.0
+            },
+            {
+              "t_offset_sec": 0.3,
+              "freq_hz": 415.3,
+              "cents": -100.0
+            }
           ],
           "instrument_meta": {
             "instrument": "harmonica_diatonic_C",

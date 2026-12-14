@@ -44,12 +44,20 @@ class Metadata(_Strict):
     sample_rate: Annotated[int, Field(gt=0)]
     audio_offset_sec: Seconds = 0.0
     tuning_a4_hz: Annotated[float, Field(gt=0.0)] = 440.0
+    loudness_lufs: float | None = None  # integrated loudness (ITU-R BS.1770)
+
+
+class TempoAlternative(_Strict):
+    bpm: Annotated[float, Field(gt=0.0)]
+    confidence: Confidence
+    source: NonEmpty
 
 
 class Tempo(_Strict):
     bpm: Annotated[float, Field(gt=0.0)]
     confidence: Confidence
     source: NonEmpty
+    alternatives: list[TempoAlternative] = []  # e.g. a second tracker's half/double-time reading
 
 
 class Key(_Strict):
