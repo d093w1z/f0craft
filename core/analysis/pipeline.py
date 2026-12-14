@@ -4,10 +4,11 @@
 
 Stages: ffmpeg decode to mono 44.1 kHz float -> loudness, leading-silence offset, tuning ->
 tempo/beats (Essentia RhythmExtractor2013, cross-checked with librosa) -> key (Essentia,
-edma profile) -> chords (beat-synchronous treble/bass chroma, major/minor templates, Viterbi) ->
-metrical-level check (harmonic rhythm) -> meter and downbeats (chord-change alignment) -> sections (novelty on beat-synchronous features) ->
-stems (Demucs htdemucs) -> notes per stem (Basic Pitch), both in a Python 3.11 environment
-(skipped if that isn't installed).
+edma profile) -> stems (Demucs htdemucs) and notes per stem (Basic Pitch), both in a Python 3.11
+environment (skipped if that isn't installed) -> chords on the harmonic stems, bass + other, or
+the mix without stems (beat-synchronous treble/bass chroma, major/minor templates, Viterbi) ->
+metrical-level check (harmonic rhythm) -> meter and downbeats (chord-change alignment) -> sections
+(novelty on beat-synchronous features).
 Every estimate carries its confidence and source.
 """
 
@@ -18,6 +19,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -100,6 +102,8 @@ NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 CHORD_STAY = 0.70     # Viterbi self-transition per beat: expected chord length ~3 beats (half-bar changes)
 CHORD_SHARPNESS = 20  # softmax temperature on template scores
 BASS_WEIGHT = 0.5     # weight of the bass-chroma root match
+CHORD_TRUST = 0.5     # mean chord confidence the metrical-level check needs before it re-tracks
+SECTION_KERNEL_SEC = 6.5  # novelty kernel half-width: a few bars at any tempo
 
 
 def chord_templates() -> tuple[np.ndarray, list[tuple[int, str]]]:
@@ -197,6 +201,11 @@ def metrical_level(x: np.ndarray, tempo: dict, ticks: np.ndarray, chord_list: li
 
     if len(chord_list) < 4:
         return tempo, ticks, chord_list
+    # Sparse changes only say something about the beat level if the chords themselves are trusted:
+    # on a dense mix the Viterbi path can sit on one weak chord for minutes.
+    span = np.array([c["end_sec"] - c["start_sec"] for c in chord_list])
+    if np.dot(span, [c["confidence"] for c in chord_list]) / span.sum() < CHORD_TRUST:
+        return tempo, ticks, chord_list
     starts = [int(np.argmin(np.abs(ticks - c["start_sec"]))) for c in chord_list]
     k = float(np.median(np.diff(starts)))
     if k <= 4.5:
@@ -233,15 +242,16 @@ def _notes_from_basic_pitch(events: list[dict]) -> list[dict]:
     return notes
 
 
-def stem_note_tracks(path: Path) -> list[dict]:
+def stem_note_tracks(path: Path, stem_dir: Path | None = None) -> list[dict]:
     """Demucs (htdemucs) stem separation, then Basic Pitch on each pitched, non-silent stem,
     both run in the Python 3.11 model environment. One UMDS track per stem; none if that
-    environment isn't installed."""
+    environment isn't installed. With stem_dir, the stems' audio is left there as STEM.wav."""
     if not ML_PYTHON.exists():
         print(f"stems: {ML_PYTHON} not found, skipping stem separation and note transcription", file=sys.stderr)
         return []
     worker = Path(__file__).with_name("transcription_worker.py")
-    run = subprocess.run([str(ML_PYTHON), str(worker), str(path)], capture_output=True, text=True)
+    run = subprocess.run([str(ML_PYTHON), str(worker), str(path), *([str(stem_dir)] if stem_dir else [])],
+                         capture_output=True, text=True)
     if run.returncode:
         raise RuntimeError(f"{worker.name} failed on {path}:\n{run.stderr[-3000:]}")
     out = run.stdout
@@ -249,6 +259,19 @@ def stem_note_tracks(path: Path) -> list[dict]:
              "provenance": "algorithmic", "algorithm": "htdemucs+basic_pitch",
              "notes": _notes_from_basic_pitch(r["notes"])}
             for stem, r in json.loads(out).items() if r["notes"] is not None]
+
+
+def harmonic_stems(stem_dir: Path) -> np.ndarray | None:
+    """Bass + other as mono, the parts that carry the harmony: no drums to flatten the chroma,
+    no vocal melody to add passing notes. None without stems."""
+    import soundfile as sf
+
+    parts = [stem_dir / f"{n}.wav" for n in ("bass", "other")]
+    if not all(p.exists() for p in parts):
+        return None
+    audio = [sf.read(p, dtype="float32") for p in parts]
+    assert all(sr == SR for _, sr in audio), "stems must be at the pipeline's rate"
+    return sum(a.mean(axis=1) for a, _ in audio)
 
 
 def meter_downbeats(ticks: np.ndarray, chord_list: list[dict], beat_source: str) -> tuple[dict | None, list[dict], float]:
@@ -284,11 +307,12 @@ def sections(x: np.ndarray, ticks: np.ndarray, duration: float) -> list[dict]:
     sync = librosa.util.sync(feat, frames, aggregate=np.median)
     sync = sync / (np.linalg.norm(sync, axis=0, keepdims=True) + 1e-9)
     ssm = sync.T @ sync
-    k = 8  # beats per kernel half
+    k = max(4, round(SECTION_KERNEL_SEC / float(np.median(np.diff(ticks)))))  # beats per kernel half
     kern = np.kron(np.array([[1, -1], [-1, 1]]), np.ones((k, k)))
     pad = np.pad(ssm, k, mode="edge")
     nov = np.array([np.sum(pad[i:i + 2 * k, i:i + 2 * k] * kern) for i in range(ssm.shape[0])])
     nov = np.clip(nov, 0, None)
+    nov[:k] = nov[-k:] = 0  # the edge padding reads as a huge change and would drown every real one
     nov = nov / nov.max() if nov.max() > 0 else nov
     peaks = librosa.util.peak_pick(nov, pre_max=k, post_max=k, pre_avg=k, post_avg=k, delta=0.1, wait=2 * k)
     bounds = [0.0] + [float(ticks[min(p, len(ticks) - 1)]) for p in peaks if p > 0] + [duration]
@@ -303,8 +327,13 @@ def analyze(path: Path) -> UMDSDocument:
     duration = len(x) / SR
     lufs, offset, tuning_hz = loudness_offset_tuning(x)
     tempo, ticks = tempo_beats(x)
-    chord_list = chords(x, ticks, tuning_hz)
-    tempo, ticks, chord_list = metrical_level(x, tempo, ticks, chord_list, tuning_hz)
+    with tempfile.TemporaryDirectory() as stem_dir:
+        stem_tracks = stem_note_tracks(path, Path(stem_dir))
+        harmonic = harmonic_stems(Path(stem_dir))
+    h = x if harmonic is None else harmonic[:len(x)]
+    chord_source = "f0craft_chroma_viterbi" + ("" if harmonic is None else "_stems")
+    chord_list = chords(h, ticks, tuning_hz)
+    tempo, ticks, chord_list = metrical_level(h, tempo, ticks, chord_list, tuning_hz)
     beat_source = ("librosa_beat_track" if tempo["source"] == "f0craft_harmonic_rhythm_level"
                    else "essentia_rhythm_extractor_2013")
     ts, beats, _ = meter_downbeats(ticks, chord_list, beat_source)
@@ -315,10 +344,10 @@ def analyze(path: Path) -> UMDSDocument:
                      "audio_offset_sec": offset, "tuning_a4_hz": tuning_hz, "loudness_lufs": lufs},
         "global_analysis": {"tempo": tempo, "key": key(x), "time_signature": ts},
         "tracks": [{"track_id": "full_mix_analysis", "role": "chords", "instrument": "full_mix",
-                    "provenance": "algorithmic", "algorithm": "f0craft_chroma_viterbi",
+                    "provenance": "algorithmic", "algorithm": chord_source,
                     "sections": sections(x, ticks, duration), "beats": beats, "chords": chord_list, "notes": []}],
     }
-    doc["tracks"] += stem_note_tracks(path)
+    doc["tracks"] += stem_tracks
     return UMDSDocument.model_validate(doc, strict=False)  # JSON-shaped input; validation still applies
 
 

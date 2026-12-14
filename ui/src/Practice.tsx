@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { api, type Drill, type DrillNote, type Job, type Lesson, type Report, type SessionRow, type Song, type Summary } from './api'
 import type { Instrument, Panel } from './App'
-import Editor, { type PartTrack } from './Editor'
+import Editor, { type Beat, type PartTrack } from './Editor'
 import ProgressView from './Progress'
 import { noteName, profile } from './instrument'
 import type { CommandResult, JamTag, SessionTake, Telemetry } from './telemetry'
@@ -16,6 +16,18 @@ type Target = { kind: 'song' } | { kind: 'drill'; drill: Drill }
 
 const SPEEDS = [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1, 1.1, 1.25]  // the engine plays 0.5x to 1.25x, pitch kept
 const ON_TIME_MS = 30  // the take report's hit window, so live and report agree
+type Global = {
+  tempo: { bpm: number; confidence: number; source: string; alternatives: { bpm: number }[] } | null
+  key: { root: string; mode: string; confidence: number; source: string } | null
+  time_signature: { numerator: number; denominator: number; confidence: number } | null
+}
+type SongDoc = { metadata: { duration_sec: number; source_type: string }; global_analysis: Global; tracks: (PartTrack & { beats: Beat[] })[] }
+
+// Parts by what they are, not by their track ids.
+const STEM: Record<string, string> = { vocals: 'Vocals', bass: 'Bass', other: 'Other instruments' }
+const partName = (t: { track_id: string; instrument: string; provenance: string; notes: number }) =>
+  `${STEM[t.instrument] ? `${STEM[t.instrument]}, transcribed` : t.track_id} (${t.notes} notes${t.provenance === 'human_verified' ? ', checked' : ''})`
+
 type Pending = { id: string; label: string; state: 'scoring' | 'failed' | 'unheard'; detail: string }
 
 export default function Practice({ connected, panel, latest, instrument, send, take, result }: {
@@ -37,6 +49,7 @@ export default function Practice({ connected, panel, latest, instrument, send, t
   const [preparing, setPreparing] = useState('')
   const [part, setPart] = useState<PartTrack | null>(null)  // the part played along with, in full
   const [duration, setDuration] = useState(0)
+  const [doc, setDoc] = useState<SongDoc | null>(null)
   const [editing, setEditing] = useState(false)
   const [partVersion, setPartVersion] = useState(0)  // bumped after an edit is saved
   const [audioPath, setAudioPath] = useState('')
@@ -81,12 +94,20 @@ export default function Practice({ connected, panel, latest, instrument, send, t
   }, [songId, !!songs])  // a new song, or the first list: not every reload (saving an edit reloads it)
 
   useEffect(() => {
-    if (!songId || !trackId) return setPart(null)
-    api<{ metadata: { duration_sec: number }; tracks: PartTrack[] }>(`/songs/${songId}`).then((d) => {
-      setPart(d.tracks.find((t) => t.track_id === trackId) ?? null)
+    if (!songId) return setDoc(null)
+    api<SongDoc>(`/songs/${songId}`).then((d) => {
+      setDoc(d)
       setDuration(d.metadata.duration_sec)
-    }, () => setPart(null))
-  }, [songId, trackId, partVersion])
+    }, () => setDoc(null))
+  }, [songId, partVersion])
+  // The song's own sections, chords and beats: on an imported recording they sit on the analysis
+  // track, not on the transcribed parts.
+  const lanes = doc?.tracks.find((t) => t.chords.length || t.sections.length || t.beats.length) ?? null
+  useEffect(() => {
+    const t = doc?.tracks.find((x) => x.track_id === trackId) ?? null
+    // A part without its own sections and chords is studied over the song's.
+    setPart(t && lanes && !t.chords.length && !t.sections.length ? { ...t, chords: lanes.chords, sections: lanes.sections } : t)
+  }, [doc, trackId])
 
   // --- each take: score it as soon as the engine hands it in ---------------------------------
   const lastTake = useRef<SessionTake | null>(null)
@@ -235,7 +256,7 @@ export default function Practice({ connected, panel, latest, instrument, send, t
         {song && <label className="inline">Part<select value={trackId} onChange={(e) => setTrackId(e.target.value)}
           disabled={playing || !parts.length}>
           {parts.map((t) => <option key={t.track_id} value={t.track_id}>
-            {t.track_id} ({t.notes} notes{t.provenance === 'human_verified' ? ', checked' : ''})</option>)}
+            {partName(t)}</option>)}
         </select></label>}
         {song && <label className="inline">Timing<select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)} disabled={playing}>
           <option value="jam_sync">With the track</option><option value="dtw_practice">At my own pace</option>
@@ -244,6 +265,7 @@ export default function Practice({ connected, panel, latest, instrument, send, t
           onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) upload(f) }} /></label>
       </div>
       {importing && <p className={importing.startsWith('Import failed') ? 'error' : 'muted'}>{importing}</p>}
+      {song && doc?.metadata.source_type === 'audio_file' && <AnalysisLine g={doc.global_analysis} lanes={lanes} />}
       {!song && songs && <p className="hint">Choose a song, or import one: audio is transcribed for you, MIDI and
         .f0c files are read as they are.</p>}
 
@@ -257,10 +279,11 @@ export default function Practice({ connected, panel, latest, instrument, send, t
       {song && part && target.kind === 'song' && (editing
         ? <>
             <Editor songId={song.song_id} part={part} bpm={song.bpm} duration={duration} instrument={instrument}
+              beats={lanes?.beats ?? []} hasAudio={!!song.audio_path}
               onSaved={() => { setPartVersion((v) => v + 1); load(song.song_id) }} />
             <button className="quiet" onClick={() => setEditing(false)}>Close the editor</button>
           </>
-        : <button className="quiet" onClick={() => setEditing(true)} disabled={playing}>Edit this part</button>)}
+        : <button className="quiet" onClick={() => setEditing(true)} disabled={playing}>Study and edit this part</button>)}
 
       {song && <ProgressView songId={song.song_id} refresh={history.length} onLevel={setDifficulty} />}
 
@@ -312,6 +335,25 @@ export default function Practice({ connected, panel, latest, instrument, send, t
         </div>
       )}
     </section>
+  )
+}
+
+const pct = (x: number) => `${Math.round(100 * x)}%`
+
+// What the analysis found for a recording, each with how sure it was: estimates, not facts.
+function AnalysisLine({ g, lanes }: { g: Global; lanes: { chords: unknown[]; sections: unknown[] } | null }) {
+  const alt = g.tempo?.alternatives.map((a) => Math.round(a.bpm)).filter((b) => b !== Math.round(g.tempo!.bpm))
+  return (
+    <p className="analysis">
+      Analysis found{' '}
+      {g.key && <><b>{g.key.root} {g.key.mode}</b> <span className="muted">({pct(g.key.confidence)} sure)</span>, </>}
+      {g.tempo && <><b>{Math.round(g.tempo.bpm)} BPM</b> <span className="muted">
+        ({pct(g.tempo.confidence)} sure{alt?.length ? `, or ${alt.join(' or ')}` : ''})</span>, </>}
+      {g.time_signature && <><b>{g.time_signature.numerator}/{g.time_signature.denominator}</b>{' '}
+        <span className="muted">({pct(g.time_signature.confidence)} sure)</span>, </>}
+      {lanes ? `${lanes.chords.length} chord changes and ${lanes.sections.length} sections` : 'no chords or sections'}.
+      <span className="muted"> Study a part to see and fix them.</span>
+    </p>
   )
 }
 

@@ -18,9 +18,10 @@ ballad with no bass. Each song gets a `.truth.json` with its beats and Harte cho
 Note timing is jittered by ±4 ms and velocities are humanised.
 
 Pipeline (`core/analysis/pipeline.py`): Essentia RhythmExtractor2013, cross-checked by
-librosa → Essentia key (edma) → chords from beat-synchronous treble/bass CQT chroma with
-24 templates and Viterbi smoothing → metrical-level check → meter from where chord changes
-land → novelty sections → Demucs (htdemucs) stem separation → Basic Pitch on each pitched stem.
+librosa → Essentia key (edma) → Demucs (htdemucs) stem separation → Basic Pitch on each pitched
+stem → chords on the bass + other stems (the mix without stems), from beat-synchronous
+treble/bass CQT chroma with 24 templates and Viterbi smoothing → metrical-level check → meter
+from where chord changes land → novelty sections (kernel ~6.5 s at any tempo).
 Each stem becomes its own track: `demucs_bass_basic_pitch`, `demucs_other_basic_pitch` and
 `demucs_vocals_basic_pitch`. Drums are not transcribed, and a stem more than 40 dB below the
 mix is treated as leakage and skipped.
@@ -40,9 +41,11 @@ pipeline subtracts that bin (`BP_BEND_OFFSET_BINS`).
 The metrical-level check works like this. If chord changes sit more than about 4.5 beats
 apart, the tracker has counted subdivisions, so the song is re-tracked at a change every
 4 beats. The tracker's own reading is kept in `tempo.alternatives`. A song that really
-changes chord every two bars would come out at half tempo.
+changes chord every two bars would come out at half tempo. The check only runs when the chords
+average at least 0.5 confidence: on a dense real mix (a one-chord riff song with drums) weak
+chords had made it halve a correct 146 BPM.
 
-Last run: BPM within 1 % on all eight songs; chords 93.1 %. Note F1 (onset within 50 ms,
+Last run: BPM within 1 % on all eight songs; chords 93.6 % (93.1 % on the full mix). Note F1 (onset within 50 ms,
 same pitch) is reported but not gated, because the spec's P3 gate has no note criterion.
 The truth is the test MIDI minus the percussion channel.
 

@@ -200,3 +200,23 @@ def test_stretch_is_cached_and_bounded(client):
     assert c.post("/api/v1/stretch", json={"audio_path": str(src), "rate": 1.0}).json()["audio_path"] == str(src)
     assert c.post("/api/v1/stretch", json={"audio_path": str(src), "rate": 2.0}).status_code == 422
     assert c.post("/api/v1/stretch", json={"audio_path": str(tmp / "nope.wav"), "rate": 0.5}).status_code == 404
+
+
+def test_peaks_follow_the_recording(client):
+    import numpy as np
+    import soundfile as sf
+
+    from api import db
+    from core.schema.umds import UMDSDocument
+
+    c, tmp = client
+    src = tmp / "half.wav"  # 1 s of silence, then 1 s of tone
+    sf.write(src, np.r_[np.zeros(48000), 0.5 * np.sin(2 * np.pi * 440 * np.arange(48000) / 48000)], 48000)
+    with sqlite3.connect(tmp / "f0craft.sqlite") as conn:
+        conn.row_factory = sqlite3.Row
+        song = db.put_document(conn, UMDSDocument.model_validate_json(SPEC_EXAMPLE.read_text()), str(src))
+    p = c.get(f"/api/v1/songs/{song}/peaks").json()
+    assert p["per_sec"] == 50 and len(p["peaks"]) == 100
+    assert max(p["peaks"][:45]) < 0.01 and min(p["peaks"][55:]) > 0.9
+    assert c.get(f"/api/v1/songs/{song}/peaks").json() == p  # from the cache
+    assert c.get("/api/v1/songs/nope/peaks").status_code == 404

@@ -2,12 +2,13 @@
 stem. Runs in its own Python 3.11 environment: Basic Pitch 0.4 pins TensorFlow < 2.15.1,
 which has no 3.12 wheels. The pipeline calls it as a subprocess:
 
-    .venv-ml/bin/python core/analysis/transcription_worker.py SONG.wav > stems.json
+    .venv-ml/bin/python core/analysis/transcription_worker.py SONG.wav [STEM_DIR] > stems.json
 
 Prints {stem: {"level_db": stem RMS relative to the mix, "notes": [...] or null}}. Notes are
 null for drums (not pitched) and for stems quieter than SILENT_STEM_DB (nothing to transcribe,
 only separation leakage). Each note: start/end seconds, MIDI pitch, mean frame activation
-(0..1) and per-frame pitch bends in 1/3-semitone bins.
+(0..1) and per-frame pitch bends in 1/3-semitone bins. With STEM_DIR, each stem is also written
+there as STEM.wav (44.1 kHz stereo, 16-bit), for chord recognition on the harmonic parts.
 Standard library + the model packages only: this file must not import project code.
 """
 
@@ -64,6 +65,9 @@ def main() -> None:
     x = decode_stereo(sys.argv[1])
     with contextlib.redirect_stdout(sys.stderr):  # model libraries print progress; stdout carries the JSON
         stems = separate(x)
+        if len(sys.argv) > 2:
+            for name, audio in stems.items():
+                sf.write(Path(sys.argv[2]) / f"{name}.wav", audio.T, SR, subtype="PCM_16")
         from basic_pitch.inference import Model, predict
         from basic_pitch import ICASSP_2022_MODEL_PATH
 

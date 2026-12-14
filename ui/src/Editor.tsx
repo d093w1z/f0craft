@@ -1,5 +1,5 @@
-// Song study and arrangement editor (spec §6.1.2): one part on a timeline of sections, chords,
-// a piano roll and, for harmonica and guitar, its tablature. Fixes are saved through PATCH,
+// Song study and arrangement editor (spec §6.1.2): one part on a timeline of the recording's
+// waveform, sections, chords, a piano roll and, for harmonica and guitar, its tablature. Fixes are saved through PATCH,
 // which marks the part human_verified. Notes and chords nobody touched keep their confidence
 // and source; anything edited becomes source "human_edit" at confidence 1.
 import { useEffect, useRef, useState } from 'react'
@@ -12,25 +12,28 @@ type Note = { note_id: string; pitch_midi: number; start_sec: number; duration_s
               instrument_meta?: unknown | null }
 type Chord = { chord_id: string; symbol: string; root: string; quality: string; bass?: string | null; start_sec: number;
                end_sec: number; confidence: number; source: string; alternatives?: unknown[] }
+export type Beat = { time_sec: number; beat_number: number; is_downbeat: boolean }
 type Section = { section_id: string; label: string; start_sec: number; end_sec: number; confidence: number; source: string }
 export type PartTrack = { track_id: string; role: string; instrument: string; provenance: string; algorithm?: string | null;
                           notes: Note[]; chords: Chord[]; sections: Section[] }
 type Draft = Pick<PartTrack, 'notes' | 'chords' | 'sections'>
 type Sel = { kind: 'note' | 'chord' | 'section'; id: string } | null
 
-const RULER = 18, SECTIONS = 22, CHORDS = 26, ROW = 12, GUTTER = 0
+const RULER = 18, WAVE = 40, SECTIONS = 22, CHORDS = 26, ROW = 12, GUTTER = 0
 const EDITED = { source: 'human_edit', confidence: 1 }
 const FONT = '"Atkinson Hyperlegible", system-ui, sans-serif'
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 let nextId = 0
 const newId = (prefix: string) => `${prefix}_edit_${Date.now().toString(36)}_${nextId++}`
 
-export default function Editor({ songId, part, bpm, duration, instrument, onSaved }: {
+export default function Editor({ songId, part, bpm, duration, instrument, beats, hasAudio, onSaved }: {
   songId: string
   part: PartTrack
   bpm: number | null
   duration: number
   instrument: Instrument
+  beats: Beat[]  // the song's detected beats, if any: bars and beats are drawn where they fell
+  hasAudio: boolean
   onSaved: () => void
 }) {
   const [draft, setDraft] = useState<Draft>(() => pick(part))
@@ -40,6 +43,19 @@ export default function Editor({ songId, part, bpm, duration, instrument, onSave
   const [status, setStatus] = useState('')
   const canvas = useRef<HTMLCanvasElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  const [peaks, setPeaks] = useState<{ per_sec: number; peaks: number[] } | null>(null)
+  const [view, setView] = useState(800)  // visible width: only that much is drawn, so any song length fits a canvas
+  useEffect(() => {
+    setPeaks(null)
+    if (hasAudio) api<{ per_sec: number; peaks: number[] }>(`/songs/${songId}/peaks`).then(setPeaks, () => {})
+  }, [songId, hasAudio])
+  useEffect(() => {
+    const el = scroller.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setView(el.clientWidth))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
   const drag = useRef<{ id: string; mode: 'move' | 'resize'; x: number; y: number; orig: Note; before: Draft } | null>(null)
 
   useEffect(() => { setDraft(pick(part)); setUndo([]); setSel(null) }, [part])
@@ -49,7 +65,9 @@ export default function Editor({ songId, part, bpm, duration, instrument, onSave
   const pitches = draft.notes.map((n) => n.pitch_midi)
   const lo = (pitches.length ? Math.min(...pitches) : 60) - 2, hi = Math.max(lo + 14, (pitches.length ? Math.max(...pitches) : 72) + 2)
   const tab = instrument.kind === 'harmonica' ? 22 : instrument.kind === 'guitar' ? 62 : 0
-  const rollTop = RULER + SECTIONS + CHORDS
+  const wave = peaks ? WAVE : 0
+  const secTop = RULER + wave, chordTop = secTop + SECTIONS
+  const rollTop = chordTop + CHORDS
   const height = rollTop + (hi - lo + 1) * ROW + tab
   const end = Math.max(duration, ...draft.notes.map((n) => n.start_sec + n.duration_sec), ...draft.chords.map((c) => c.end_sec)) + 1
   const x = (t: number) => GUTTER + t * pps
@@ -70,55 +88,83 @@ export default function Editor({ songId, part, bpm, duration, instrument, onSave
   useEffect(() => {
     const c = canvas.current
     if (!c) return
-    const w = Math.ceil(x(end))
+    const left = scroller.current?.scrollLeft ?? 0
+    const w = Math.min(view, Math.ceil(x(end)))
     const dpr = window.devicePixelRatio || 1
     c.width = w * dpr
     c.height = height * dpr
     c.style.width = `${w}px`
     c.style.height = `${height}px`
     const ctx = c.getContext('2d')!
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.clearRect(0, 0, w, height)
+    ctx.setTransform(dpr, 0, 0, dpr, -left * dpr, 0)  // draw in timeline coordinates; the canvas shows [left, left + w)
+    ctx.clearRect(left, 0, w, height)
+    const t0 = left / pps, t1 = (left + w) / pps  // the seconds in view
+    const inView = (a: number, b: number) => b >= t0 && a <= t1
     ctx.font = `12px ${FONT}`
     ctx.textBaseline = 'middle'
     const lane = css('--lane'), faint = css('--lane-faint'), ink = css('--ink'), muted = css('--muted')
     const found = css('--stable'), edited = css('--vibrato'), picked = ink
 
-    // Ruler and grid: bars and beats with a tempo, seconds without.
-    const step = bpm ? 60 / bpm : 1
-    for (let i = 0, t = 0; t <= end; i++, t = i * step) {
-      const strong = bpm ? i % 4 === 0 : true
+    // Ruler and grid: the detected bars and beats; else a grid at the tempo; else seconds.
+    const line = (t: number, strong: boolean, label: string) => {
+      if (t < t0 - 1 || t > t1 + 1) return
       ctx.fillStyle = strong ? lane : faint
       ctx.fillRect(x(t), RULER, 1, height - RULER)
-      if (strong) {
-        ctx.fillStyle = muted
-        ctx.fillText(bpm ? `${i / 4 + 1}` : `${i}s`, x(t) + 3, RULER / 2)
+      if (label) { ctx.fillStyle = muted; ctx.fillText(label, x(t) + 3, RULER / 2) }
+    }
+    if (beats.length) {
+      let bar = 0
+      for (const b of beats) { if (b.is_downbeat) bar++; line(b.time_sec, b.is_downbeat, b.is_downbeat ? `${bar}` : '') }
+    } else {
+      const step = bpm ? 60 / bpm : 1
+      for (let i = Math.floor(t0 / step); i * step <= Math.min(end, t1 + step); i++) {
+        const strong = bpm ? i % 4 === 0 : true
+        line(i * step, strong, strong ? (bpm ? `${i / 4 + 1}` : `${i}s`) : '')
       }
     }
     for (let p = lo; p <= hi; p++) {
       if ([1, 3, 6, 8, 10].includes(p % 12)) {
         ctx.fillStyle = 'rgba(0,0,0,0.12)'
-        ctx.fillRect(0, yOf(p), w, ROW)
+        ctx.fillRect(left, yOf(p), w, ROW)
+      }
+    }
+    // The recording, loudest sample per pixel.
+    if (peaks) {
+      ctx.fillStyle = muted
+      const mid = RULER + WAVE / 2
+      for (let px = 0; px < w; px++) {
+        const a = Math.floor((left + px) / pps * peaks.per_sec), b = Math.max(a + 1, Math.floor((left + px + 1) / pps * peaks.per_sec))
+        let v = 0
+        for (let i = a; i < b && i < peaks.peaks.length; i++) v = Math.max(v, peaks.peaks[i])
+        const h = Math.max(1, v * (WAVE - 6))
+        ctx.fillRect(left + px, mid - h / 2, 1, h)
       }
     }
 
-    const block = (x0: number, x1: number, y: number, h: number, label: string, on: boolean, fill: string) => {
+    const block = (x0: number, x1: number, y: number, h: number, label: string, on: boolean, fill: string, alpha = 1) => {
       ctx.fillStyle = fill
+      ctx.globalAlpha = alpha
       ctx.fillRect(x0 + 1, y + 2, Math.max(2, x1 - x0 - 2), h - 4)
+      ctx.globalAlpha = 1
       if (on) { ctx.strokeStyle = picked; ctx.lineWidth = 2; ctx.strokeRect(x0 + 1, y + 2, Math.max(2, x1 - x0 - 2), h - 4) }
       ctx.save()
       ctx.beginPath(); ctx.rect(x0, y, x1 - x0, h); ctx.clip()
       ctx.fillStyle = ink
-      ctx.fillText(label, x0 + 5, y + h / 2)
+      ctx.fillText(label, Math.max(x0, left) + 5, y + h / 2)  // a long span keeps its name in view
       ctx.restore()
     }
     for (const s of draft.sections)
-      block(x(s.start_sec), x(s.end_sec), RULER, SECTIONS, s.label || 'section', sel?.id === s.section_id, faint)
-    for (const ch of draft.chords)
-      block(x(ch.start_sec), x(ch.end_sec), RULER + SECTIONS, CHORDS, ch.symbol, sel?.id === ch.chord_id,
-            ch.source === 'human_edit' || part.provenance === 'human_verified' ? lane : faint)
+      if (inView(s.start_sec, s.end_sec))
+        block(x(s.start_sec), x(s.end_sec), secTop, SECTIONS, s.label || 'section', sel?.id === s.section_id, faint)
+    for (const ch of draft.chords) {
+      if (!inView(ch.start_sec, ch.end_sec)) continue
+      const sure = ch.source === 'human_edit' ? 1 : ch.confidence  // paler = the analysis was less sure
+      block(x(ch.start_sec), x(ch.end_sec), chordTop, CHORDS, ch.symbol, sel?.id === ch.chord_id,
+            ch.source === 'human_edit' ? edited : found, 0.25 + 0.6 * sure)
+    }
 
     for (const n of draft.notes) {
+      if (!inView(n.start_sec, n.start_sec + n.duration_sec)) continue
       const on = sel?.id === n.note_id
       const y = yOf(n.pitch_midi)
       // Fill strength shows how sure the source was; edited notes are solid.
@@ -147,7 +193,7 @@ export default function Editor({ songId, part, bpm, duration, instrument, onSave
       const gap = (tab - 12) / 5
       ctx.strokeStyle = lane
       ctx.lineWidth = 1
-      for (let s = 0; s < 6; s++) { ctx.beginPath(); ctx.moveTo(0, tabTop + 6 + s * gap); ctx.lineTo(w, tabTop + 6 + s * gap); ctx.stroke() }
+      for (let s = 0; s < 6; s++) { ctx.beginPath(); ctx.moveTo(left, tabTop + 6 + s * gap); ctx.lineTo(left + w, tabTop + 6 + s * gap); ctx.stroke() }
       ctx.font = `bold 10px ${FONT}`
       ctx.textAlign = 'center'
       for (const n of draft.notes) {
@@ -164,7 +210,6 @@ export default function Editor({ songId, part, bpm, duration, instrument, onSave
     }
 
     // Pitch names along the left of what's in view.
-    const left = scroller.current?.scrollLeft ?? 0
     ctx.font = `10px ${FONT}`
     ctx.fillStyle = muted
     for (let p = lo; p <= hi; p++) if (p % 12 === 0 || p === lo) ctx.fillText(noteName(p), left + 2, yOf(p) + ROW / 2)
@@ -173,8 +218,8 @@ export default function Editor({ songId, part, bpm, duration, instrument, onSave
 
   // --- pointer and keys ------------------------------------------------------------------------
   const where = (e: React.PointerEvent | React.MouseEvent) => {
-    const r = canvas.current!.getBoundingClientRect()
-    return { px: e.clientX - r.left, py: e.clientY - r.top }
+    const r = canvas.current!.getBoundingClientRect()  // the canvas stays put while the timeline scrolls under it
+    return { px: e.clientX - r.left + (scroller.current?.scrollLeft ?? 0), py: e.clientY - r.top }
   }
   const noteAt = (px: number, py: number) => [...draft.notes].reverse().find((n) =>
     px >= x(n.start_sec) && px <= x(n.start_sec + n.duration_sec) + 3 && py >= yOf(n.pitch_midi) && py < yOf(n.pitch_midi) + ROW)
@@ -192,10 +237,10 @@ export default function Editor({ songId, part, bpm, duration, instrument, onSave
         drag.current = { id: n.note_id, mode: resize ? 'resize' : 'move', x: px, y: py, orig: n, before: draft }
         canvas.current!.setPointerCapture(e.pointerId)
       }
-    } else if (py >= RULER + SECTIONS) {
+    } else if (py >= chordTop) {
       const c = spanAt(draft.chords, px)
       setSel(c ? { kind: 'chord', id: c.chord_id } : null)
-    } else if (py >= RULER) {
+    } else if (py >= secTop) {
       const s = spanAt(draft.sections, px)
       setSel(s ? { kind: 'section', id: s.section_id } : null)
     }
@@ -231,7 +276,7 @@ export default function Editor({ songId, part, bpm, duration, instrument, onSave
                         velocity: 90, pitch_contour: null, instrument_meta: null, ...EDITED }
       change({ ...draft, notes: [...draft.notes, n].sort((a, b) => a.start_sec - b.start_sec) })
       setSel({ kind: 'note', id: n.note_id })
-    } else if (py >= RULER + SECTIONS) {
+    } else if (py >= chordTop) {
       const c = spanAt(draft.chords, px)
       const symbol = window.prompt(c ? `Chord at ${t.toFixed(2)} s` : 'New chord (e.g. G, Am7, D/F#)', c?.symbol ?? '')
       if (!symbol?.trim()) return
@@ -246,7 +291,7 @@ export default function Editor({ songId, part, bpm, duration, instrument, onSave
         const ch: Chord = { chord_id: newId('ch'), symbol: symbol.trim(), ...parsed, start_sec: t, end_sec: stop, alternatives: [], ...EDITED }
         change({ ...draft, chords: [...draft.chords, ch].sort((a, b) => a.start_sec - b.start_sec) })
       }
-    } else if (py >= RULER) {
+    } else if (py >= secTop) {
       const s = spanAt(draft.sections, px)
       const label = window.prompt(s ? 'Section name' : 'New section name (e.g. Verse, Chorus)', s?.label ?? '')
       if (label === null) return
@@ -303,7 +348,7 @@ export default function Editor({ songId, part, bpm, duration, instrument, onSave
   return (
     <div className="editor">
       <div className="row">
-        <h3>Edit {part.track_id}</h3>
+        <h3>Study {part.track_id}</h3>
         <span className="muted">{checked ? 'Checked by you' : `Found by ${part.algorithm ?? 'analysis'}, not checked yet`}</span>
         <label className="inline">Zoom<select value={pps} onChange={(e) => setPps(+e.target.value)}>
           <option value={40}>Out</option><option value={80}>Normal</option><option value={160}>In</option>
@@ -314,11 +359,14 @@ export default function Editor({ songId, part, bpm, duration, instrument, onSave
       </div>
       <div ref={scroller} className="timeline" tabIndex={0} onKeyDown={onKeyDown} onScroll={() => redraw((k) => k + 1)}
            aria-label="Part timeline. Double-click to add a note, chord or section; drag notes to move them, their right edge to resize; arrow keys nudge, Delete removes, Ctrl+Z undoes.">
-        <canvas ref={canvas} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
-                onDoubleClick={onDoubleClick} />
+        <div style={{ width: Math.ceil(x(end)), height }}>
+          <canvas ref={canvas} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
+                  onDoubleClick={onDoubleClick} />
+        </div>
       </div>
       <p className="hint">Double-click to add a note, a chord or a section. Drag a note to move it, or its right edge to make it
-        longer. Arrow keys nudge the selected note, Delete removes it, Ctrl+Z undoes. Blue notes are ones you changed; paler gold ones the analysis was less sure of.</p>
+        longer. Arrow keys nudge the selected note, Delete removes it, Ctrl+Z undoes. Blue notes and chords are ones you changed; paler gold ones the analysis was less sure of.
+        {draft.chords.some((c) => c.source !== 'human_edit' && c.confidence < 0.4) && ' Many chords here are pale: check them by ear before relying on them.'}</p>
       {status && <p className={status.startsWith('Not saved') || status.includes("isn't") ? 'error' : 'muted'}>{status}</p>}
     </div>
   )

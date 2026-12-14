@@ -15,11 +15,13 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError
@@ -187,6 +189,27 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
             render.write_wav(tmp, render.render(track))
             tmp.rename(path)  # never serve a half-written file
         return {"audio_path": str(path)}
+
+    @app.get("/api/v1/songs/{song_id}/peaks")
+    def song_peaks(song_id: str, c=Depends(conn)):
+        """The recording's loudest sample per 1/50 s, for the study view's waveform; cached per file."""
+        row = c.execute("SELECT audio_path FROM songs WHERE song_id=?", (song_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "song not found")
+        src = Path(row["audio_path"] or "")
+        if not row["audio_path"] or not src.is_file():
+            raise HTTPException(404, "this song has no recording")
+        st = src.stat()
+        path = files / f"peaks_{hashlib.sha256(f'{src.resolve()}|{st.st_size}|{st.st_mtime_ns}'.encode()).hexdigest()[:16]}.json"
+        if not path.exists():
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-ac", "1", "-ar", "8000", "-f", "f32le", "-"],
+                                 check=True, capture_output=True).stdout
+            x = np.abs(np.frombuffer(raw, np.float32))
+            x = x[: len(x) // 160 * 160].reshape(-1, 160).max(axis=1)
+            tmp = path.with_suffix(".part")
+            tmp.write_text(json.dumps({"per_sec": 50, "peaks": np.round(x / (x.max() + 1e-9), 3).tolist()}))
+            tmp.rename(path)
+        return json.loads(path.read_text())
 
     @app.post("/api/v1/stretch")
     def stretch_audio(body: StretchIn):
