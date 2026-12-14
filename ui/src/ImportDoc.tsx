@@ -8,7 +8,9 @@ export type Import = { key: string; filename: string; job: Job | null; error: st
 // The analysis stages, in order, as core.analysis.pipeline.STAGES names them.
 const STAGES: [string, string][] = [
   ['reading', 'Reading the file'], ['tempo', 'Tempo and beats'], ['separating', 'Separating the instruments'],
-  ['transcribing_bass', 'Transcribing the bass'], ['transcribing_other', 'Transcribing the other instruments'],
+  ['splitting', 'Splitting guitar and piano from the rest'],
+  ['transcribing_bass', 'Transcribing the bass'], ['transcribing_guitar', 'Transcribing the guitar'],
+  ['transcribing_piano', 'Transcribing the piano'], ['transcribing_other', 'Transcribing the other instruments'],
   ['transcribing_vocals', 'Transcribing the vocals'], ['chords', 'Chords, sections and meter'],
 ]
 

@@ -27,7 +27,7 @@ type Global = {
 type SongDoc = { metadata: { duration_sec: number; source_type: string }; global_analysis: Global; tracks: (PartTrack & { beats: Beat[] })[] }
 
 const SPEEDS = [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1, 1.1, 1.25]  // the engine plays 0.5x to 1.25x, pitch kept
-const STEM: Record<string, string> = { vocals: 'Vocals', bass: 'Bass', other: 'Other instruments' }
+const STEM: Record<string, string> = { vocals: 'Vocals', bass: 'Bass', guitar: 'Guitar', piano: 'Piano', other: 'Other instruments' }
 const METHOD: Record<string, string> = { 'htdemucs+basic_pitch': 'Basic Pitch', 'htdemucs+pyin': 'pitch tracker' }
 const partName = (t: { track_id: string; instrument: string; algorithm?: string | null }) =>
   STEM[t.instrument] ? `${STEM[t.instrument]}, transcribed${t.algorithm && METHOD[t.algorithm] ? ` by ${METHOD[t.algorithm]}` : ''}` : t.track_id

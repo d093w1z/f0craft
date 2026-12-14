@@ -409,9 +409,11 @@ def sections(x: np.ndarray, ticks: np.ndarray, duration: float) -> list[dict]:
             for i, (a, b, c) in enumerate(zip(bounds[:-1], bounds[1:], conf))]
 
 
-# Where each stage starts in an import's overall progress, 0..1; separation is most of the time.
-STAGES = {"reading": 0.0, "tempo": 0.04, "separating": 0.08, "transcribing_bass": 0.62, "transcribing_other": 0.7,
-          "transcribing_vocals": 0.8, "chords": 0.9, "done": 1.0}
+# Where each stage starts in an import's overall progress, 0..1: separation and the vocals' pitch
+# tracking take most of it.
+STAGES = {"reading": 0.0, "tempo": 0.04, "separating": 0.08, "splitting": 0.35, "transcribing_bass": 0.45,
+          "transcribing_guitar": 0.5, "transcribing_piano": 0.55, "transcribing_other": 0.58,
+          "transcribing_vocals": 0.62, "chords": 0.9, "done": 1.0}
 
 
 def analyze(path: Path, report: Callable[[str, float], None] = lambda stage, f: None) -> UMDSDocument:
