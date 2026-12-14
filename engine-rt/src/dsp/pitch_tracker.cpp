@@ -1,0 +1,122 @@
+#include "dsp/pitch_tracker.hpp"
+
+#include <aubio/aubio.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
+#include <stdexcept>
+
+namespace f0craft::dsp {
+namespace {
+
+// RBJ-cookbook 2nd-order Butterworth section, transposed direct form II.
+struct Biquad {
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+
+    static Biquad make(bool highpass, double fc, double fs) {
+        const double w = 2 * std::numbers::pi * fc / fs, c = std::cos(w), alpha = std::sin(w) / std::numbers::sqrt2;  // Q = 1/sqrt2
+        const double a0 = 1 + alpha;
+        Biquad q;
+        q.b0 = (highpass ? (1 + c) : (1 - c)) / 2 / a0;
+        q.b1 = (highpass ? -(1 + c) : (1 - c)) / a0;
+        q.b2 = q.b0;
+        q.a1 = -2 * c / a0;
+        q.a2 = (1 - alpha) / a0;
+        return q;
+    }
+    double operator()(double x) noexcept {
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
+};
+
+struct Raw {
+    std::uint64_t centre;
+    float rms_db, confidence, midi;
+    bool pitched;
+};
+
+}  // namespace
+
+struct PitchTracker::Impl {
+    aubio_pitch_t* pitch = nullptr;
+    fvec_t* in = nullptr;
+    fvec_t* out = nullptr;
+    // 80 Hz HPF, then the band-pass as HP(180) + LP(3800): 4th order overall.
+    Biquad dc, hp, lp;
+    std::array<double, 64> hop_energy{};
+    std::size_t hops_per_frame = 0, e_head = 0;
+    double energy = 0;
+    std::uint64_t samples = 0;
+    std::array<Raw, 3> raw{};
+    std::size_t n_raw = 0;
+
+    ~Impl() {
+        if (pitch) del_aubio_pitch(pitch);
+        if (in) del_fvec(in);
+        if (out) del_fvec(out);
+    }
+};
+
+PitchTracker::PitchTracker(PitchConfig cfg) : cfg_(cfg), impl_(std::make_unique<Impl>()) {
+    auto& m = *impl_;
+    m.hops_per_frame = cfg.frame_size / cfg.hop_size;
+    if (cfg.frame_size % cfg.hop_size || m.hops_per_frame > m.hop_energy.size())
+        throw std::invalid_argument("frame_size must be a multiple of hop_size, at most 64 hops");
+    m.pitch = new_aubio_pitch(cfg.method, cfg.frame_size, cfg.hop_size, cfg.sample_rate);
+    m.in = new_fvec(cfg.hop_size);
+    m.out = new_fvec(1);
+    if (!m.pitch || !m.in || !m.out) throw std::runtime_error("aubio pitch setup failed");
+    aubio_pitch_set_unit(m.pitch, "Hz");
+    aubio_pitch_set_silence(m.pitch, -120.0f);  // gating is ours, after the band-pass
+    m.dc = Biquad::make(true, cfg.hpf_hz, cfg.sample_rate);
+    m.hp = Biquad::make(true, cfg.band_lo_hz, cfg.sample_rate);
+    m.lp = Biquad::make(false, cfg.band_hi_hz, cfg.sample_rate);
+}
+
+PitchTracker::~PitchTracker() = default;
+
+bool PitchTracker::process(const float* hop, PitchFrame& frame) noexcept {
+    auto& m = *impl_;
+    double e = 0;
+    for (std::uint32_t i = 0; i < cfg_.hop_size; ++i) {
+        const double y = m.lp(m.hp(m.dc(hop[i])));
+        m.in->data[i] = static_cast<smpl_t>(y);
+        e += y * y;
+    }
+    m.energy += e - m.hop_energy[m.e_head];
+    m.hop_energy[m.e_head] = e;
+    m.e_head = (m.e_head + 1) % m.hops_per_frame;
+    m.samples += cfg_.hop_size;
+
+    aubio_pitch_do(m.pitch, m.in, m.out);
+    const float hz = m.out->data[0];
+    const float conf = aubio_pitch_get_confidence(m.pitch);
+    const float rms_db = 10.0f * std::log10(float(std::max(m.energy, 1e-20) / cfg_.frame_size));
+    const bool pitched = rms_db >= cfg_.gate_dbfs && conf >= cfg_.min_confidence && hz > 0.0f;
+
+    // Shift the 3-frame window; aubio's frame ends at `samples`, so its centre is frame/2 back.
+    m.raw[0] = m.raw[1];
+    m.raw[1] = m.raw[2];
+    m.raw[2] = {m.samples > cfg_.frame_size / 2 ? m.samples - cfg_.frame_size / 2 : 0, rms_db, conf,
+                pitched ? 69.0f + 12.0f * std::log2(hz / cfg_.tuning_a4_hz) : 0.0f, pitched};
+    if (++m.n_raw < 2) return false;
+
+    // Median removes a one-frame octave glitch; it needs both neighbours to vote.
+    const Raw& c = m.raw[1];
+    float midi = c.midi;
+    if (c.pitched && m.n_raw >= 3 && m.raw[0].pitched && m.raw[2].pitched) {
+        float v[3] = {m.raw[0].midi, c.midi, m.raw[2].midi};
+        std::sort(v, v + 3);
+        midi = v[1];
+    }
+    frame = {c.centre, c.rms_db, c.pitched, c.pitched ? cfg_.tuning_a4_hz * std::exp2((midi - 69.0f) / 12.0f) : 0.0f,
+             c.pitched ? midi : 0.0f, c.confidence};
+    return true;
+}
+
+}  // namespace f0craft::dsp

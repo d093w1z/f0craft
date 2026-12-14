@@ -38,7 +38,7 @@ public:
 
     // Sign of the current window's net displacement (-1 bending down, +1 up, 0 flat).
     int direction() const noexcept { return direction_; }
-    void reset() noexcept { count_ = 0; direction_ = 0; }
+    void reset() noexcept { count_ = 0; direction_ = 0; bend_level_.reset(); }
 
 private:
     double at(std::size_t i) const noexcept { return buf_[(head_ + kMaxFrames - count_ + i) % kMaxFrames]; }
@@ -56,6 +56,7 @@ private:
     std::array<std::array<double, kMaxFrames>, kRates> sin_{}, cos_{};
     std::size_t head_ = 0, count_ = 0;
     int direction_ = 0;
+    std::optional<double> bend_level_;  // pitch where the current bend was detected
 };
 
 }  // namespace f0craft::dsp

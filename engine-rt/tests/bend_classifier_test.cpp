@@ -1,5 +1,6 @@
 #include "dsp/bend_classifier.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -48,6 +49,11 @@ int main() {
         auto s = run(c, 1.0, [](double t) { return 74.0 + 0.30 * std::sin(2 * std::numbers::pi * 6.0 * t) - 2.0 * t; });
         assert(share(s, PitchState::Vibrato, warm) < 0.1);
     }
+    {   // narrow ±20 cent vibrato is vibrato, not stable (the two rules overlap)
+        BendClassifier c;
+        auto s = run(c, 1.5, [](double t) { return 74.0 + 0.20 * std::sin(2 * std::numbers::pi * 6.5 * t); });
+        assert(share(s, PitchState::Vibrato, warm) > 0.9);
+    }
     {   // too slow (2 Hz) and too narrow (±8 cents) are not vibrato
         BendClassifier a, b;
         auto s = run(a, 1.5, [](double t) { return 74.0 + 0.35 * std::sin(2 * std::numbers::pi * 2.0 * t); });
@@ -59,10 +65,13 @@ int main() {
         BendClassifier c;
         auto p = [](double t) { return t < 0.15 ? 67.0 : t < 0.25 ? 67.0 - 2.0 * (t - 0.15) / 0.10 : 65.0; };
         auto s = run(c, 0.8, p);
-        bool bend_seen = false;
-        for (auto st : s) bend_seen |= st == PitchState::Bend;
-        assert(bend_seen && c.direction() == 0);  // after the hold fills the window it is flat again
-        assert(s.back() == PitchState::Stable);
+        auto first = std::find(s.begin(), s.end(), PitchState::Bend);
+        assert(first != s.end());
+        // Once detected, the bend holds until the window is flat at the bent pitch: no transition gap.
+        auto last = std::find_if(first, s.end(), [](auto st) { return st != PitchState::Bend; });
+        assert(last != s.end() && *last == PitchState::Stable);
+        assert(std::all_of(last, s.end(), [](auto st) { return st == PitchState::Stable; }));
+        assert(c.direction() == 0);
     }
     {   // a scoop shorter than 120 ms is not an intentional bend
         BendClassifier c;

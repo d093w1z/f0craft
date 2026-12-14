@@ -109,9 +109,10 @@ PitchState BendClassifier::classify() noexcept {
     const double mean = sum / n, net = at(n - 1) - at(0), p2p = hi - lo;
     direction_ = std::abs(net) < cfg_.stable_dev ? 0 : (net < 0 ? -1 : 1);
 
-    if (std::max(hi - mean, mean - lo) <= cfg_.stable_dev) return PitchState::Stable;
-
+    // Vibrato before stable: the rules overlap (a ±20 cent vibrato is also within ±25 cents),
+    // and an oscillation that fits a 4-8 Hz sinusoid is vibrato however narrow.
     if (p2p >= cfg_.vibrato_min_p2p && fit_vibrato(n, mean)) return PitchState::Vibrato;
+    if (std::max(hi - mean, mean - lo) <= cfg_.stable_dev) { bend_level_.reset(); return PitchState::Stable; }
 
     if (std::abs(net) >= cfg_.bend_min_net) {
         const double dir = net < 0 ? -1.0 : 1.0, start = at(0);
@@ -124,8 +125,12 @@ PitchState BendClassifier::classify() noexcept {
         }
         for (std::size_t i = n - std::min(n, hold_frames_); i < n && ok; ++i)
             ok = (at(i) - start) * dir >= cfg_.bend_min_net;
-        if (ok) return PitchState::Bend;
+        if (ok) { bend_level_ = at(n - 1); return PitchState::Bend; }
     }
+    // Hysteresis: once a bend is detected it lasts while the pitch stays at the bent
+    // level, otherwise the window sliding off the pre-bend pitch reads as a transition.
+    if (bend_level_ && std::abs(at(n - 1) - *bend_level_) <= cfg_.stable_dev) return PitchState::Bend;
+    bend_level_.reset();
     return PitchState::Transition;
 }
 
