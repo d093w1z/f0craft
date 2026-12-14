@@ -253,3 +253,12 @@ def test_read_wav_24bit_stereo(tmp_path):
         w.setnchannels(2), w.setsampwidth(3), w.setframerate(44100), w.writeframes(raw)
     x, sr = score_recordings.read_wav(tmp_path / "s.wav")
     assert sr == 44100 and np.allclose(x * 2**23, vals.reshape(-1, 2).mean(axis=1))
+
+
+def test_real_recordings_regression(exe):
+    """test-data/harmonica: real takes. Steady and octave criteria only until bends are recorded."""
+    labels = ROOT / "test-data/harmonica/labels.toml"
+    rep = score_recordings.run(labels, exe)
+    assert not [f for f in rep["files"] if "error" in f], rep["files"]
+    assert rep["steady"]["correct"] >= score_recordings.FRAME_PASS, rep["steady"]
+    assert rep["octave_errors"]["rate"] < score_recordings.OCTAVE_MAX, rep["octave_errors"]
