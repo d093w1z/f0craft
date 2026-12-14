@@ -124,6 +124,8 @@ class InstrumentMeta(_Strict):
     breath: Literal["blow", "draw"] | None = None
     bend_semitones: float | None = None
     articulation: str | None = None
+    string: Annotated[int, Field(ge=1, le=12)] | None = None  # fretted strings: 1 = highest
+    fret: Annotated[int, Field(ge=0, le=36)] | None = None
 
 
 class Note(_Strict):

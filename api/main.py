@@ -24,6 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError
 
 from api import db
+from core import instruments
 from core.midi_file import document_from_midi, tracks_from_midi
 from core.schema.umds import Track, UMDSDocument
 from core.scoring.scorer import score
@@ -37,7 +38,7 @@ class SessionIn(BaseModel):
     song_id: str
     reference_track_id: str
     mode: Literal["jam_sync", "dtw_practice"] = "jam_sync"
-    instrument: Literal["midi", "harmonica"] = "midi"
+    instrument: Literal["midi", "audio", "harmonica"] = "midi"  # how the take was heard; harmonica = audio
     user_take: dict  # UMDS Track, as f0craft-rt's session_take sends it
     loop_start_sec: float | None = None
     loop_end_sec: float | None = None
@@ -48,7 +49,8 @@ class SessionIn(BaseModel):
 
 class LessonIn(BaseModel):
     session_id: str
-    harmonica_key: str = "C"
+    instrument: Literal["keyboard", "guitar", "harmonica", "voice", "melodic"] = "harmonica"
+    key: str = "C"  # harmonica key
     difficulty_level: int = Field(2, ge=1, le=5)
 
 
@@ -215,7 +217,17 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         except BaseException:
             c.execute("ROLLBACK")
             raise
-        return {"session_id": session_id, "user_track_id": take.track_id, "summary": summ}
+        return {"session_id": session_id, "user_track_id": take.track_id, "summary": summ, "report": report}
+
+    @app.get("/api/v1/sessions")
+    def list_sessions(song_id: str, c=Depends(conn)):
+        rows = c.execute("SELECT s.session_id, s.reference_track_id, s.mode, s.composite_score, s.note_accuracy,"
+                         " s.timing_error_ms, s.intonation_error_cents, s.created_at,"
+                         " (SELECT lesson_id FROM lessons l WHERE l.session_id = s.session_id"
+                         "  ORDER BY l.created_at DESC LIMIT 1) AS lesson_id"
+                         " FROM practice_sessions s WHERE s.song_id=? ORDER BY s.created_at DESC, s.rowid DESC LIMIT 100",
+                         (song_id,)).fetchall()
+        return [dict(r) for r in rows]
 
     @app.get("/api/v1/sessions/{session_id}/report")
     def get_report(session_id: str, c=Depends(conn)):
@@ -229,14 +241,29 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         row = c.execute("SELECT * FROM practice_sessions WHERE session_id=?", (body.session_id,)).fetchone()
         if not row:
             raise HTTPException(404, "session not found")
+        try:
+            inst = instruments.get(body.instrument, body.key)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
         doc = db.get_document(c, row["song_id"])
-        lesson = tutor(doc, doc.track(row["reference_track_id"]), json.loads(row["report_payload"]),
-                       key=body.harmonica_key, difficulty=body.difficulty_level)
         lesson_id = str(uuid.uuid4())
-        c.execute("INSERT INTO lessons (lesson_id, song_id, session_id, target_instrument, difficulty_level,"
-                  " lesson_payload, created_at) VALUES (?,?,?,?,?,?,?)",
-                  (lesson_id, row["song_id"], body.session_id, f"harmonica_diatonic_{body.harmonica_key}",
-                   body.difficulty_level, json.dumps(lesson), db.now()))
+        try:
+            lesson = tutor(doc, doc.track(row["reference_track_id"]), json.loads(row["report_payload"]), inst,
+                           difficulty=body.difficulty_level, track_prefix=f"drill_{lesson_id[:8]}")
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        c.execute("BEGIN")
+        try:
+            for d in lesson["drills"]:  # stored as tracks, so a drill can be the reference of a session
+                db.put_track(c, row["song_id"], Track.model_validate(d["track"], strict=False))
+            c.execute("INSERT INTO lessons (lesson_id, song_id, session_id, target_instrument, difficulty_level,"
+                      " lesson_payload, created_at) VALUES (?,?,?,?,?,?,?)",
+                      (lesson_id, row["song_id"], body.session_id, inst.name, body.difficulty_level,
+                       json.dumps(lesson), db.now()))
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
         return {"lesson_id": lesson_id} | lesson
 
     @app.get("/api/v1/lessons/{lesson_id}")

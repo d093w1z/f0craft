@@ -1,8 +1,11 @@
 """Performance scoring (spec §3.4): a user_take track against a reference track.
 
 Modes:
+`instrument` is how the take was heard: "midi", or "audio" for any instrument played into the
+mic ("harmonica" is accepted as audio).
+
 - jam_sync: strict timeline. Same pitch and |onset difference| <= tolerance (75 ms MIDI,
-  120 ms harmonica); take times are already latency-compensated by f0craft-rt.
+  120 ms audio); take times are already latency-compensated by f0craft-rt.
 - dtw_practice: self-paced. Notes are aligned in order by dynamic programming over pitch
   (an edit-distance alignment: unlike plain DTW it can skip a missed or extra note instead of
   forcing a wrong-pitch pair). Rhythm is judged after fitting take_time = a*ref_time + b, so
@@ -12,7 +15,7 @@ Looped jams: the reference notes inside the loop are repeated once per pass, and
 are continuous (loop_start + time since playback started), so pass k is compared with the
 loop shifted by k loop lengths.
 
-Composite (0-100): harmonica 40 % notes + 30 % timing + 30 % intonation; MIDI 50 % notes +
+Composite (0-100): audio 40 % notes + 30 % timing + 30 % intonation; MIDI 50 % notes +
 50 % timing/velocity. Velocity counts only against a reference whose velocities were played
 (live_capture or human_verified): a transcription's velocities are guesses.
 """
@@ -26,7 +29,7 @@ import numpy as np
 from core.schema.umds import Note, Track
 from core.scoring.midi_evaluator import _match, _stats
 
-TOLERANCE_MS = {"midi": 75.0, "harmonica": 120.0}
+TOLERANCE_MS = {"midi": 75.0, "audio": 120.0, "harmonica": 120.0}
 CENTS_PASS = {"steady": 25.0, "bent": 30.0}
 
 
@@ -84,6 +87,7 @@ def score(ref: Track, take: Track, mode: str = "jam_sync", instrument: str = "mi
     if mode not in ("jam_sync", "dtw_practice") or instrument not in TOLERANCE_MS:
         raise ValueError(f"unknown mode {mode!r} or instrument {instrument!r}")
     tol = tolerance_ms or TOLERANCE_MS[instrument]
+    audio = instrument != "midi"  # pitch was tracked from sound: intonation counts
     take_notes = sorted(take.notes, key=lambda n: n.start_sec)
     take_end = end_sec if end_sec is not None else \
         max((n.start_sec + n.duration_sec for n in take_notes), default=0.0) + tol / 1000
@@ -123,7 +127,7 @@ def score(ref: Track, take: Track, mode: str = "jam_sync", instrument: str = "mi
         timings.append(dt)
         t_scores.append(max(0.0, 1 - abs(dt) / tol))
         e |= {"status": "matched", "take_note_id": t.note_id, "timing_offset_ms": dt, "take_confidence": t.confidence}
-        if instrument == "harmonica":
+        if audio:
             meta_r, meta_t = r.instrument_meta, t.instrument_meta
             bent = bool((meta_r and meta_r.bend_semitones) or (meta_t and meta_t.bend_semitones))
             c = t.cents_offset  # same MIDI pitch, so the take's offset from it is the error
@@ -145,7 +149,7 @@ def score(ref: Track, take: Track, mode: str = "jam_sync", instrument: str = "mi
     timing_score = float(np.mean(t_scores)) if t_scores else 0.0
     rms = lambda v: float(np.sqrt(np.mean(np.square(v)))) if v else None  # noqa: E731
     intonation = None
-    if instrument == "harmonica":
+    if audio:
         intonation = {"steady_rms_cents": rms(cents_steady), "bent_rms_cents": rms(cents_bent),
                       "steady_pass": rms(cents_steady) is None or rms(cents_steady) <= CENTS_PASS["steady"],
                       "bent_pass": rms(cents_bent) is None or rms(cents_bent) <= CENTS_PASS["bent"],

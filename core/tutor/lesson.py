@@ -1,14 +1,15 @@
-"""Grounded lesson generator (spec §3.5).
+"""Grounded lesson generator (spec §3.5), for any instrument profile (core.instruments).
 
 The LLM never sees audio or a bare song title. It gets: the focus phrase of the verified
 reference track (picked deterministically: the 8-note window with the most problems in the
 session report), what happened to each of its notes, the report summary, nearby chords, and
-the harp's complete layout. It answers in a fixed JSON schema.
+the instrument's layout. It answers in a fixed JSON schema.
 
-Every drill note is then checked by code (core.harmonica): the note name parses, the pitch
-occurs in the song's reference track (no invented material), and the tab sounds that pitch on
-this harp. Errors go back to the model (up to MAX_ATTEMPTS); drills still failing are dropped,
-so no unverified tab reaches the UI. `verification` reports first-attempt accuracy too.
+Every drill note is then checked by code: the note name parses, the pitch occurs in the song's
+reference track (no invented material) and is playable on the instrument, and for instruments
+with a tab notation (harmonica, guitar) the tab sounds that pitch. Errors go back to the model
+(up to MAX_ATTEMPTS); drills still failing are dropped, so nothing unverified reaches the UI.
+`verification` reports first-attempt accuracy too.
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ import copy
 import json
 import re
 
-from core.harmonica import KEY_OFFSET, note_name, parse_tab, positions, tabs_for, verify_tab, verify_track
+from core.harmonica import note_name
+from core.instruments import Instrument
 from core.schema.umds import Track, UMDSDocument
 from core.tutor import llm
 
@@ -25,24 +27,28 @@ PHRASE = 8
 MAX_ATTEMPTS = 3
 NAMES = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 
-SCHEMA = {
-    "type": "object",
-    "properties": {
-        "feedback": {"type": "string"},
-        "drills": {"type": "array", "items": {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string"},
-                "instructions": {"type": "string"},
-                "notes": {"type": "array", "items": {
-                    "type": "object",
-                    "properties": {"note": {"type": "string"}, "tab": {"type": "string"}, "beats": {"type": "number"}},
-                    "required": ["note", "tab", "beats"]}},
-            },
-            "required": ["title", "instructions", "notes"]}},
-    },
-    "required": ["feedback", "drills"],
-}
+
+def schema_for(inst: Instrument, allowed: set[int]) -> dict:
+    """The answer's JSON schema. Decoding is constrained to the song's note names and, for tab
+    instruments, to real tab tokens; pairing them up correctly is still the model's job."""
+    note = {"note": {"type": "string", "enum": [note_name(m) for m in sorted(allowed)]}, "beats": {"type": "number"}}
+    required = ["note", "beats"]
+    if inst.notation:
+        note["tab"] = {"type": "string", "enum": sorted({t for m in allowed for t in inst.tokens(m)})}
+        required.append("tab")
+    return {
+        "type": "object",
+        "properties": {
+            "feedback": {"type": "string"},
+            "drills": {"type": "array", "items": {
+                "type": "object",
+                "properties": {"title": {"type": "string"}, "instructions": {"type": "string"},
+                               "notes": {"type": "array", "items": {"type": "object", "properties": note,
+                                                                    "required": required}}},
+                "required": ["title", "instructions", "notes"]}},
+        },
+        "required": ["feedback", "drills"],
+    }
 
 
 def parse_note(name: str) -> int | None:
@@ -98,25 +104,24 @@ def _describe(e: list[dict]) -> str:
     return "; ".join(parts)
 
 
-def build_prompt(doc: UMDSDocument, reference: Track, report: dict, key: str, difficulty: int) -> tuple[list, list]:
+def _how(inst: Instrument, midi: int) -> str:
+    if not inst.playable(midi):
+        return f"{note_name(midi)} (not playable on this instrument)"
+    return f"{note_name(midi)} (tab {' or '.join(inst.tokens(midi))})" if inst.notation else note_name(midi)
+
+
+def build_prompt(doc: UMDSDocument, reference: Track, report: dict, inst: Instrument, difficulty: int) -> tuple[list, list]:
     phrase, outcome = focus(reference, report)
     g = doc.global_analysis
     lines = [f"Song: {doc.metadata.title}" + (f", {g.tempo.bpm:.0f} BPM" if g.tempo else "")
              + (f", key {g.key.root} {g.key.mode}" if g.key else "") + ".",
-             f"Instrument: 10-hole Richter diatonic harmonica in {key}. Tab: 4 = hole 4 blow, -4 = hole 4 draw, "
-             "each ' is one semitone of bend (-3'' = hole 3 draw bent a whole step).",
-             "Every playable note on this harp (note: tabs):"]
-    by_pitch: dict[int, list[str]] = {}
-    for p in positions(key):
-        by_pitch.setdefault(p["midi"], []).append(p["tab"])
-    lines += [f"  {note_name(m)}: {' or '.join(t)}" for m, t in by_pitch.items()]
+             inst.layout()]
     if phrase:
         lines.append(f"Focus phrase from the reference melody ({phrase[0].start_sec:.2f}-"
                      f"{phrase[-1].start_sec + phrase[-1].duration_sec:.2f} s), and how the student played it:")
     for i, n in enumerate(phrase, 1):
-        tabs = tabs_for(n.pitch_midi, key)
-        lines.append(f"  {i}. {note_name(n.pitch_midi)} (tab {' or '.join(tabs) if tabs else 'not playable on this harp'})"
-                     f", lasting {n.duration_sec:.2f} s: {_describe(outcome.get(n.note_id, []))}")
+        lines.append(f"  {i}. {_how(inst, n.pitch_midi)}, lasting {n.duration_sec:.2f} s: "
+                     f"{_describe(outcome.get(n.note_id, []))}")
     s = report["summary"]
     t = s["timing_ms"]
     lines.append(f"Whole take: {s['matched']} of {s['reference_notes']} notes matched, {s['extra']} extra notes"
@@ -134,20 +139,21 @@ def build_prompt(doc: UMDSDocument, reference: Track, report: dict, key: str, di
         if chords:
             lines.append("Chords under the phrase (estimated): " + ", ".join(
                 f"{c.symbol} ({c.start_sec:.1f}-{c.end_sec:.1f} s)" for c in chords[:8]))
-    allowed = sorted({n.pitch_midi for n in reference.notes if tabs_for(n.pitch_midi, key)})
+    allowed = sorted({n.pitch_midi for n in reference.notes if inst.playable(n.pitch_midi)})
+    each = "the note name (like E4), its tab from the list above, and its length in beats" if inst.notation \
+        else "the note name (like E4) and its length in beats"
     lines.append(
         f"Write: (1) feedback, 2-4 sentences, about this take, using only the facts above; (2) two or three drills "
-        f"for difficulty {difficulty} of 5 that practise the focus phrase or pieces of it. Each drill note gives the "
-        f"note name (like E4), its tab from the list above, and its length in beats. Use only these notes: "
-        f"{', '.join(note_name(m) for m in allowed)}.")
-    messages = [{"role": "system", "content": "You are a harmonica teacher. Use only the facts you are given. "
-                                              "Never make up notes, chords or tabs. Answer with JSON only."},
+        f"for difficulty {difficulty} of 5 that practise the focus phrase or pieces of it. Each drill note gives "
+        f"{each}. Use only these notes: {', '.join(note_name(m) for m in allowed)}.")
+    messages = [{"role": "system", "content": f"You are a teacher of the {inst.label}. Use only the facts you are "
+                                              "given. Never make up notes, chords or tabs. Answer with JSON only."},
                 {"role": "user", "content": "\n".join(lines)}]
     return messages, phrase
 
 
-def check(answer: dict, allowed: set[int], key: str) -> tuple[list[list[str]], int, int]:
-    """Per drill, its errors; plus (tabs checked, tabs correct)."""
+def check(answer: dict, allowed: set[int], inst: Instrument) -> tuple[list[list[str]], int, int]:
+    """Per drill, its errors; plus (notes checked, notes correct)."""
     per_drill, total, ok = [], 0, 0
     for d in answer.get("drills", []):
         errs = []
@@ -163,7 +169,7 @@ def check(answer: dict, allowed: set[int], key: str) -> tuple[list[list[str]], i
             if midi not in allowed:
                 errs.append(f"note {k} {note_name(midi)} is not in this song's melody")
                 continue
-            if err := verify_tab(str(n.get("tab", "")).strip(), midi, key):
+            if err := inst.verify(n.get("tab"), midi):
                 errs.append(f"note {k}: {err}")
                 continue
             if not 0 < float(n.get("beats", 0)) <= 8:
@@ -174,34 +180,37 @@ def check(answer: dict, allowed: set[int], key: str) -> tuple[list[list[str]], i
     return per_drill, total, ok
 
 
-def to_track(i: int, drill: dict, key: str, bpm: float, model: str) -> Track:
+def to_track(track_id: str, drill: dict, inst: Instrument, bpm: float, model: str) -> Track:
     beat, t, notes = 60.0 / bpm, 0.0, []
     for k, n in enumerate(drill["notes"], 1):
-        tab = parse_tab(str(n["tab"]).strip())
         dur = float(n["beats"]) * beat
-        notes.append({"note_id": f"d{i}_n{k:03d}", "pitch_midi": parse_note(n["note"]), "cents_offset": 0.0,
+        notes.append({"note_id": f"{track_id}_n{k:03d}", "pitch_midi": parse_note(n["note"]), "cents_offset": 0.0,
                       "start_sec": t, "duration_sec": dur, "confidence": 1.0, "source": "f0craft_tutor_verified",
-                      "instrument_meta": {"instrument": f"harmonica_diatonic_{key}", "hole": tab["hole"],
-                                          "breath": tab["breath"], "bend_semitones": tab["bend"],
-                                          "articulation": "vibrato" if tab["vibrato"] else None}})
+                      "instrument_meta": inst.meta(n.get("tab"))})
         t += dur
-    return Track.model_validate({"track_id": f"drill_{i}", "role": "melody", "instrument": f"harmonica_diatonic_{key}",
+    return Track.model_validate({"track_id": track_id, "role": "melody", "instrument": inst.name,
                                  "provenance": "algorithmic", "algorithm": f"f0craft_tutor:{model}", "notes": notes},
                                 strict=False)
 
 
-def make_lesson(doc: UMDSDocument, reference: Track, report: dict, key: str = "C", difficulty: int = 2,
-                chat=llm.chat, model: str | None = None) -> dict:
-    if key not in KEY_OFFSET:
-        raise ValueError(f"unknown harp key {key!r}")
+def final_check(track: Track, inst: Instrument) -> list[str]:
+    """Re-check what ships, from the stored metadata alone: playable, and the tab sounds the pitch."""
+    errs = []
+    for n in track.notes:
+        sounds = inst.sounds(n.instrument_meta.model_dump()) if inst.notation else n.pitch_midi
+        if not inst.playable(n.pitch_midi) or sounds != n.pitch_midi:
+            errs.append(f"{n.note_id}: {note_name(n.pitch_midi)} written as {n.instrument_meta}")
+    return errs
+
+
+def make_lesson(doc: UMDSDocument, reference: Track, report: dict, inst: Instrument, difficulty: int = 2,
+                chat=llm.chat, model: str | None = None, track_prefix: str = "drill") -> dict:
     model = model or llm.MODEL
-    messages, phrase = build_prompt(doc, reference, report, key, difficulty)
-    allowed = {n.pitch_midi for n in reference.notes if tabs_for(n.pitch_midi, key)}
-    # Constrain decoding to the song's note names and real tab tokens; pairing them up is still the model's job.
-    schema = copy.deepcopy(SCHEMA)
-    props = schema["properties"]["drills"]["items"]["properties"]["notes"]["items"]["properties"]
-    props["note"]["enum"] = [note_name(m) for m in sorted(allowed)]
-    props["tab"]["enum"] = sorted({t for m in allowed for t in tabs_for(m, key)})
+    messages, phrase = build_prompt(doc, reference, report, inst, difficulty)
+    allowed = {n.pitch_midi for n in reference.notes if inst.playable(n.pitch_midi)}
+    if not allowed:
+        raise ValueError(f"no note of this part can be played on a {inst.label}")
+    schema = schema_for(inst, allowed)
     first = None
     answer: dict = {"feedback": "", "drills": []}
     errors: list[list[str]] = []
@@ -214,9 +223,9 @@ def make_lesson(doc: UMDSDocument, reference: Track, report: dict, key: str = "C
             answer = {"feedback": "", "drills": []}
             errors = [["the answer was not valid JSON"]]
         else:
-            errors, total, ok = check(answer, allowed, key)
+            errors, total, ok = check(answer, allowed, inst)
             if first is None:
-                first = {"tabs": total, "correct": ok}
+                first = {"notes": total, "correct": ok}
             if not any(errors) and answer.get("drills"):
                 break
         problems = [f"drill {i + 1}: {e}" for i, errs in enumerate(errors) for e in errs] or ["give at least one drill"]
@@ -227,26 +236,26 @@ def make_lesson(doc: UMDSDocument, reference: Track, report: dict, key: str = "C
     bpm = doc.global_analysis.tempo.bpm if doc.global_analysis.tempo else 90.0
     tempo = bpm * (0.5 + 0.1 * difficulty)  # practice slower than the song at low difficulty
     drills, rejected = [], 0
-    for i, (d, errs) in enumerate(zip(answer.get("drills", []), errors), 1):
+    for d, errs in zip(answer.get("drills", []), errors):
         if errs:
             rejected += 1
             continue
-        track = to_track(len(drills) + 1, d, key, tempo, model)
-        if errs := verify_track([n.model_dump() for n in track.notes], key):  # re-check what actually ships
+        track = to_track(f"{track_prefix}_{len(drills) + 1}", d, inst, tempo, model)
+        if errs := final_check(track, inst):
             raise RuntimeError(f"verified drill failed its final check: {errs}")
         drills.append({"title": d["title"], "instructions": d["instructions"],
-                       "tabs": " ".join(str(n["tab"]).strip() for n in d["notes"]), "tempo_bpm": tempo,
-                       "track": json.loads(track.model_dump_json())})
+                       "notation": " ".join(str(n["tab"]).strip() if inst.notation else n["note"] for n in d["notes"]),
+                       "tempo_bpm": tempo, "track": json.loads(track.model_dump_json())})
     delivered = sum(len(d["track"]["notes"]) for d in drills)
     return {
         "feedback": answer.get("feedback", ""),
         "focus": {"start_sec": phrase[0].start_sec if phrase else None,
                   "end_sec": phrase[-1].start_sec + phrase[-1].duration_sec if phrase else None,
-                  "notes": [{"note": note_name(n.pitch_midi), "tabs": tabs_for(n.pitch_midi, key)} for n in phrase]},
-        "harmonica_key": key,
+                  "notes": [{"note": note_name(n.pitch_midi), "tabs": inst.tokens(n.pitch_midi)} for n in phrase]},
+        "instrument": {"kind": inst.kind, "key": inst.key, "name": inst.name, "notation": inst.notation},
         "drills": drills,
         "model": model,
-        "verification": {"attempts": attempts, "first_attempt_tabs": (first or {}).get("tabs", 0),
+        "verification": {"attempts": attempts, "first_attempt_notes": (first or {}).get("notes", 0),
                          "first_attempt_correct": (first or {}).get("correct", 0), "drills_rejected": rejected,
-                         "tabs_delivered": delivered},
+                         "notes_delivered": delivered},
     }

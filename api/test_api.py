@@ -16,8 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC_EXAMPLE = ROOT / "test-data/umds/spec_example.f0c"
 
 
-def fake_tutor(doc, reference, report, key, difficulty):
-    return {"feedback": f"{len(report['notes'])} notes", "drills": [], "verification": {"all_verified": True}}
+def fake_tutor(doc, reference, report, inst, difficulty, track_prefix):
+    """One drill: the reference's first two notes, as the real tutor would build it."""
+    track = reference.model_copy(update={"track_id": f"{track_prefix}_1", "notes": reference.notes[:2]})
+    return {"feedback": f"{len(report['notes'])} notes on {inst.label}", "instrument": {"kind": inst.kind},
+            "drills": [{"title": "t", "track": json.loads(track.model_dump_json())}]}
 
 
 @pytest.fixture
@@ -71,14 +74,26 @@ def test_practice_loop_is_saved(client):
     rep = api.get(f"/api/v1/sessions/{sess['session_id']}/report").json()
     assert rep["report"]["summary"]["timing_ms"]["mean"] == pytest.approx(20, abs=0.5)
 
-    r = api.post("/api/v1/tutor/lesson", json={"session_id": sess["session_id"]})
-    assert r.status_code == 201 and r.json()["feedback"] == "5 notes"
-    assert api.get(f"/api/v1/lessons/{r.json()['lesson_id']}").json()["session_id"] == sess["session_id"]
+    assert sess["report"]["notes"][-1]["status"] == "missed"
+
+    r = api.post("/api/v1/tutor/lesson", json={"session_id": sess["session_id"], "instrument": "guitar"})
+    assert r.status_code == 201 and r.json()["feedback"] == "5 notes on guitar in standard tuning"
+    lesson = r.json()
+    assert api.get(f"/api/v1/lessons/{lesson['lesson_id']}").json()["session_id"] == sess["session_id"]
+    drill_id = lesson["drills"][0]["track"]["track_id"]
+    assert api.post("/api/v1/tutor/lesson", json={"session_id": sess["session_id"], "instrument": "banjo"}).status_code == 422
+
+    # A drill is a track of the song: it can be the reference of the next take.
+    r = api.post("/api/v1/sessions", json={"song_id": song_id, "reference_track_id": drill_id, "user_take": take(MELODY[:2])})
+    assert r.status_code == 201 and r.json()["summary"]["matched"] == 2
+    listed = api.get("/api/v1/sessions", params={"song_id": song_id}).json()
+    assert [x["reference_track_id"] for x in listed] == [drill_id, "midi_ch1"]
+    assert listed[1]["lesson_id"] == lesson["lesson_id"] and listed[0]["lesson_id"] is None
 
     c = sqlite3.connect(tmp / "f0craft.sqlite")
     assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     counts = {t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("songs", "tracks", "practice_sessions", "lessons")}
-    assert counts == {"songs": 1, "tracks": 2, "practice_sessions": 1, "lessons": 1}  # reference + the take
+    assert counts == {"songs": 1, "tracks": 4, "practice_sessions": 2, "lessons": 1}  # reference, drill, two takes
 
 
 def test_umds_import_patch_and_attach_midi(client):

@@ -229,13 +229,13 @@ def measure(n_lessons: int, model: str | None) -> dict:
             lessons = []
             for i, s in enumerate(sessions):
                 t0 = time.time()
-                made = api("POST", "/tutor/lesson", {"session_id": s["session_id"], "harmonica_key": "C",
+                made = api("POST", "/tutor/lesson", {"session_id": s["session_id"], "instrument": "harmonica", "key": "C",
                                                      "difficulty_level": 1 + i % 5}, timeout=1800)
                 stored = api("GET", f"/lessons/{made['lesson_id']}")
                 lessons.append(check_lesson(stored, ref_pitches) | stored["verification"]
                                | {"sec": time.time() - t0, "model": stored["model"]})
                 print(f"  lesson {i + 1}/{n_lessons}: {lessons[-1]['drills']} drills, {lessons[-1]['tabs']} tabs, "
-                      f"first try {stored['verification']['first_attempt_correct']}/{stored['verification']['first_attempt_tabs']}, "
+                      f"first try {stored['verification']['first_attempt_correct']}/{stored['verification']['first_attempt_notes']}, "
                       f"{lessons[-1]['sec']:.0f} s", flush=True)
             res["lessons"] = lessons
 
@@ -265,7 +265,8 @@ def gate(r: dict, n_lessons: int) -> list[str]:
         f.append(f"tabs: {len(wrong)} of {tabs} do not sound their pitch: {wrong[:5]}")
     if empty := [i for i, x in enumerate(r["lessons"]) if not x["drills"]]:
         f.append(f"lessons with no drill delivered: {empty}")
-    want = {"journal_mode": "wal", "songs": 1, "tracks": 1 + n_lessons, "sessions": n_lessons, "lessons": n_lessons,
+    drills = sum(x["drills"] for x in r["lessons"])  # each drill is stored as a track
+    want = {"journal_mode": "wal", "songs": 1, "tracks": 1 + n_lessons + drills, "sessions": n_lessons, "lessons": n_lessons,
             "hardware_profiles": 1, "orphans": 0}
     if r["db"] != want:
         f.append(f"database: {r['db']} (expected {want})")
@@ -284,7 +285,7 @@ def print_report(r: dict) -> None:
     if "lessons" in r:
         L = r["lessons"]
         tabs, wrong = sum(x["tabs"] for x in L), sum(len(x["wrong"]) for x in L)
-        first = sum(x["first_attempt_correct"] for x in L), sum(x["first_attempt_tabs"] for x in L)
+        first = sum(x["first_attempt_correct"] for x in L), sum(x["first_attempt_notes"] for x in L)
         print(f"lessons      {len(L)} by {L[0]['model']}, {sum(x['drills'] for x in L)} drills, "
               f"{tabs - wrong}/{tabs} delivered tabs sound their pitch")
         print(f"             model first attempt {first[0]}/{first[1]} tabs correct "

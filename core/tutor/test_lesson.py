@@ -1,7 +1,10 @@
 import json
 
 from core.schema.umds import Track, UMDSDocument
+from core.instruments import get
 from core.tutor.lesson import build_prompt, make_lesson, parse_note
+
+HARP, GUITAR, KEYS = get("harmonica", "C"), get("guitar"), get("keyboard")
 
 # Reference: C4 D4 E4 F4 G4 A4 (A4 = -3'' on a C harp)
 REF = Track.model_validate({"track_id": "ref", "role": "melody", "instrument": "x", "provenance": "human_verified",
@@ -34,7 +37,7 @@ class Scripted:
 
 
 def test_prompt_is_grounded():
-    messages, phrase = build_prompt(DOC, REF, REPORT, "C", 2)
+    messages, phrase = build_prompt(DOC, REF, REPORT, HARP, 2)
     text = messages[1]["content"]
     assert "A4 (tab -3'')" in text and "missed" in text and "30 ms late" in text
     assert "  E4: 2" in text and "C#4: -1'" in text  # full layout
@@ -43,9 +46,9 @@ def test_prompt_is_grounded():
 
 def test_correct_first_time():
     chat = Scripted(answer([("G4", "-2"), ("A4", "-3''")]))
-    lesson = make_lesson(DOC, REF, REPORT, chat=chat, model="m")
+    lesson = make_lesson(DOC, REF, REPORT, HARP, chat=chat, model="m")
     v = lesson["verification"]
-    assert v["attempts"] == 1 and v["first_attempt_correct"] == v["first_attempt_tabs"] == 2
+    assert v["attempts"] == 1 and v["first_attempt_correct"] == v["first_attempt_notes"] == 2
     notes = lesson["drills"][0]["track"]["notes"]
     assert [(n["pitch_midi"], n["instrument_meta"]["hole"], n["instrument_meta"]["bend_semitones"]) for n in notes] == [(67, 2, 0), (69, 3, -2)]
     assert lesson["drills"][0]["tempo_bpm"] == 70  # 100 BPM x (0.5 + 0.1 x 2)
@@ -53,18 +56,38 @@ def test_correct_first_time():
 
 def test_wrong_tab_is_sent_back_and_fixed():
     chat = Scripted(answer([("A4", "-3")]), answer([("A4", "-3''")]))
-    lesson = make_lesson(DOC, REF, REPORT, chat=chat)
+    lesson = make_lesson(DOC, REF, REPORT, HARP, chat=chat)
     assert "-3 plays B4, not A4 (use -3'')" in chat.calls[1]
     v = lesson["verification"]
-    assert v["attempts"] == 2 and v["first_attempt_correct"] == 0 and v["tabs_delivered"] == 1
+    assert v["attempts"] == 2 and v["first_attempt_correct"] == 0 and v["notes_delivered"] == 1
 
 
 def test_unfixable_drills_never_ship():
     bad = answer([("B4", "-3")], [("E4", "2")])  # B4 isn't in the song; second drill is fine
-    lesson = make_lesson(DOC, REF, REPORT, chat=Scripted(bad, bad, bad))
-    assert len(lesson["drills"]) == 1 and lesson["drills"][0]["tabs"] == "2"
+    lesson = make_lesson(DOC, REF, REPORT, HARP, chat=Scripted(bad, bad, bad))
+    assert len(lesson["drills"]) == 1 and lesson["drills"][0]["notation"] == "2"
     assert lesson["verification"]["drills_rejected"] == 1 and lesson["verification"]["attempts"] == 3
 
 
 def test_parse_note():
     assert parse_note("E4") == 64 and parse_note("C#5") == 73 and parse_note("Bb3") == 58 and parse_note("H2") is None
+
+
+def test_guitar_positions_are_verified():
+    # A4 on the G string is fret 14, not 2 (that's A3): sent back, then fixed.
+    chat = Scripted(answer([("A4", "3:2")]), answer([("A4", "1:5"), ("C4", "2:1")]))
+    lesson = make_lesson(DOC, REF, REPORT, GUITAR, chat=chat)
+    assert "3:2 plays A3, not A4" in chat.calls[1]
+    notes = lesson["drills"][0]["track"]["notes"]
+    assert [(n["instrument_meta"]["string"], n["instrument_meta"]["fret"]) for n in notes] == [(1, 5), (2, 1)]
+    assert lesson["instrument"]["kind"] == "guitar" and lesson["drills"][0]["notation"] == "1:5 2:1"
+    assert "  E2: 6:0" in build_prompt(DOC, REF, REPORT, GUITAR, 2)[0][1]["content"]
+
+
+def test_keyboard_drills_are_note_names():
+    chat = Scripted(json.dumps({"feedback": "ok", "drills": [
+        {"title": "t", "instructions": "i", "notes": [{"note": "C4", "beats": 1}, {"note": "A4", "beats": 2}]}]}))
+    lesson = make_lesson(DOC, REF, REPORT, KEYS, chat=chat)
+    assert lesson["drills"][0]["notation"] == "C4 A4" and lesson["verification"]["first_attempt_correct"] == 2
+    prompt = build_prompt(DOC, REF, REPORT, KEYS, 2)[0][1]["content"]
+    assert "tab" not in prompt.split("Write:")[1] and "piano or keyboard" in prompt

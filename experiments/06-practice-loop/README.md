@@ -37,7 +37,7 @@ Every step goes through the real processes, the same way the UI drives them:
 3. It starts `f0craft-rt --no-connect` with `jam_probe delay 0` looping its output back into its mic, calibrates on that loop, and jams the WAV. The engine hears its own playback as the student and sends a `session_take` when the jam stops.
 4. The harmonica take is posted to `/sessions`, followed by N−1 altered copies of it, each with one note dropped, pushed 30–40 ms early or late, and detuned. That way the lessons cover different problems.
 5. One lesson is requested per session through `/tutor/lesson`, cycling difficulty 1–5. Each lesson is read back from `/lessons/{id}`.
-6. The gate opens `f0craft.sqlite` read-only and checks it: WAL mode, 1 song, 1 + N tracks (the reference plus each take), N sessions, N lessons, 1 hardware profile, and no lesson without its session.
+6. The gate opens `f0craft.sqlite` read-only and checks it: WAL mode, 1 song, the reference plus each take and each drill as tracks, N sessions, N lessons, 1 hardware profile, and no lesson without its session.
 
 The tab check in step 5 is independent of the tutor's own check. For every drill note the API stored, it computes what that hole, breath and bend sounds on a Richter harp, which must equal the note's pitch. The pitch must also be one of the reference melody's notes. Every lesson must deliver at least one drill. The self-played take must score at least 90% note accuracy with mean timing within ±25 ms. This checks the calibration compensation and the scorer, not the student.
 

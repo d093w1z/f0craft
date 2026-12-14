@@ -70,6 +70,8 @@ struct InstrumentMeta {
     std::optional<std::string> breath;
     std::optional<double> bend_semitones;
     std::optional<std::string> articulation;
+    std::optional<int> string;  // fretted strings: 1 = highest
+    std::optional<int> fret;
 };
 
 struct Note {
@@ -161,8 +163,10 @@ F0C_JSON(Chord,
 F0C_JSON(ContourPoint, F0C_PUT(t_offset_sec); F0C_PUT(freq_hz); F0C_PUT(cents);,
                        F0C_GET(t_offset_sec); F0C_GET(freq_hz); F0C_GET(cents);)
 F0C_JSON(InstrumentMeta,
-    F0C_PUT(instrument); F0C_PUT(hole); F0C_PUT(breath); F0C_PUT(bend_semitones); F0C_PUT(articulation);,
-    F0C_GET(instrument); F0C_GET(hole); F0C_GET(breath); F0C_GET(bend_semitones); F0C_GET(articulation);)
+    F0C_PUT(instrument); F0C_PUT(hole); F0C_PUT(breath); F0C_PUT(bend_semitones); F0C_PUT(articulation);
+    F0C_PUT(string); F0C_PUT(fret);,
+    F0C_GET(instrument); F0C_GET(hole); F0C_GET(breath); F0C_GET(bend_semitones); F0C_GET(articulation);
+    F0C_GET(string); F0C_GET(fret);)
 F0C_JSON(Note,
     F0C_PUT(note_id); F0C_PUT(pitch_midi); F0C_PUT(cents_offset); F0C_PUT(start_sec); F0C_PUT(duration_sec);
     F0C_PUT(velocity); F0C_PUT(confidence); F0C_PUT(source); F0C_PUT(pitch_contour); F0C_PUT(instrument_meta);,
