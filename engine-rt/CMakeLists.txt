@@ -1,0 +1,3 @@
+add_library(f0craft_schema INTERFACE)
+target_include_directories(f0craft_schema INTERFACE src)
+target_link_libraries(f0craft_schema INTERFACE nlohmann_json::nlohmann_json)

@@ -1,0 +1,16 @@
+[project]
+name = "f0craft"
+version = "0.1.0"
+description = "Local-first music-learning, real-time performance and audio analysis engine"
+requires-python = ">=3.11"
+dependencies = ["pydantic>=2.6,<3"]
+
+[dependency-groups]
+dev = ["pytest>=8", "cmake>=3.24", "ninja"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["core", "experiments"]
