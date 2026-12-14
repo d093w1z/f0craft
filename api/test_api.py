@@ -2,6 +2,7 @@
 real ones have their own gates): these tests cover storage, validation and the session flow."""
 
 import json
+import wave
 import sqlite3
 import time
 from pathlib import Path
@@ -168,3 +169,19 @@ def test_title_defaults_to_the_uploaded_name(client):
     with mid.open("rb") as f:
         song_id = api.post("/api/v1/songs/import", files={"file": ("Blues in A.mid", f)}).json()["song_id"]
     assert api.get(f"/api/v1/songs/{song_id}").json()["metadata"]["title"] == "Blues in A"
+
+
+def test_guide_audio_for_a_song_without_a_recording(client):
+    api, tmp = client
+    mid = tmp / "x.mid"
+    write_midi(mid, MELODY)
+    with mid.open("rb") as f:
+        song_id = api.post("/api/v1/songs/import", files={"file": ("x.mid", f)}).json()["song_id"]
+    r = api.post(f"/api/v1/songs/{song_id}/tracks/midi_ch1/guide")
+    assert r.status_code == 200
+    path = Path(r.json()["audio_path"])
+    with wave.open(str(path)) as w:
+        end = max(t for _, t in MELODY)
+        assert w.getframerate() == 48000 and end < w.getnframes() / 48000 < end + 1.5
+    assert api.post(f"/api/v1/songs/{song_id}/tracks/midi_ch1/guide").json()["audio_path"] == str(path)  # cached
+    assert api.post(f"/api/v1/songs/{song_id}/tracks/nope/guide").status_code == 404

@@ -11,6 +11,7 @@ reference for an analysed recording).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -24,7 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError
 
 from api import db
-from core import instruments
+from core import instruments, render
 from core.midi_file import document_from_midi, tracks_from_midi
 from core.schema.umds import Track, UMDSDocument
 from core.scoring.scorer import score
@@ -165,6 +166,22 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         if not doc:
             raise HTTPException(404, "song not found")
         return json.loads(doc.model_dump_json())
+
+    @app.post("/api/v1/songs/{song_id}/tracks/{track_id}/guide")
+    def guide_audio(song_id: str, track_id: str, c=Depends(conn)):
+        """A WAV of the part played by a plain synth, for songs without a recording; cached per content."""
+        row = c.execute("SELECT umds_payload FROM tracks WHERE song_id=? AND track_id=?", (song_id, track_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "track not found")
+        path = files / f"guide_{hashlib.sha256(row['umds_payload'].encode()).hexdigest()[:16]}.wav"
+        if not path.exists():
+            track = Track.model_validate_json(row["umds_payload"])
+            if not track.notes:
+                raise HTTPException(422, "this part has no notes")
+            tmp = path.with_suffix(".part")
+            render.write_wav(tmp, render.render(track))
+            tmp.rename(path)  # never serve a half-written file
+        return {"audio_path": str(path)}
 
     @app.patch("/api/v1/songs/{song_id}/tracks/{track_id}")
     def patch_track(song_id: str, track_id: str, body: dict, c=Depends(conn)):

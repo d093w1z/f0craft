@@ -43,7 +43,7 @@ export default function Practice({ connected, panel, latest, instrument, send, t
   const parts = song?.tracks.filter((t) => t.role !== 'user_take' && !isDrill(t.track_id) && t.notes > 0) ?? []
   const prof = profile(instrument.kind)
   const playing = !!panel && panel.transport_state !== 'stopped'
-  const jamPath = target.kind === 'drill' ? '' : song?.audio_path ?? audioPath
+  const [playError, setPlayError] = useState('')
 
   // --- library -------------------------------------------------------------------------------
   const load = (select?: string) =>
@@ -128,15 +128,25 @@ export default function Practice({ connected, panel, latest, instrument, send, t
   }
 
   // --- transport -----------------------------------------------------------------------------
-  const play = () => {
+  const play = async () => {
     if (!song) return
+    setPlayError('')
     if (target.kind === 'drill') {
       const d = target.drill
       const end = Math.max(...d.track.notes.map((n) => n.start_sec + n.duration_sec))
       send('start_jam', { duration_sec: end + 60 / d.tempo_bpm, metronome_enabled: true, bpm: d.tempo_bpm,
                           tag: { kind: 'drill', song_id: song.song_id, track_id: d.track.track_id, title: d.title } })
     } else {
-      send('start_jam', { audio_path: jamPath, loop_start_sec: section.from, loop_end_sec: section.to, loop: section.repeat,
+      // The song's recording, else your own backing track, else the part played by a synth.
+      let path = song.audio_path ?? audioPath.trim()
+      if (!path) {
+        try {
+          path = (await api<{ audio_path: string }>(`/songs/${song.song_id}/tracks/${trackId}/guide`, { method: 'POST' })).audio_path
+        } catch (e) {
+          return setPlayError(`Could not make the guide track: ${(e as Error).message}`)
+        }
+      }
+      send('start_jam', { audio_path: path, loop_start_sec: section.from, loop_end_sec: section.to, loop: section.repeat,
                           metronome_enabled: section.click && section.bpm > 0, bpm: section.bpm,
                           tag: { kind: 'song', song_id: song.song_id, track_id: trackId } })
     }
@@ -181,7 +191,8 @@ export default function Practice({ connected, panel, latest, instrument, send, t
     && (instrument.kind !== 'harmonica' || l.instrument.key === instrument.key)
   const report = reports[selected]
   const lesson = lessons[selected]
-  const canPlay = connected && !!song && (target.kind === 'drill' || !!jamPath) && (target.kind === 'drill' || !!trackId)
+  // Why Play is unavailable, if it is: said next to the button rather than left to guess.
+  const blocked = !connected ? 'Start f0craft-rt to play.' : target.kind === 'song' && !trackId ? 'This song has no part to play along with.' : ''
 
   return (
     <section className="panel practice" aria-label="Practice">
@@ -208,7 +219,7 @@ export default function Practice({ connected, panel, latest, instrument, send, t
 
       {song && (
         <Transport target={target} song={song} panel={panel} latest={latest} section={section} setSection={setSection}
-          audioPath={audioPath} setAudioPath={setAudioPath} canPlay={canPlay} play={play}
+          audioPath={audioPath} setAudioPath={setAudioPath} blocked={blocked} playError={playError} play={play}
           stop={() => send('stop_jam')} back={() => setTarget({ kind: 'song' })} result={result} instrument={instrument} />
       )}
 
@@ -265,7 +276,7 @@ export default function Practice({ connected, panel, latest, instrument, send, t
 
 // The bar under the song picker: Play/Stop, where the jam is, and its options. A drill shows its
 // notes instead, with the one to play now highlighted as the click counts through it.
-function Transport({ target, song, panel, latest, section, setSection, audioPath, setAudioPath, canPlay, play, stop, back,
+function Transport({ target, song, panel, latest, section, setSection, audioPath, setAudioPath, blocked, playError, play, stop, back,
                      result, instrument }: {
   target: Target
   song: Song
@@ -275,7 +286,8 @@ function Transport({ target, song, panel, latest, section, setSection, audioPath
   setSection: (s: { from: number; to: number; repeat: boolean; click: boolean; bpm: number }) => void
   audioPath: string
   setAudioPath: (p: string) => void
-  canPlay: boolean
+  blocked: string
+  playError: string
   play: () => void
   stop: () => void
   back: () => void
@@ -330,7 +342,7 @@ function Transport({ target, song, panel, latest, section, setSection, audioPath
       )}
       <div className="row bar">
         {playing ? <button onClick={stop}>Stop</button>
-          : <button onClick={play} disabled={!canPlay}>{drill ? 'Play drill' : 'Play'}</button>}
+          : <button onClick={play} disabled={!!blocked}>{drill ? 'Play drill' : 'Play'}</button>}
         <div className="progress" aria-hidden="true"><div ref={fill} /></div>
         <span ref={time} className="time" />
         <span className="transport-state" aria-live="polite">{state}</span>
@@ -355,10 +367,13 @@ function Transport({ target, song, panel, latest, section, setSection, audioPath
         </div>
       )}
       {!drill && !song.audio_path && (
-        <label>Backing track (this song has no audio)<input value={audioPath} placeholder="/home/you/music/song.flac"
+        <label>This song has no recording, so Play plays the part with a simple synth. To play along with a recording
+          instead, give its path (optional)<input value={audioPath} placeholder="/home/you/music/song.flac"
           disabled={playing} onChange={(e) => setAudioPath(e.target.value)} /></label>
       )}
-      {result && !result.ok && <p className="error">{result.action.replace('_', ' ')}: {result.detail}</p>}
+      {blocked && !playing && <p className="muted">{blocked}</p>}
+      {playError && <p className="error">{playError}</p>}
+      {result && !result.ok && result.action !== 'set_instrument' && <p className="error">{result.action.replace('_', ' ')}: {result.detail}</p>}
       {!playing && instrument.kind === 'keyboard' && <p className="hint">Takes are recorded from your MIDI keyboard.</p>}
     </div>
   )
