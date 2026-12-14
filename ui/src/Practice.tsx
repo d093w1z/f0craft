@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { api, type Drill, type DrillNote, type Job, type Lesson, type Report, type SessionRow, type Song, type Summary } from './api'
 import type { Instrument, Panel } from './App'
 import Editor, { type PartTrack } from './Editor'
+import ProgressView from './Progress'
 import { noteName, profile } from './instrument'
 import type { CommandResult, JamTag, SessionTake, Telemetry } from './telemetry'
 
@@ -260,6 +261,8 @@ export default function Practice({ connected, panel, latest, instrument, send, t
             <button className="quiet" onClick={() => setEditing(false)}>Close the editor</button>
           </>
         : <button className="quiet" onClick={() => setEditing(true)} disabled={playing}>Edit this part</button>)}
+
+      {song && <ProgressView songId={song.song_id} refresh={history.length} onLevel={setDifficulty} />}
 
       {song && (
         <div className="results">

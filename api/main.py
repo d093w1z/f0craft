@@ -25,7 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError
 
 from api import db
-from core import instruments, render, stretch
+from core import instruments, progress, render, stretch
 from core.midi_file import document_from_midi, tracks_from_midi
 from core.schema.umds import Track, UMDSDocument
 from core.scoring.scorer import score
@@ -52,7 +52,7 @@ class LessonIn(BaseModel):
     session_id: str
     instrument: Literal["keyboard", "guitar", "harmonica", "voice", "melodic"] = "harmonica"
     key: str = "C"  # harmonica key
-    difficulty_level: int = Field(2, ge=1, le=5)
+    difficulty_level: int | None = Field(None, ge=1, le=5)  # None: the song's level from its progress
 
 
 class StretchIn(BaseModel):
@@ -272,6 +272,21 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
                          (song_id,)).fetchall()
         return [dict(r) for r in rows]
 
+    def history(c, song_id: str) -> list[dict]:
+        """Every session of a song, oldest first; drills are marked (they don't move the level)."""
+        rows = c.execute("SELECT session_id, reference_track_id, created_at, composite_score, note_accuracy,"
+                         " timing_error_ms, intonation_error_cents, playback_rate FROM practice_sessions"
+                         " WHERE song_id=? ORDER BY created_at, rowid", (song_id,)).fetchall()
+        return [dict(r) | {"drill": r["reference_track_id"].startswith("drill_")} for r in rows]
+
+    @app.get("/api/v1/progress")
+    def get_progress(song_id: str, c=Depends(conn)):
+        """Score history and lesson difficulty for one song (spec §6.1.4 milestones)."""
+        rows = history(c, song_id)
+        takes = [r["composite_score"] for r in rows if not r["drill"]]
+        return {"sessions": rows, "difficulty": progress.difficulty(takes),
+                "best": max(takes, default=None), "recent_mean": sum(takes[-5:]) / len(takes[-5:]) if takes else None}
+
     @app.get("/api/v1/sessions/{session_id}/report")
     def get_report(session_id: str, c=Depends(conn)):
         row = c.execute("SELECT * FROM practice_sessions WHERE session_id=?", (session_id,)).fetchone()
@@ -289,10 +304,12 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         except ValueError as e:
             raise HTTPException(422, str(e))
         doc = db.get_document(c, row["song_id"])
+        level = body.difficulty_level or progress.difficulty(
+            [r["composite_score"] for r in history(c, row["song_id"]) if not r["drill"]])["level"]
         lesson_id = str(uuid.uuid4())
         try:
             lesson = tutor(doc, doc.track(row["reference_track_id"]), json.loads(row["report_payload"]), inst,
-                           difficulty=body.difficulty_level, track_prefix=f"drill_{lesson_id[:8]}")
+                           difficulty=level, track_prefix=f"drill_{lesson_id[:8]}")
         except ValueError as e:
             raise HTTPException(422, str(e))
         c.execute("BEGIN")
@@ -301,13 +318,13 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
                 db.put_track(c, row["song_id"], Track.model_validate(d["track"], strict=False))
             c.execute("INSERT INTO lessons (lesson_id, song_id, session_id, target_instrument, difficulty_level,"
                       " lesson_payload, created_at) VALUES (?,?,?,?,?,?,?)",
-                      (lesson_id, row["song_id"], body.session_id, inst.name, body.difficulty_level,
+                      (lesson_id, row["song_id"], body.session_id, inst.name, level,
                        json.dumps(lesson), db.now()))
             c.execute("COMMIT")
         except BaseException:
             c.execute("ROLLBACK")
             raise
-        return {"lesson_id": lesson_id} | lesson
+        return {"lesson_id": lesson_id, "difficulty_level": level} | lesson
 
     @app.get("/api/v1/lessons/{lesson_id}")
     def get_lesson(lesson_id: str, c=Depends(conn)):
