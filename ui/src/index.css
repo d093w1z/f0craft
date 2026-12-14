@@ -318,6 +318,13 @@ canvas { display: block; }
 .mark.late, .mark.missed { color: var(--take-late); }
 .keys { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; color: var(--text-muted);
         border-top: 1px solid var(--border-subtle); padding-top: 12px; }
+.history { border-top: 1px solid var(--border-subtle); padding-top: 12px; }
+.history ol { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; max-height: 14em; overflow-y: auto; }
+.history .tool { width: 100%; text-align: left; border-color: transparent; }
+.history .tool.on { border-color: var(--accent-select); }
+.history .undone .tool { color: var(--text-muted); font-style: italic; }
+.follow-back { position: absolute; right: 14px; bottom: 14px; background: var(--surface-raised); }
+.save-state { color: var(--text-muted); }
 
 /* Dock */
 .dock { background: var(--surface-panel); border-top: 1px solid var(--border-subtle); min-height: 0; }

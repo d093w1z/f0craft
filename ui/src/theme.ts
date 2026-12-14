@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
 
 const TOKENS = [
   'surface-app', 'surface-panel', 'row-black', 'surface-raised', 'surface-lane', 'border-subtle', 'border-strong', 'text-primary',
-  'text-muted', 'text-error', 'accent-select', 'loop-region', 'playhead', 'grid-bar', 'grid-beat', 'grid-sub', 'grid-shade',
+  'text-muted', 'text-error', 'accent-select', 'accent-select-soft', 'loop-region', 'playhead', 'grid-bar', 'grid-beat', 'grid-sub', 'grid-shade',
   'pitch-stable', 'pitch-vibrato', 'pitch-bend', 'take-on', 'take-early', 'take-late', 'wave', 'key-white', 'key-black',
   'key-label', 'state-record', 'state-play', 'meter-ok', 'meter-warn', 'meter-clip',
 ] as const

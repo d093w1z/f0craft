@@ -412,7 +412,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
               setOpenImport('')
             }} />
           ) : song && shown ? (
-            <Arrangement songId={song.song_id} part={shown} readOnly={!!drill} partLabel={drill ? drill.title : partName(shown)}
+            <Arrangement key={`${song.song_id}/${shown.track_id}`} songId={song.song_id} part={shown} readOnly={!!drill} partLabel={drill ? drill.title : partName(shown)}
               bpm={drill ? drill.tempo_bpm : song.bpm} beats={drill ? [] : lanes?.beats ?? []}
               duration={drill ? 0 : doc?.metadata.duration_sec ?? 0} instrument={instrument} hasAudio={!drill && !!song.audio_path}
               loop={drill ? { from: 0, to: 0 } : loop} setLoop={drill ? () => {} : setLoop} latest={latest}
