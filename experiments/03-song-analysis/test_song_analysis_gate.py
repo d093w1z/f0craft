@@ -178,3 +178,10 @@ if __name__ == "__main__":
     fails = gate(res)
     print("\nPASS" if not fails else "\nFAIL:\n  " + "\n  ".join(fails))
     sys.exit(1 if fails else 0)
+
+
+def test_chordino_labels_parse():
+    assert pipeline.parse_chord("C#m7") == ("C#", "min7", None, 1, "min")
+    assert pipeline.parse_chord("E/B") == ("E", "maj", "B", 4, "maj")
+    assert pipeline.parse_chord("Bbdim") == ("Bb", "dim", None, 10, "min")
+    assert pipeline.parse_chord("Amaj7")[1:] == ("maj7", None, 9, "maj")

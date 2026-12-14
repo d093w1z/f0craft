@@ -6,7 +6,9 @@ Stages: ffmpeg decode to mono 44.1 kHz float -> loudness, leading-silence offset
 tempo/beats (Essentia RhythmExtractor2013, cross-checked with librosa) -> key (Essentia,
 edma profile) -> stems (Demucs htdemucs) and notes per stem (Basic Pitch), both in a Python 3.11
 environment (skipped if that isn't installed) -> chords on the harmonic stems, bass + other, or
-the mix without stems (beat-synchronous treble/bass chroma, major/minor templates, Viterbi) ->
+the mix without stems (Chordino via the vamp host, each chord's confidence from how well
+beat-synchronous chroma supports its triad; without the plugin, that chroma with major/minor
+templates and Viterbi) ->
 metrical-level check (harmonic rhythm) -> meter and downbeats (chord-change alignment) -> sections
 (novelty on beat-synchronous features).
 Every estimate carries its confidence and source.
@@ -148,6 +150,79 @@ def beat_chroma(x: np.ndarray, ticks: np.ndarray, tuning_hz: float) -> tuple[np.
     return treble / (tn + 1e-9), bass / (bn + 1e-9) * reliability, energy
 
 
+def chord_posteriors(x: np.ndarray, ticks: np.ndarray, tuning_hz: float):
+    """Per beat (column i spans ticks[i]..ticks[i+1]): the probability of each of the 24 triads
+    from template matching with a bass-root bonus, the triad labels, and the beat's energy."""
+    treble, bass, energy = beat_chroma(x, ticks, tuning_hz)
+    # librosa.util.sync adds a segment before the first and after the last tick; keep the
+    # segments between consecutive ticks only.
+    treble, bass, energy = treble[:, 1:len(ticks)], bass[:, 1:len(ticks)], energy[1:len(ticks)]
+    tmpl, labels = chord_templates()
+    score = tmpl @ treble + BASS_WEIGHT * bass[[r for r, _ in labels]]
+    prob = np.exp(CHORD_SHARPNESS * (score - score.max(axis=0)))
+    return prob / prob.sum(axis=0), labels, energy
+
+
+def triad_symbol(root: int, quality: str) -> str:
+    return NOTE_NAMES[root] + ("m" if quality == "min" else "")
+
+
+def parse_chord(symbol: str) -> tuple[str, str, str | None, int, str]:
+    """Chordino label (C#m7, E/B, Bdim, Amaj7) -> (root, quality, bass, root pitch class, nearest
+    triad 'maj'|'min'). Quality as the UI writes it: maj, min, min7, maj7, 7, dim, ..."""
+    root = symbol[:2] if len(symbol) > 1 and symbol[1] in "#b" else symbol[:1]
+    rest, _, bass = symbol[len(root):].partition("/")
+    quality = "maj" if rest == "" else "min" if rest == "m" else "min" + rest[1:] if rest.startswith("m") and not rest.startswith("maj") else rest
+    pc = (NOTE_NAMES.index(root[0]) + {"#": 1, "b": -1}.get(root[1:], 0)) % 12
+    return root, quality, bass or None, pc, "min" if quality.startswith(("min", "dim")) else "maj"
+
+
+def chordino_available() -> bool:
+    try:
+        import vamp
+
+        return "nnls-chroma:chordino" in vamp.list_plugins()
+    except ImportError:
+        return False
+
+
+def chordino_chords(x: np.ndarray, ticks: np.ndarray, tuning_hz: float) -> list[dict]:
+    """Chordino (NNLS chroma, its own HMM) for the labels and boundaries. It reports no confidence,
+    so each chord gets the mean beat posterior of its triad from chord_posteriors, and that
+    model's best other triad as the alternative: two methods, checked against each other."""
+    import vamp
+
+    feats = vamp.collect(x.astype(np.float32), SR, "nnls-chroma:chordino")["list"]
+    times = [float(f["timestamp"]) for f in feats] + [len(x) / SR]
+    prob, labels, _ = chord_posteriors(x, ticks, tuning_hz)
+    index = {lab: i for i, lab in enumerate(labels)}
+    out = []
+    for f, a, b in zip(feats, times, times[1:]):
+        if f["label"] == "N" or b <= a:
+            continue
+        root, quality, bass, pc, triad = parse_chord(f["label"])
+        cols = np.flatnonzero((ticks[:-1] < b) & (ticks[1:] > a))  # beats the chord overlaps
+        if not len(cols):
+            cols = np.array([int(np.clip(np.searchsorted(ticks, (a + b) / 2) - 1, 0, prob.shape[1] - 1))])
+        mean_p = prob[:, cols].mean(axis=1)
+        own = index[(pc, triad)]
+        alt = int(np.argmax(np.where(np.arange(len(labels)) == own, -1, mean_p)))
+        out.append({"chord_id": f"ch_{len(out) + 1:03d}", "symbol": f["label"], "root": root, "quality": quality,
+                    "bass": bass, "start_sec": a, "end_sec": b, "confidence": float(mean_p[own]), "source": "chordino_nnls",
+                    "alternatives": [{"symbol": triad_symbol(*labels[alt]), "confidence": float(mean_p[alt]),
+                                      "source": "f0craft_chroma_templates"}]})
+    return out
+
+
+def find_chords(x: np.ndarray, ticks: np.ndarray, tuning_hz: float) -> list[dict]:
+    if len(ticks) < 2:
+        return []
+    if chordino_available():
+        return chordino_chords(x, ticks, tuning_hz)
+    print("chords: the nnls-chroma Vamp plugin isn't installed, using chroma templates", file=sys.stderr)
+    return chords(x, ticks, tuning_hz)
+
+
 def chords(x: np.ndarray, ticks: np.ndarray, tuning_hz: float) -> list[dict]:
     """Template matching over beat-synchronous chroma with a bass-root bonus, smoothed by
     Viterbi. Each span keeps the runner-up chord as an alternative."""
@@ -155,14 +230,7 @@ def chords(x: np.ndarray, ticks: np.ndarray, tuning_hz: float) -> list[dict]:
 
     if len(ticks) < 2:
         return []
-    treble, bass, energy = beat_chroma(x, ticks, tuning_hz)
-    # librosa.util.sync adds a segment before the first and after the last tick; keep the
-    # segments between consecutive ticks only: column i+1 spans ticks[i]..ticks[i+1].
-    treble, bass, energy = treble[:, 1:len(ticks)], bass[:, 1:len(ticks)], energy[1:len(ticks)]
-    tmpl, labels = chord_templates()
-    score = tmpl @ treble + BASS_WEIGHT * bass[[r for r, _ in labels]]
-    prob = np.exp(CHORD_SHARPNESS * (score - score.max(axis=0)))
-    prob /= prob.sum(axis=0)
+    prob, labels, energy = chord_posteriors(x, ticks, tuning_hz)
     path = librosa.sequence.viterbi(prob, librosa.sequence.transition_loop(len(labels), CHORD_STAY))
     voiced = energy > 0.05 * np.median(energy)  # no chord over silent beats
 
@@ -181,7 +249,7 @@ def chords(x: np.ndarray, ticks: np.ndarray, tuning_hz: float) -> list[dict]:
         root, quality = labels[sp["state"]]
         alt = int(np.argsort(mean_p)[-2] if np.argmax(mean_p) == sp["state"] else np.argmax(mean_p))
         ar, aq = labels[alt]
-        sym = lambda r, q: NOTE_NAMES[r] + ("m" if q == "min" else "")
+        sym = triad_symbol
         out.append({"chord_id": f"ch_{n + 1:03d}", "symbol": sym(root, quality), "root": NOTE_NAMES[root],
                     "quality": quality, "bass": None, "start_sec": float(ticks[sp["first"]]),
                     "end_sec": float(ticks[sp["last"] + 1]), "confidence": float(mean_p[sp["state"]]),
@@ -191,37 +259,38 @@ def chords(x: np.ndarray, ticks: np.ndarray, tuning_hz: float) -> list[dict]:
     return out
 
 
-def metrical_level(x: np.ndarray, tempo: dict, ticks: np.ndarray, chord_list: list[dict],
-                   tuning_hz: float) -> tuple[dict, np.ndarray, list[dict]]:
-    """Harmonic-rhythm check on the beat tracker's metrical level. If chord changes sit more
-    than ~4.5 beats apart, the tracker has most likely counted subdivisions (e.g. arpeggiated
-    eighths), so re-track at the tempo that puts a change every 4 beats. The tracker's own
-    reading is kept as an alternative."""
+def metrical_level(x: np.ndarray, tempo: dict, ticks: np.ndarray, tuning_hz: float) -> tuple[dict, np.ndarray]:
+    """Harmonic-rhythm check on the beat tracker's metrical level, read from the beat-synchronous
+    template chords (Chordino's segments don't follow the beat grid closely enough to count in
+    beats). If changes sit more than ~4.5 beats apart, the tracker has most likely counted
+    subdivisions (e.g. arpeggiated eighths), so re-track at the tempo that puts a change every
+    4 beats. The tracker's own reading is kept as an alternative."""
     import librosa
 
+    chord_list = chords(x, ticks, tuning_hz)
     if len(chord_list) < 4:
-        return tempo, ticks, chord_list
+        return tempo, ticks
     # Sparse changes only say something about the beat level if the chords themselves are trusted:
     # on a dense mix the Viterbi path can sit on one weak chord for minutes.
     span = np.array([c["end_sec"] - c["start_sec"] for c in chord_list])
     if np.dot(span, [c["confidence"] for c in chord_list]) / span.sum() < CHORD_TRUST:
-        return tempo, ticks, chord_list
+        return tempo, ticks
     starts = [int(np.argmin(np.abs(ticks - c["start_sec"]))) for c in chord_list]
     k = float(np.median(np.diff(starts)))
     if k <= 4.5:
-        return tempo, ticks, chord_list
+        return tempo, ticks
     # ponytail: assumes one change per bar of 4; a song that truly changes chord every 2 bars is
     # halved. The original reading stays in alternatives; a downbeat tracker would settle it.
     bpm = tempo["bpm"] * 4 / k
     _, new_ticks = librosa.beat.beat_track(y=x, sr=SR, bpm=bpm, units="time")
     if len(new_ticks) < 8:
-        return tempo, ticks, chord_list
+        return tempo, ticks
     bpm = float(60 / np.median(np.diff(new_ticks)))
     conf = tempo["confidence"] / 2  # a heuristic correction, not a measurement
     tempo = {"bpm": bpm, "confidence": round(conf, 3), "source": "f0craft_harmonic_rhythm_level",
              "alternatives": [{"bpm": tempo["bpm"], "confidence": tempo["confidence"], "source": tempo["source"]},
                               *tempo["alternatives"]]}
-    return tempo, new_ticks, chords(x, new_ticks, tuning_hz)
+    return tempo, new_ticks
 
 
 def _notes_from_basic_pitch(events: list[dict]) -> list[dict]:
@@ -331,9 +400,9 @@ def analyze(path: Path) -> UMDSDocument:
         stem_tracks = stem_note_tracks(path, Path(stem_dir))
         harmonic = harmonic_stems(Path(stem_dir))
     h = x if harmonic is None else harmonic[:len(x)]
-    chord_source = "f0craft_chroma_viterbi" + ("" if harmonic is None else "_stems")
-    chord_list = chords(h, ticks, tuning_hz)
-    tempo, ticks, chord_list = metrical_level(h, tempo, ticks, chord_list, tuning_hz)
+    tempo, ticks = metrical_level(h, tempo, ticks, tuning_hz)
+    chord_list = find_chords(h, ticks, tuning_hz)
+    chord_source = (chord_list[0]["source"] if chord_list else "f0craft_chroma_viterbi") + ("" if harmonic is None else "_stems")
     beat_source = ("librosa_beat_track" if tempo["source"] == "f0craft_harmonic_rhythm_level"
                    else "essentia_rhythm_extractor_2013")
     ts, beats, _ = meter_downbeats(ticks, chord_list, beat_source)
