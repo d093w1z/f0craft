@@ -161,7 +161,12 @@ async def jam_once(wav: Path, duration: float) -> tuple[dict, dict]:
                 await next_msg(ws, lambda m: m["type"] == "telemetry" and m["calibration"]["state"] == "running")
                 cal = (await next_msg(ws, lambda m: m["type"] == "telemetry"
                                       and m["calibration"]["state"] in ("done", "failed")))["calibration"]
+                # Switch away and back first: a switch rebuilds the pitch tracker, and its frames must
+                # stay on the master clock (they once didn't, and every note of the take was dropped).
+                await command(ws, "set_instrument", kind="guitar")
+                await asyncio.sleep(0.5)
                 await command(ws, "set_instrument", kind="harmonica", key="C")
+                await asyncio.sleep(0.5)
                 await command(ws, "start_jam", audio_path=str(wav))
                 stop_at = duration - TAIL_SEC / 2
                 await next_msg(ws, lambda m: m["type"] == "telemetry" and (m["song_time_sec"] or 0) >= stop_at,

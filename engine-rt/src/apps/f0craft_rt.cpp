@@ -102,8 +102,11 @@ public:
             {
                 std::lock_guard lk(sh_.mu);
                 if (sh_.inst_changed) {  // not the RT thread: building the tracker may allocate
-                    if (sh_.instrument != kind_)
+                    if (sh_.instrument != kind_) {
                         tracker_ = std::make_unique<dsp::PitchTracker>(pitch_config(sh_.instrument, eng_.sample_rate()));
+                        // A new tracker counts samples from zero: its first sample is the next one fed.
+                        if (origin_) origin_ = next_;
+                    }
                     kind_ = sh_.instrument;
                     if (kind_ == "harmonica") harp_ = dsp::RichterHarmonica(sh_.key);
                     prev_hole_.reset();
