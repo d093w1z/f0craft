@@ -1,0 +1,89 @@
+// Client side of the f0craft-rt WebSocket protocol (spec §4.1).
+
+export type Harmonica = {
+  key: string
+  hole: number
+  breath: 'blow' | 'draw'
+  bend_semitones: number
+  state: string // stable | vibrato | bend | bend_hold | transition | unpitched
+  ambiguous: boolean
+}
+
+export type AudioInput = {
+  sample_index: number
+  rms_db: number
+  pitched: boolean
+  freq_hz: number | null
+  midi_float: number | null
+  cents_offset: number | null
+  confidence: number
+  aligned_song_time_sec: number | null
+  harmonica: Harmonica | null
+}
+
+export type Calibration = {
+  state: 'uncalibrated' | 'running' | 'done' | 'failed'
+  round_trip_samples: number
+  round_trip_ms: number
+  spread_ms: number
+  bursts_detected: number
+  bursts_attempted: number
+  error: string
+  reported_ms: number
+}
+
+export type Telemetry = {
+  type: 'telemetry'
+  sample_clock: number
+  sample_rate: number
+  epoch_us: number
+  song_time_sec: number | null
+  transport_state: 'stopped' | 'count_in' | 'playing'
+  audio_input: AudioInput | null
+  active_midi_notes: { note: number; velocity: number; held_ms: number; on_sample: number }[]
+  calibration: Calibration
+  stats: { buffer_size: number; input_drops: number; midi_drops: number }
+}
+
+export type CommandResult = { type: 'command_result'; action: string; ok: boolean; detail: string }
+
+export const ENGINE_URL = new URLSearchParams(location.search).get('engine') ?? 'ws://127.0.0.1:9001/stream'
+
+// One socket, reconnecting every second while the engine is down.
+export function connect(handlers: {
+  onTelemetry: (t: Telemetry) => void
+  onResult: (r: CommandResult) => void
+  onStatus: (connected: boolean) => void
+}): { send: (action: string, params?: object) => void; close: () => void } {
+  let ws: WebSocket | null = null
+  let closed = false
+  let retry: number | undefined
+
+  const open = () => {
+    ws = new WebSocket(ENGINE_URL)
+    ws.onopen = () => handlers.onStatus(true)
+    ws.onclose = () => {
+      handlers.onStatus(false)
+      if (!closed) retry = window.setTimeout(open, 1000)
+    }
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data)
+      if (msg.type === 'telemetry') handlers.onTelemetry(msg)
+      else if (msg.type === 'command_result') handlers.onResult(msg)
+    }
+  }
+  open()
+  return {
+    send: (action, params = {}) => {
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'command', action, params }))
+    },
+    close: () => {
+      closed = true
+      window.clearTimeout(retry)
+      ws?.close()
+    },
+  }
+}
+
+// Wall-clock milliseconds, same epoch as the engine's epoch_us.
+export const epochMs = () => performance.timeOrigin + performance.now()
