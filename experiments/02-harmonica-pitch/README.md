@@ -25,6 +25,33 @@ exactly as the DSP worker will run it on live input:
 draw bends on holes 1/2/3/4/6 at every available depth; breath rumble below 150 Hz; hiss;
 a −60 dBFS noise floor; and low draw notes whose 2nd harmonic is louder than the fundamental.
 
+## Real recordings
+
+Put WAVs (any sample rate, mono or stereo) next to
+[test-data/harmonica/labels.toml](../../test-data/harmonica/labels.toml), list each file with
+its harmonica tab, and run:
+
+```sh
+python experiments/02-harmonica-pitch/score_recordings.py test-data/harmonica/labels.toml
+```
+
+You don't need to give any timings. Each note is a pitched region, and the regions are
+paired with the tab tokens in order. So:
+
+- Hold each note about 1 s and take a breath (≥ 0.15 s of silence) between notes.
+- Record in a quiet room with the mic 10–20 cm away and no clipping.
+
+If the number of notes found doesn't match the tab, the scorer lists where it heard notes.
+
+How notes are scored:
+
+- **Steady notes:** against the reed's nominal pitch. `tuning_a4_hz = "auto"` estimates the
+  harp's tuning (often A=442) from the steady notes. A pitch two reeds share (G4 = 2 draw =
+  3 blow on a C harp) counts as correct on either reed.
+- **Bends:** the scorer takes the longest stable stretch at least 50 cents below the natural
+  pitch as the held bend. Each bend, held or not, reports the deepest point reached. So
+  practice takes are useful before a bend can be held.
+
 Differences from the spec:
 
 - **Pitch method:** aubio `yinfast`, not `yinfft`. aubio 0.4.9's yinfft reports confidence 0

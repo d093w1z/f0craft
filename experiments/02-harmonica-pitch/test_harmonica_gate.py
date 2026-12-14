@@ -157,3 +157,62 @@ if __name__ == "__main__":
     fails = gate(rep)
     print("PASS" if not fails else "FAIL:\n  " + "\n  ".join(fails))
     sys.exit(1 if fails else 0)
+
+
+# --- Real-recording scorer, exercised on synthetic takes in the same label format ---
+
+import score_recordings  # noqa: E402
+
+TAKES = {
+    "naturals.wav": "1 -1 2 -2 3 -3 4 -4 5 -5 6 -6 7 -7 8 -8 9 -9 10 -10",
+    "bends.wav": "-1' -2' -2'' -3' -3'' -3''' -4' -6'",
+    "vibrato.wav": "-4~ 5~",
+}
+
+
+def labelled_set(d: Path, labels: dict, tuning_cents: float = 7.9) -> Path:
+    """Synthesizes TAKES (harp tuned to A=442 by default) and writes labels.toml with `labels`."""
+    for i, (f, tab) in enumerate(TAKES.items()):
+        sig, _ = synth.render(seed=i + 1, events=synth.events_from_tab(tab), tuning_cents=tuning_cents, gap_sec=0.3)
+        synth.write_wav(d / f, sig)
+    toml = 'key = "C"\ntuning_a4_hz = "auto"\n' + "".join(f'\n[[take]]\nfile = "{f}"\ntab = "{t}"\n' for f, t in labels.items())
+    (d / "labels.toml").write_text(toml)
+    return d / "labels.toml"
+
+
+@pytest.fixture
+def exe():
+    if not EXE.exists():
+        pytest.skip(f"{EXE.name} not built (needs aubio)")
+    return EXE
+
+
+def test_recordings_scorer_passes_correct_labels(tmp_path, exe):
+    rep = score_recordings.run(labelled_set(tmp_path, TAKES), exe)
+    score_recordings.print_report(rep)
+    assert abs(rep["tuning_offset_cents"] - 7.9) < 3  # A=442 found from the steady notes
+    assert not score_recordings.gate(rep), score_recordings.gate(rep)
+    assert set(rep["bends"]) == {"-1", "-2", "-3"} and rep["vibrato_share"] > 0.5
+
+
+def test_recordings_scorer_catches_wrong_label(tmp_path, exe):
+    wrong = dict(TAKES, **{"bends.wav": TAKES["bends.wav"].replace("-1'", "-2'", 1)})  # played 1 draw, labelled 2 draw
+    fails = score_recordings.gate(score_recordings.run(labelled_set(tmp_path, wrong), exe))
+    assert any(f.startswith("bend -1") for f in fails), fails
+
+
+def test_recordings_scorer_reports_note_count_mismatch(tmp_path, exe):
+    short = dict(TAKES, **{"naturals.wav": TAKES["naturals.wav"].rsplit(" ", 1)[0]})
+    fails = score_recordings.gate(score_recordings.run(labelled_set(tmp_path, short), exe))
+    assert any("naturals.wav: found 20 notes, tab has 19" in f for f in fails), fails
+
+
+def test_recordings_scorer_reports_incomplete_bend(tmp_path, exe):
+    events = [{"kind": "bend", "hole": 2, "breath": "draw", "bend": -1, "reach_cents": -40}]
+    sig, _ = synth.render(seed=3, events=events, gap_sec=0.3)
+    synth.write_wav(tmp_path / "attempt.wav", sig)
+    (tmp_path / "labels.toml").write_text('key = "C"\ntuning_a4_hz = 440\n[[take]]\nfile = "attempt.wav"\ntab = "-2\'"\n')
+    rep = score_recordings.run(tmp_path / "labels.toml", exe)
+    (note,) = rep["notes"]
+    assert "no held bend found" in note["error"]
+    assert -55 < note["deepest_cents"] < -25 and note["target_cents"] == -100.0

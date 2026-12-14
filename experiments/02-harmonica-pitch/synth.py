@@ -6,11 +6,14 @@ broadband hiss, and low draw notes whose 2nd harmonic is louder than the
 fundamental (octave-jump bait).
 
     python experiments/02-harmonica-pitch/synth.py OUT_DIR    # writes harp_c.wav + harp_c.truth.json
+
+Also hosts the Richter layout and harmonica tab parsing shared with score_recordings.py.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sys
 import wave
 from pathlib import Path
@@ -21,13 +24,52 @@ SR = 48000
 HOP = 256
 A4 = 440.0
 
-# C harp (C4 = 60). Bends: (hole, breath) -> available depths.
+# C harp (C4 = 60); other keys transpose (G..B below C, Db..F# above), as RichterHarmonica.
 BLOW = [60, 64, 67, 72, 76, 79, 84, 88, 91, 96]
 DRAW = [62, 67, 71, 74, 77, 81, 83, 86, 89, 93]
+KEY_OFFSET = {"G": -5, "Ab": -4, "G#": -4, "A": -3, "Bb": -2, "A#": -2, "B": -1, "C": 0, "Db": 1, "C#": 1,
+              "D": 2, "Eb": 3, "D#": 3, "E": 4, "F": 5, "F#": 6, "Gb": 6}
 
 
-def reed_midi(hole: int, breath: str, bend: int = 0) -> int:
-    return (BLOW if breath == "blow" else DRAW)[hole - 1] + bend
+def reed_midi(hole: int, breath: str, bend: int = 0, key: str = "C") -> int:
+    return (BLOW if breath == "blow" else DRAW)[hole - 1] + bend + KEY_OFFSET[key]
+
+
+def max_bend(hole: int, breath: str) -> int:
+    """Depth the reed can bend down (0 if it is the lower reed of its hole)."""
+    blow, draw = BLOW[hole - 1], DRAW[hole - 1]
+    higher = "draw" if draw > blow else "blow"
+    return abs(draw - blow) - 1 if breath == higher else 0
+
+
+_TAB = re.compile(r"^(-?)(10|[1-9])('*)(~?)$")
+
+
+def parse_tab(token: str) -> dict:
+    """Standard harmonica tab: 4 = 4 blow, -4 = 4 draw, -3'' = 3 draw whole-step bend,
+    8' = 8 blow half-step bend, ~ suffix = vibrato."""
+    m = _TAB.match(token)
+    if not m:
+        raise ValueError(f"bad tab token {token!r} (examples: 4  -4  -3''  8'  -4~)")
+    breath, hole, bend = ("draw" if m[1] else "blow"), int(m[2]), -len(m[3])
+    if -bend > max_bend(hole, breath):
+        raise ValueError(f"{token!r}: hole {hole} {breath} cannot bend {-bend} semitone(s)")
+    if bend and m[4]:
+        raise ValueError(f"{token!r}: vibrato on a held bend is not supported")
+    return {"token": token, "hole": hole, "breath": breath, "bend": bend, "vibrato": bool(m[4])}
+
+
+def events_from_tab(tab: str) -> list[dict]:
+    events = []
+    for tok in tab.split():
+        n = parse_tab(tok)
+        if n["bend"]:
+            events.append({"kind": "bend", "hole": n["hole"], "breath": n["breath"], "bend": n["bend"]})
+        elif n["vibrato"]:
+            events.append({"kind": "vibrato", "hole": n["hole"], "breath": n["breath"], "rate": 5.5, "depth": 30, "dur": 1.2})
+        else:
+            events.append({"kind": "steady", "hole": n["hole"], "breath": n["breath"], "dur": 0.8})
+    return events
 
 
 def score() -> list[dict]:
@@ -46,14 +88,14 @@ def score() -> list[dict]:
     return events
 
 
-def _segments(events, rng) -> list[dict]:
+def _segments(events, rng, key="C", gap_sec=0.08, tuning=0.0) -> list[dict]:
     """Expands events into labelled pitch segments (midi trajectories are linear per segment)."""
     segs, t = [], 0.10
-    gap = lambda: {"label": "silence", "dur": 0.08}
+    gap = lambda: {"label": "silence", "dur": gap_sec}
     segs.append({"label": "silence", "dur": t})
     for ev in events:
         h, b = ev["hole"], ev["breath"]
-        nat = reed_midi(h, b) + rng.uniform(-0.05, 0.05)  # player intonation, ±5 cents
+        nat = reed_midi(h, b, key=key) + tuning + rng.uniform(-0.05, 0.05)  # player intonation, ±5 cents
         note = {"hole": h, "breath": b, "gain": rng.uniform(0.25, 1.0), "weak_fundamental": b == "draw" and h <= 4}
         if ev["kind"] == "steady":
             segs.append({**note, "label": "steady", "dur": ev["dur"], "m0": nat, "m1": nat, "bend": 0})
@@ -61,7 +103,9 @@ def _segments(events, rng) -> list[dict]:
             segs.append({**note, "label": "vibrato", "dur": ev["dur"], "m0": nat, "m1": nat, "bend": 0,
                          "vib_rate": ev["rate"], "vib_depth": ev["depth"] / 100.0})
         else:
-            tgt = reed_midi(h, b, ev["bend"]) + rng.uniform(-0.12, 0.08)  # held bend lands -12..+8 cents off
+            tgt = reed_midi(h, b, ev["bend"], key) + tuning + rng.uniform(-0.12, 0.08)  # held bend lands -12..+8 cents off
+            if "reach_cents" in ev:  # an incomplete bend attempt
+                tgt = nat + ev["reach_cents"] / 100.0
             segs += [
                 {**note, "label": "steady", "dur": 0.15, "m0": nat, "m1": nat, "bend": 0},
                 {**note, "label": "bend_glide", "dur": 0.10 + 0.03 * -ev["bend"], "m0": nat, "m1": tgt, "bend": None},
@@ -85,9 +129,10 @@ def _lowpass_noise(n, cutoff, rng):
     return out / (np.abs(out).max() + 1e-12)
 
 
-def render(seed: int = 7):
+def render(seed: int = 7, events=None, key="C", tuning_cents=0.0, gap_sec=0.08):
+    """tuning_cents shifts every reed, e.g. +7.9 for a harp tuned to A=442."""
     rng = np.random.default_rng(seed)
-    segs = _segments(score(), rng)
+    segs = _segments(score() if events is None else events, rng, key, gap_sec, tuning_cents / 100.0)
     n = int(np.ceil(segs[-1]["end"] * SR))
     t = np.arange(n) / SR
     midi = np.full(n, np.nan)
@@ -147,20 +192,24 @@ def render(seed: int = 7):
         frames["breath"].append(s.get("breath"))
         frames["bend"].append(s.get("bend"))
     boundaries = sorted({s["start"] for s in segs} | {s["end"] for s in segs})
-    truth = {"sample_rate": SR, "hop": HOP, "key": "C", "seed": seed, "boundaries_sec": boundaries,
+    truth = {"sample_rate": SR, "hop": HOP, "key": key, "seed": seed, "boundaries_sec": boundaries,
              "segments": [{k: v for k, v in s.items() if k not in ("gain",)} for s in segs], "frames": frames}
     return signal.astype(np.float32), truth
+
+
+def write_wav(path: Path, signal: np.ndarray) -> None:
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes((np.clip(signal, -1, 1) * 32767).astype("<i2").tobytes())
 
 
 def write(out_dir: Path, seed: int = 7) -> tuple[Path, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     signal, truth = render(seed)
     wav, js = out_dir / "harp_c.wav", out_dir / "harp_c.truth.json"
-    with wave.open(str(wav), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(SR)
-        w.writeframes((np.clip(signal, -1, 1) * 32767).astype("<i2").tobytes())
+    write_wav(wav, signal)
     js.write_text(json.dumps(truth))
     return wav, js
 

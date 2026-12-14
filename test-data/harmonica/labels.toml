@@ -1,0 +1,26 @@
+# Labels for the Phase 2 real-recording gate:
+#   python experiments/02-harmonica-pitch/score_recordings.py test-data/harmonica/labels.toml
+#
+# Tab: 4 = 4 blow, -4 = 4 draw, -2' = 2 draw half-step bend, -2'' = whole-step, -4~ = vibrato.
+# One token per note, in the order played, with a breath (silence) between notes.
+
+key = "C"
+tuning_a4_hz = "auto"   # or the number on the harp's box/cover plate, e.g. 442
+
+[[take]]
+file = "naturals.wav"
+tab = "1 -1 2 -2 3 -3 4 -4 5 -5 6 -6 7 -7 8 -8 9 -9 10 -10"
+
+# [[take]]
+# file = "vibrato.wav"
+# tab = "-4~ 5~"
+
+# Uncomment when you can hold them; the gate needs -1 and -2 draw bends.
+# [[take]]
+# file = "bends.wav"
+# tab = "-1' -4' -6' -2' -3' -2'' -3''"
+
+# Practice attempts are useful before then: a failed bend still reports how deep it got.
+# [[take]]
+# file = "bend_attempts.wav"
+# tab = "-4' -4' -4'"
