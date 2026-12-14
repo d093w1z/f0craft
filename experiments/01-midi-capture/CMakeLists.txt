@@ -1,0 +1,2 @@
+add_executable(midi_loopback_stress midi_loopback_stress.cpp)
+target_link_libraries(midi_loopback_stress PRIVATE f0craft_midi)
