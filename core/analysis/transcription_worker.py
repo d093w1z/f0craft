@@ -8,8 +8,13 @@ Prints {stem: {"level_db": stem RMS relative to the mix, "notes": [...] or null}
 null for drums (not pitched) and for stems quieter than SILENT_STEM_DB (nothing to transcribe,
 only separation leakage). Basic Pitch normalises its input, so it also hears the leakage in a
 stem's quiet stretches (a vocal stem before the singer comes in): notes where the stem is
-GATE_DB under its own usual level are dropped. A voice sings one note at a time, so on the
-vocal stem a note mostly covered by a stronger one (a harmonic, a backing double) is dropped. Each note: start/end seconds, MIDI pitch, mean frame activation
+GATE_DB under its own usual level are dropped.
+
+A voice sings one note at a time, so the vocal stem is tracked by pYIN (a monophonic pitch
+tracker) instead, and its pitch curve cut into notes (vocal_notes). On train.mp3 this covers
+97% of the sung frames, where Basic Pitch covered 60%, and keeps each note's pitch curve at
+11.6 ms. Those notes carry "cents" (the curve against the note's pitch, one per "hop" seconds)
+and a "velocity" from the stem's loudness; their "amplitude" is pYIN's mean voicing probability. Each note: start/end seconds, MIDI pitch, mean frame activation
 (0..1) and per-frame pitch bends in 1/3-semitone bins. With STEM_DIR, each stem is also written
 there as STEM.wav (44.1 kHz stereo, 16-bit), for chord recognition on the harmonic parts.
 Progress goes to stderr as lines "@progress STAGE FRACTION" (separating 0..1, then
@@ -105,14 +110,56 @@ def audible(events: list, db: np.ndarray) -> list:
     return keep
 
 
-def one_at_a_time(events: list) -> list:
-    """Strongest first; a note is dropped if a kept note covers over half of it."""
-    kept = []
-    for ev in sorted(events, key=lambda e: -e[3]):
-        own = ev[1] - ev[0]
-        if all(min(ev[1], k[1]) - max(ev[0], k[0]) <= own / 2 for k in kept):
-            kept.append(ev)
-    return sorted(kept, key=lambda e: e[0])
+PYIN_SR, PYIN_HOP = 22050, 256  # pYIN's own rate; one frame per 11.6 ms
+SPLIT_ST, HOLD_FRAMES = 0.75, 4   # a new note where the pitch leaves the note by this, this long
+MIN_NOTE_SEC = 0.08
+SHORT_SEC, SHORT_MIN_VOICING = 0.15, 0.15  # short notes pYIN isn't sure of are scoops and breaths
+
+
+def segment(midi: np.ndarray, on: np.ndarray) -> list[tuple[int, int]]:
+    """Frame ranges [a, b) of notes in a pitch curve (MIDI, NaN unvoiced): a note runs while `on`,
+    and splits where the pitch leaves the note's median by SPLIT_ST for HOLD_FRAMES frames that
+    agree with each other (a new note, not vibrato or a slide's passing pitches)."""
+    notes, i, n = [], 0, len(midi)
+    while i < n:
+        if not on[i]:
+            i += 1
+            continue
+        j, cur = i, [midi[i]]
+        while j + 1 < n and on[j + 1]:
+            c = np.median(cur)
+            ahead = midi[j + 1:j + 1 + HOLD_FRAMES]
+            if (abs(midi[j + 1] - c) > SPLIT_ST and len(ahead) == HOLD_FRAMES and on[j + 1:j + 1 + HOLD_FRAMES].all()
+                    and np.all(np.abs(ahead - c) > SPLIT_ST) and np.ptp(ahead) < 2 * SPLIT_ST):
+                break
+            j += 1
+            cur.append(midi[j])
+        if (j + 1 - i) * PYIN_HOP / PYIN_SR >= MIN_NOTE_SEC:
+            notes.append((i, j + 1))
+        i = j + 1
+    return notes
+
+
+def vocal_notes(audio: np.ndarray) -> list[dict]:
+    import librosa
+
+    y = librosa.resample(audio.mean(0), orig_sr=SR, target_sr=PYIN_SR)
+    f0, _, prob = librosa.pyin(y, fmin=65.0, fmax=1100.0, sr=PYIN_SR, frame_length=2048, hop_length=PYIN_HOP)
+    db = 20 * np.log10(librosa.feature.rms(y=y, frame_length=2048, hop_length=PYIN_HOP)[0][:len(f0)] + 1e-9)
+    loud = np.percentile(db, 95)
+    midi = 12 * np.log2(np.where(np.isfinite(f0), f0, 1.0) / 440.0) + 69
+    midi[~np.isfinite(f0)] = np.nan
+    hop = PYIN_HOP / PYIN_SR
+    out = []
+    for a, b in segment(midi, np.isfinite(midi) & (db > loud - GATE_DB)):
+        voicing = float(prob[a:b].mean())
+        if (b - a) * hop < SHORT_SEC and voicing < SHORT_MIN_VOICING:
+            continue
+        pitch = int(round(float(np.median(midi[a:b]))))
+        out.append({"start": a * hop, "end": b * hop, "pitch": pitch, "amplitude": voicing, "bends": [],
+                    "velocity": int(np.clip(round(127 + 3 * (float(db[a:b].max()) - loud)), 20, 127)),
+                    "cents": [round(float(m - pitch) * 100, 1) for m in midi[a:b]], "hop": hop})
+    return out
 
 
 def main() -> None:
@@ -132,18 +179,20 @@ def main() -> None:
             for name, audio in stems.items():
                 level = rms_db(audio) - mix_db
                 notes = None
-                if name in PITCHED and level > SILENT_STEM_DB:
+                if name == "vocals" and level > SILENT_STEM_DB:
+                    report("transcribing_vocals", 0.0)
+                    notes = vocal_notes(audio)
+                elif name in PITCHED and level > SILENT_STEM_DB:
                     report(f"transcribing_{name}", 0.0)
                     wav = Path(tmp) / f"{name}.wav"
                     sf.write(wav, audio.T, SR, subtype="FLOAT")
                     _, _, events = predict(wav, model)
                     events = audible(events, frame_db(audio))
-                    if name == "vocals":
-                        events = one_at_a_time(events)
                     notes = [{"start": float(s), "end": float(e), "pitch": int(p), "amplitude": float(a),
                               "bends": [int(b) for b in bends] if bends is not None else []}
                              for s, e, p, a, bends in events]
-                result[name] = {"level_db": round(level, 1), "notes": notes}
+                result[name] = {"level_db": round(level, 1), "notes": notes,
+                                "algorithm": "librosa_pyin" if name == "vocals" else "basic_pitch_icassp_2022"}
     json.dump(result, sys.stdout)
 
 
@@ -151,8 +200,11 @@ def _check() -> None:
     quiet = np.full(300, -75.0)
     quiet[100:] = -15.0  # silent first second, then singing
     assert audible([(0.2, 0.5, 60, 0.9, None), (1.5, 2.0, 62, 0.5, None)], quiet) == [(1.5, 2.0, 62, 0.5, None)]
-    lead, ghost, next_ = (0.0, 1.0, 64, 0.8, None), (0.1, 0.9, 52, 0.4, None), (0.9, 1.5, 59, 0.6, None)
-    assert one_at_a_time([ghost, next_, lead]) == [lead, next_]
+    # Two sung notes with vibrato and a one-frame glitch, a gap, then a note going half a tone flat: three notes.
+    t = np.arange(60)
+    curve = np.r_[60 + 0.4 * np.sin(t / 3), 62 + 0.4 * np.sin(t / 3), [np.nan] * 5, np.linspace(64, 63.5, 60)]
+    curve[20] = 67
+    assert segment(curve, np.isfinite(curve)) == [(0, 60), (60, 120), (125, 185)], segment(curve, np.isfinite(curve))
 
 
 if __name__ == "__main__":

@@ -294,21 +294,26 @@ def metrical_level(x: np.ndarray, tempo: dict, ticks: np.ndarray, tuning_hz: flo
     return tempo, new_ticks
 
 
-def _notes_from_basic_pitch(events: list[dict]) -> list[dict]:
+def _notes_from_worker(events: list[dict], source: str) -> list[dict]:
+    """The worker's notes as UMDS notes. Basic Pitch's carry pitch bends in 1/3-semitone bins;
+    pYIN's carry the pitch curve itself ("cents" every "hop" seconds) and a loudness velocity."""
     notes = []
     for n, ev in enumerate(sorted(events, key=lambda e: (e["start"], e["pitch"]))):
-        cents = [(b - BP_BEND_OFFSET_BINS) * 100 / 3 for b in ev["bends"]]
+        if "cents" in ev:
+            cents, hop = ev["cents"], ev["hop"]
+        else:
+            cents = [(b - BP_BEND_OFFSET_BINS) * 100 / 3 for b in ev["bends"]]
+            hop = (ev["end"] - ev["start"]) / max(len(cents) - 1, 1)
         offset = float(np.clip(np.median(cents), -50, 50)) if cents else 0.0
         contour = None
         if cents and max(cents) - min(cents) > 0:  # keep the curve only when the pitch moves
-            times = np.linspace(0, ev["end"] - ev["start"], len(cents))
-            contour = [{"t_offset_sec": float(t), "cents": c,
-                        "freq_hz": 440.0 * 2 ** ((ev["pitch"] + c / 100 - 69) / 12)} for t, c in zip(times, cents)]
+            contour = [{"t_offset_sec": i * hop, "cents": c,
+                        "freq_hz": 440.0 * 2 ** ((ev["pitch"] + c / 100 - 69) / 12)} for i, c in enumerate(cents)]
         amp = float(np.clip(ev["amplitude"], 0, 1))
         notes.append({"note_id": f"n_{n + 1:05d}", "pitch_midi": ev["pitch"], "cents_offset": offset,
                       "start_sec": ev["start"], "duration_sec": ev["end"] - ev["start"],
-                      "velocity": int(np.clip(round(127 * amp), 1, 127)), "confidence": amp,
-                      "source": "basic_pitch_icassp_2022", "pitch_contour": contour})
+                      "velocity": ev.get("velocity") or int(np.clip(round(127 * amp), 1, 127)), "confidence": amp,
+                      "source": source, "pitch_contour": contour})
     return notes
 
 
@@ -336,9 +341,10 @@ def stem_note_tracks(path: Path, stem_dir: Path | None = None,
             raise RuntimeError(f"{worker.name} failed on {path}:\n{''.join(log)[-3000:]}")
         out.seek(0)
         result = json.load(out)
-    return [{"track_id": f"demucs_{stem}_basic_pitch", "role": "melody", "instrument": stem,
-             "provenance": "algorithmic", "algorithm": "htdemucs+basic_pitch",
-             "notes": _notes_from_basic_pitch(r["notes"])}
+    short = {"basic_pitch_icassp_2022": "basic_pitch", "librosa_pyin": "pyin"}
+    return [{"track_id": f"demucs_{stem}_{short[r['algorithm']]}", "role": "melody", "instrument": stem,
+             "provenance": "algorithmic", "algorithm": f"htdemucs+{short[r['algorithm']]}",
+             "notes": _notes_from_worker(r["notes"], r["algorithm"])}
             for stem, r in result.items() if r["notes"] is not None]
 
 
