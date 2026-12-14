@@ -36,6 +36,7 @@ struct MidiEvent {
 // stopped (see JackEngine::stop_jam); read by the callback only while it runs.
 struct JamParams {
     std::vector<float> stereo;        // interleaved L/R at the engine rate
+    std::vector<float> part;          // optional second stream on the same timeline (the part by a synth)
     std::uint64_t start_sample = 0;   // master clock where song time == loop_start
     std::uint64_t loop_start = 0, loop_end = 0;  // song frames; loop_end > loop_start
     bool loop = false;                // repeat the region; otherwise play it once, then silence
@@ -97,6 +98,11 @@ public:
     void start_jam(JamParams p);
     void stop_jam();
     bool playing() const noexcept { return playing_.load(std::memory_order_acquire); }
+    // Volumes of the two streams, 0..1, any time, also mid-jam (a crossfader). Ramped per period.
+    void set_mix(float stereo, float part) noexcept {
+        mix_stereo_.store(stereo, std::memory_order_relaxed);
+        mix_part_.store(part, std::memory_order_relaxed);
+    }
     // Song position (seconds, on the song's own timeline whatever the rate) at master sample s,
     // or -1 if stopped or still counting in. A jam that doesn't loop stays at the region's end
     // once it has played through.
@@ -126,6 +132,9 @@ private:
     std::atomic<std::uint64_t> burst_at_{UINT64_MAX};
     std::atomic<std::uint64_t> input_drops_{0}, midi_drops_{0};
     std::atomic<bool> playing_{false};
+    std::atomic<float> mix_stereo_{1.0f}, mix_part_{1.0f};
+    static_assert(std::atomic<float>::is_always_lock_free);
+    float cur_stereo_ = 1.0f, cur_part_ = 1.0f;  // callback-private: the volumes last rendered
     JamParams jam_;
 };
 

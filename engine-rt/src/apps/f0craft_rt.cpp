@@ -436,6 +436,10 @@ int main(int argc, char** argv) try {
                     if (d <= 0 || d > 600) return reply(false, "give audio_path, or duration_sec up to 600");
                     jp.stereo.assign(std::size_t(d / rate * sr) * 2, 0.0f);
                 }
+                // The part by a synth beside the recording, for the crossfader (set_mix); already
+                // stretched to the same rate.
+                if (const auto part = params.value("part_path", std::string()); !part.empty())
+                    jp.part = load_stereo(part, std::uint32_t(sr));
                 const auto frames = jp.stereo.size() / 2;
                 jp.loop_start = std::uint64_t(std::max(0.0, params.value("loop_start_sec", 0.0)) / rate * sr);
                 const double le = params.value("loop_end_sec", 0.0);
@@ -459,6 +463,11 @@ int main(int argc, char** argv) try {
                 rec.audio_path = path;
                 rec.tag = params.value("tag", json(nullptr));
                 eng->start_jam(std::move(jp));
+                reply(true, "");
+            } else if (action == "set_mix") {
+                const float a = params.value("recording", 1.0f), b = params.value("part", 1.0f);
+                if (!(a >= 0 && a <= 1 && b >= 0 && b <= 1)) return reply(false, "recording and part are 0 to 1");
+                eng->set_mix(a, b);
                 reply(true, "");
             } else if (action == "stop_jam") {
                 eng->stop_jam();

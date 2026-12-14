@@ -29,9 +29,10 @@ const SPEEDS = [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1, 1.1, 1.25]  // the engine play
 const STEM: Record<string, string> = { vocals: 'Vocals', bass: 'Bass', other: 'Other instruments' }
 const partName = (t: { track_id: string; instrument: string }) => STEM[t.instrument] ? `${STEM[t.instrument]}, transcribed` : t.track_id
 type DockTab = 'takes' | 'coach' | 'progress'
-// What Play sounds like on a song with a recording: the recording, the shown part played by a
-// synth over it (to hear where the transcription follows the music), or the part alone.
-type Hear = 'recording' | 'both' | 'part'
+// On a song with a recording, Play also plays the shown part by a synth, and a crossfader sets
+// how much of each you hear (0 = the recording, 1 = the part), live: to check a transcription by
+// ear against the music. Equal-power, so the middle is as loud as either end.
+const mixOf = (fade: number) => ({ recording: Math.cos((fade * Math.PI) / 2), part: Math.sin((fade * Math.PI) / 2) })
 
 export default function Studio({ hidden, connected, panel, latest, instrument, send, take, result, readout, part: partRef }: {
   hidden: boolean
@@ -54,7 +55,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const [repeat, setRepeat] = useState(false)
   const [click, setClick] = useState(false)
   const [clickBpm, setClickBpm] = useState(0)
-  const [hear, setHear] = useState<Hear>('recording')
+  const [fade, setFade] = useState(() => Number(localStorage.getItem('f0craft.fade') ?? 0))
   const [speed, setSpeed] = useState(1)  // playback rate, pitch kept: 0.5 = half speed
   const [preparing, setPreparing] = useState('')
   const [doc, setDoc] = useState<SongDoc | null>(null)
@@ -189,31 +190,38 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
                           tag: { kind: 'drill', song_id: song.song_id, track_id: d.track.track_id, title: d.title } })
       return
     }
-    // The song's recording, else your own backing track, else the part played by a synth; or
-    // the part, over the recording or alone, when chosen.
-    let path = song.audio_path ? (hear === 'recording' ? song.audio_path : '') : audioPath.trim()
-    if (!path) {
+    // The song's recording with the part beside it for the crossfader; with no recording, your
+    // own backing track, else the part alone.
+    const guide = async () => {
+      setPreparing('Rendering the part…')
       try {
-        const mix = song.audio_path && hear === 'both' ? '?with_recording=true' : ''
-        setPreparing('Rendering the part…')
-        path = (await api<{ audio_path: string }>(`/songs/${song.song_id}/tracks/${trackId}/guide${mix}`, { method: 'POST' })).audio_path
-      } catch (e) {
-        return setPlayError(`Could not make the guide track: ${(e as Error).message}`)
+        return (await api<{ audio_path: string }>(`/songs/${song.song_id}/tracks/${trackId}/guide`, { method: 'POST' })).audio_path
       } finally {
         setPreparing('')
       }
     }
+    let path = song.audio_path ?? audioPath.trim()
+    let partPath = ''
+    try {
+      if (song.audio_path) partPath = await guide()
+      else if (!path) path = await guide()
+    } catch (e) {
+      return setPlayError(`Could not make the guide track: ${(e as Error).message}`)
+    }
     if (speed !== 1) {
       setPreparing(`Preparing the song at ${Math.round(speed * 100)}%…`)
+      const stretched = (p: string) => p ? api<{ audio_path: string }>('/stretch', { method: 'POST', json: { audio_path: p, rate: speed } })
+        .then((r) => r.audio_path) : Promise.resolve('')
       try {
-        path = (await api<{ audio_path: string }>('/stretch', { method: 'POST', json: { audio_path: path, rate: speed } })).audio_path
+        [path, partPath] = await Promise.all([stretched(path), stretched(partPath)])
       } catch (e) {
         return setPlayError(`Could not change the speed: ${(e as Error).message}`)
       } finally {
         setPreparing('')
       }
     }
-    send('start_jam', { audio_path: path, loop_start_sec: loop.from, loop_end_sec: loop.to, loop: repeat && loop.to > 0,
+    send('set_mix', partPath ? mixOf(fade) : { recording: 1, part: 1 })
+    send('start_jam', { audio_path: path, part_path: partPath, loop_start_sec: loop.from, loop_end_sec: loop.to, loop: repeat && loop.to > 0,
                         playback_rate: speed, metronome_enabled: click && clickBpm > 0, bpm: clickBpm,
                         tag: { kind: 'song', song_id: song.song_id, track_id: trackId } })
   }
@@ -290,7 +298,8 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   return (
     <section className={`studio${dockOpen ? '' : ' dock-closed'}`} hidden={hidden} aria-label="Studio">
       <Transport playing={playing} blocked={blocked} play={play} stop={stop} latest={latest} readout={readout}
-        hear={song?.audio_path && !drill ? hear : null} setHear={setHear}
+        fade={song?.audio_path && !drill ? fade : null}
+        setFade={(f) => { setFade(f); localStorage.setItem('f0craft.fade', String(f)); if (playing) send('set_mix', mixOf(f)) }}
         speed={speed} setSpeed={setSpeed} repeat={repeat} setRepeat={setRepeat} click={click} setClick={setClick}
         clickBpm={clickBpm} setClickBpm={setClickBpm} loop={drill ? { from: 0, to: 0 } : loop} setLoop={setLoop} mode={mode} setMode={setMode}
         drill={drill} beats={drill ? [] : lanes?.beats ?? []}
@@ -449,10 +458,10 @@ function SongFacts({ doc, lanes }: { doc: SongDoc; lanes: { chords: unknown[]; s
 }
 
 // The bar across the top: Play/Stop, loop, click and speed; the counter; what you're playing and how close to the beat.
-function Transport({ playing, blocked, play, stop, latest, readout, hear, setHear, speed, setSpeed, repeat, setRepeat, click, setClick, clickBpm,
+function Transport({ playing, blocked, play, stop, latest, readout, fade, setFade, speed, setSpeed, repeat, setRepeat, click, setClick, clickBpm,
                      setClickBpm, loop, setLoop, mode, setMode, drill, beats, bpm, expected, instrumentInput }: {
   playing: boolean; blocked: string; play: () => void; stop: () => void; latest: RefObject<Telemetry | null>; readout: Readout
-  hear: Hear | null; setHear: (h: Hear) => void  // null: there's only the one thing to hear
+  fade: number | null; setFade: (f: number) => void  // null: there's only the one thing to hear
   speed: number; setSpeed: (s: number) => void; repeat: boolean; setRepeat: (r: boolean) => void
   click: boolean; setClick: (c: boolean) => void; clickBpm: number; setClickBpm: (b: number) => void
   loop: Loop; setLoop: (l: Loop) => void; mode: 'jam_sync' | 'dtw_practice'; setMode: (m: 'jam_sync' | 'dtw_practice') => void
@@ -576,10 +585,12 @@ function Transport({ playing, blocked, play, stop, latest, readout, hear, setHea
       </div>
 
       <div className="t-options">
-        {hear && <label className="inline">Hear<select value={hear} disabled={playing} onChange={(e) => setHear(e.target.value as Hear)}
-          title="Play the part's notes with a synth, to check the transcription by ear">
-          <option value="recording">Recording</option><option value="both">Recording + part</option><option value="part">Part only</option>
-        </select></label>}
+        {fade !== null && <label className="xfade" title="Crossfader: the recording on the left, the part played by a synth on the right. Double-click to centre.">
+          <span>Recording</span>
+          <input type="range" min={0} max={1} step={0.01} value={fade} onChange={(e) => setFade(+e.target.value)}
+            onDoubleClick={() => setFade(0.5)} aria-label="Crossfader, recording to part" />
+          <span>Part</span>
+        </label>}
         <label className="inline">Speed<select value={speed} disabled={playing} onChange={(e) => setSpeed(+e.target.value)}>
           {SPEEDS.map((v) => <option key={v} value={v}>{Math.round(v * 100)}%</option>)}
         </select></label>

@@ -204,8 +204,13 @@ int JackEngine::process(jack_nframes_t n) noexcept {
 
 void JackEngine::render_jam(std::uint64_t t0, float* l, float* r, jack_nframes_t n) noexcept {
     const auto& j = jam_;
-    const auto frames = j.stereo.size() / 2;
+    const auto frames = j.stereo.size() / 2, part_frames = j.part.size() / 2;
     const auto len = j.loop_end - j.loop_start;
+    // Volumes move linearly across the period from the last rendered ones: no click on a jump.
+    const float s0 = cur_stereo_, p0 = cur_part_;
+    cur_stereo_ = mix_stereo_.load(std::memory_order_relaxed);
+    cur_part_ = mix_part_.load(std::memory_order_relaxed);
+    const float ds = (cur_stereo_ - s0) / float(n), dp = (cur_part_ - p0) / float(n);
     const double beat = j.bpm > 0 ? 60.0 / j.bpm * sample_rate_ : 0;
     const auto click_len = sample_rate_ / 100;  // 10 ms
     for (jack_nframes_t i = 0; i < n; ++i) {
@@ -214,9 +219,14 @@ void JackEngine::render_jam(std::uint64_t t0, float* l, float* r, jack_nframes_t
         const std::int64_t rel = std::int64_t(t) - std::int64_t(j.start_sample);
         if (!j.loop && rel >= std::int64_t(len)) continue;  // played through: silence until stopped
         const std::uint64_t pos = rel >= 0 ? j.loop_start + std::uint64_t(rel) % len : 0;
+        const float gs = j.gain * (s0 + ds * float(i)), gp = j.gain * (p0 + dp * float(i));
         if (rel >= 0 && pos < frames) {
-            l[i] += j.gain * j.stereo[2 * pos];
-            r[i] += j.gain * j.stereo[2 * pos + 1];
+            l[i] += gs * j.stereo[2 * pos];
+            r[i] += gs * j.stereo[2 * pos + 1];
+        }
+        if (rel >= 0 && pos < part_frames) {
+            l[i] += gp * j.part[2 * pos];
+            r[i] += gp * j.part[2 * pos + 1];
         }
         if (beat > 0) {
             const double song = rel >= 0 ? double(pos) : double(j.loop_start) + double(rel);
