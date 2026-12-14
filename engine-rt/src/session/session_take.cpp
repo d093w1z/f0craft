@@ -181,4 +181,13 @@ umds::Track pitched_take(std::span<const HarpFrame> frames, const Timeline& tl, 
     return track;
 }
 
+void to_song_time(umds::Track& take, double rate) {
+    for (auto& n : take.notes) {
+        n.start_sec *= rate;
+        n.duration_sec *= rate;
+        if (n.pitch_contour)
+            for (auto& c : *n.pitch_contour) c.t_offset_sec *= rate;
+    }
+}
+
 }  // namespace f0craft::session

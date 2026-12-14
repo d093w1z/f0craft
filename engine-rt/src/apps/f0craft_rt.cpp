@@ -4,7 +4,7 @@
 //      hole mapping when the instrument is a harmonica), and the loopback latency calibrator.
 //   3. IPC (main thread): WebSocket server, 60 Hz telemetry, commands, jam transport.
 //
-//   f0craft-rt [--port 9001] [--input JACK_PORT] [--no-connect] [--instrument harmonica] [--key C]
+//   f0craft-rt [--port 9001] [--name f0craft-rt] [--input JACK_PORT] [--no-connect] [--instrument harmonica] [--key C]
 #include "audio/jack_engine.hpp"
 #include "audio/latency_detect.hpp"
 #include "dsp/bend_classifier.hpp"
@@ -273,12 +273,13 @@ Args parse(int argc, char** argv) {
             return argv[++i];
         };
         if (s == "--port") a.port = std::uint16_t(std::stoi(next()));
+        else if (s == "--name") a.eng.name = next();  // JACK client name; tests run beside a live engine
         else if (s == "--input") a.eng.input_port = next();
         else if (s == "--no-connect") a.eng.connect_audio = false;  // tests wire their own ports
         else if (s == "--key") a.key = next();
         else if (s == "--instrument") a.instrument = next();
         else throw std::runtime_error(
-            "usage: f0craft-rt [--port 9001] [--input JACK_PORT] [--no-connect] [--instrument harmonica] [--key C]");
+            "usage: f0craft-rt [--port 9001] [--name f0craft-rt] [--input JACK_PORT] [--no-connect] [--instrument harmonica] [--key C]");
     }
     return a;
 }
@@ -322,7 +323,8 @@ int main(int argc, char** argv) try {
         double loop_start = 0, loop_end = 0;
         bool loop = false;
         std::uint64_t length = 0;  // samples per pass
-        double bpm = 0;
+        double bpm = 0;            // song tempo of the click; the engine clicks at bpm * rate
+        double rate = 1;           // song seconds per played second
         std::string audio_path;    // "" for a click-only jam (drills)
         json tag;                  // the client's label for this jam, echoed in session_take
         std::vector<audio::MidiEvent> midi;
@@ -335,6 +337,11 @@ int main(int argc, char** argv) try {
         std::lock_guard lk(shared.mu);
         return shared.cal;
     };
+    // MIDI only waits for the output half of the round trip (see finish_recording).
+    auto midi_compensation = [&](const Calibration& cal) {
+        const std::int64_t rtt = cal.state == "done" ? cal.round_trip_samples : 0;
+        return std::max<std::int64_t>(0, rtt - std::int64_t(eng->reported_capture_latency()));
+    };
     // Sends the takes of the jam that just ended, on the song timeline (see session_take.hpp).
     auto finish_recording = [&](const char* reason) {
         if (!rec.active) return;
@@ -345,8 +352,9 @@ int main(int argc, char** argv) try {
         // only waits for the output half: estimated as the round trip minus the input latency
         // the driver reports (the input side is the one drivers report well).
         // ponytail: estimate; a MIDI-in -> audio-out loopback would measure it.
-        const std::int64_t midi_comp = std::max<std::int64_t>(0, rtt - std::int64_t(eng->reported_capture_latency()));
-        const auto loop_start_samples = std::int64_t(rec.loop_start * sr);
+        const std::int64_t midi_comp = midi_compensation(cal);
+        // Takes are timed in played samples, then moved onto the song's timeline.
+        const auto loop_start_samples = std::int64_t(rec.loop_start / rec.rate * sr);
         auto timeline = [&](std::int64_t comp) {
             return session::Timeline{.sample_rate = std::uint32_t(sr), .origin = std::int64_t(rec.start_sample) + comp,
                                      .loop_start = double(loop_start_samples) / sr};
@@ -357,20 +365,25 @@ int main(int argc, char** argv) try {
             kind = shared.instrument, key = shared.key;
         }
         json takes = json::object();
-        if (!rec.midi.empty())
-            takes["midi"] = session::midi_take(rec.midi, eng->clock(), timeline(midi_comp));
+        if (!rec.midi.empty()) {
+            auto m = session::midi_take(rec.midi, eng->clock(), timeline(midi_comp));
+            session::to_song_time(m, rec.rate);
+            takes["midi"] = std::move(m);
+        }
         auto heard = kind == "harmonica" ? session::harmonica_take(rec.frames, timeline(rtt), key)
                                          : session::pitched_take(rec.frames, timeline(rtt), instrument_name(kind, key));
+        session::to_song_time(heard, rec.rate);
         if (!heard.notes.empty()) takes["audio"] = std::move(heard);
-        const double played = (double(eng->clock()) - double(rec.start_sample)) / sr;  // since the region started
-        const double len = double(rec.length) / sr;
+        // Song seconds since the region started, and per pass.
+        const double played = (double(eng->clock()) - double(rec.start_sample)) / sr * rec.rate;
+        const double len = double(rec.length) / sr * rec.rate;
         ws.broadcast(json{{"type", "session_take"},
                           {"reason", reason},  // stopped | finished
                           {"tag", rec.tag},
                           {"instrument", {{"kind", kind}, {"key", key}}},
                           {"passes", played <= 0 ? 0 : rec.loop ? int(std::ceil(played / len)) : 1},
                           {"jam", {{"audio_path", rec.audio_path}, {"loop_start_sec", rec.loop_start},
-                                   {"loop_end_sec", rec.loop_end}, {"loop", rec.loop}, {"playback_rate", 1.0},
+                                   {"loop_end_sec", rec.loop_end}, {"loop", rec.loop}, {"playback_rate", rec.rate},
                                    // continuous song time (across loop passes) when playback stopped
                                    {"end_sec", rec.loop_start + (rec.loop ? played : std::min(played, len))}}},
                           {"compensation_ms", {{"mic", double(rtt) * 1000 / sr}, {"midi", double(midi_comp) * 1000 / sr}}},
@@ -409,36 +422,40 @@ int main(int argc, char** argv) try {
                 shared.inst_changed = true;
                 reply(true, "");
             } else if (action == "start_jam") {
-                if (params.value("playback_rate", 1.0) != 1.0)
-                    return reply(false, "playback_rate other than 1.0 needs time-stretching (not built yet)");
+                // At a rate other than 1, audio_path is the song already stretched to it (f0craft-api
+                // POST /stretch); region, bpm and duration stay in song units and are converted here.
+                const double rate = params.value("playback_rate", 1.0);
+                if (!(rate >= 0.5 && rate <= 1.25)) return reply(false, "playback_rate must be 0.5 to 1.25");
                 audio::JamParams jp;
+                jp.rate = rate;
                 const auto path = params.value("audio_path", std::string());
                 if (!path.empty()) {
                     jp.stereo = load_stereo(path, std::uint32_t(sr));
                 } else {  // click track only, e.g. a drill: silence of the given length
                     const double d = params.value("duration_sec", 0.0);
                     if (d <= 0 || d > 600) return reply(false, "give audio_path, or duration_sec up to 600");
-                    jp.stereo.assign(std::size_t(d * sr) * 2, 0.0f);
+                    jp.stereo.assign(std::size_t(d / rate * sr) * 2, 0.0f);
                 }
                 const auto frames = jp.stereo.size() / 2;
-                jp.loop_start = std::uint64_t(std::max(0.0, params.value("loop_start_sec", 0.0)) * sr);
+                jp.loop_start = std::uint64_t(std::max(0.0, params.value("loop_start_sec", 0.0)) / rate * sr);
                 const double le = params.value("loop_end_sec", 0.0);
-                jp.loop_end = le > 0 ? std::min<std::uint64_t>(std::uint64_t(le * sr), frames) : frames;
+                jp.loop_end = le > 0 ? std::min<std::uint64_t>(std::uint64_t(le / rate * sr), frames) : frames;
                 if (jp.loop_end <= jp.loop_start) return reply(false, "empty loop");
-                if (params.value("metronome_enabled", false)) jp.bpm = params.value("bpm", 0.0);
+                if (params.value("metronome_enabled", false)) jp.bpm = params.value("bpm", 0.0) * rate;
                 jp.loop = params.value("loop", false);
-                jp.beat_offset_sec = params.value("beat_offset_sec", 0.0);
+                jp.beat_offset_sec = params.value("beat_offset_sec", 0.0) / rate;
                 const double count_in = jp.bpm > 0 ? 4 * 60.0 / jp.bpm : 0.0;  // one bar of clicks
                 jp.start_sample = eng->clock() + std::uint64_t((0.1 + count_in) * sr);
                 eng->stop_jam();
                 finish_recording("stopped");  // a jam restarted without stopping still hands in its take
                 rec.active = true;
                 rec.start_sample = jp.start_sample;
-                rec.loop_start = double(jp.loop_start) / sr;
-                rec.loop_end = double(jp.loop_end) / sr;
+                rec.loop_start = double(jp.loop_start) / sr * rate;
+                rec.loop_end = double(jp.loop_end) / sr * rate;
+                rec.rate = rate;
                 rec.loop = jp.loop;
                 rec.length = jp.loop_end - jp.loop_start;
-                rec.bpm = jp.bpm;
+                rec.bpm = jp.bpm / rate;
                 rec.audio_path = path;
                 rec.tag = params.value("tag", json(nullptr));
                 eng->start_jam(std::move(jp));
@@ -518,19 +535,24 @@ int main(int argc, char** argv) try {
         const double st = eng->song_time(clk);
         json jam = nullptr;
         if (rec.active) {
-            const double rel = (double(clk) - double(rec.start_sample)) / sr;  // < 0 while counting in
-            const double len = double(rec.length) / sr;
+            const double rel = (double(clk) - double(rec.start_sample)) / sr * rec.rate;  // song s; < 0 counting in
+            const double len = double(rec.length) / sr * rec.rate;
             jam = {{"loop", rec.loop}, {"region_start_sec", rec.loop_start}, {"region_end_sec", rec.loop_end},
                    {"elapsed_sec", rel}, {"pass", rel < 0 ? 0 : rec.loop ? int(rel / len) + 1 : 1},
-                   {"finished", !rec.loop && rel >= len}, {"bpm", rec.bpm}, {"audio_path", rec.audio_path},
+                   {"finished", !rec.loop && rel >= len}, {"bpm", rec.bpm}, {"playback_rate", rec.rate}, {"audio_path", rec.audio_path},
                    {"tag", rec.tag}};
         }
         const std::string device = eng->input_device();
         json notes = json::array();
+        const auto mc = std::uint64_t(midi_compensation(cal));
         for (int n = 0; n < 128; ++n)
-            if (vel[n])
+            if (vel[n]) {
+                // Where in the song the key was pressed, as the player heard it (null outside a jam).
+                const double at = on_sample[n] >= mc ? eng->song_time(on_sample[n] - mc) : -1;
                 notes.push_back({{"note", n}, {"velocity", vel[n]}, {"on_sample", on_sample[n]},
-                                 {"held_ms", double(clk - std::min(clk, on_sample[n])) * 1000.0 / sr}});
+                                 {"held_ms", double(clk - std::min(clk, on_sample[n])) * 1000.0 / sr},
+                                 {"song_time_sec", at >= 0 ? json(at) : json(nullptr)}});
+            }
         json in = nullptr;
         if (pitch) {
             const auto& q = *pitch;

@@ -185,3 +185,18 @@ def test_guide_audio_for_a_song_without_a_recording(client):
         assert w.getframerate() == 48000 and end < w.getnframes() / 48000 < end + 1.5
     assert api.post(f"/api/v1/songs/{song_id}/tracks/midi_ch1/guide").json()["audio_path"] == str(path)  # cached
     assert api.post(f"/api/v1/songs/{song_id}/tracks/nope/guide").status_code == 404
+
+
+def test_stretch_is_cached_and_bounded(client):
+    import numpy as np
+    import soundfile as sf
+
+    c, tmp = client
+    src = tmp / "tone.wav"
+    sf.write(src, 0.1 * np.sin(2 * np.pi * 440 * np.arange(24000) / 48000), 48000)
+    a = c.post("/api/v1/stretch", json={"audio_path": str(src), "rate": 0.5}).json()["audio_path"]
+    assert abs(sf.info(a).duration - 1.0) < 0.01
+    assert c.post("/api/v1/stretch", json={"audio_path": str(src), "rate": 0.5}).json()["audio_path"] == a
+    assert c.post("/api/v1/stretch", json={"audio_path": str(src), "rate": 1.0}).json()["audio_path"] == str(src)
+    assert c.post("/api/v1/stretch", json={"audio_path": str(src), "rate": 2.0}).status_code == 422
+    assert c.post("/api/v1/stretch", json={"audio_path": str(tmp / "nope.wav"), "rate": 0.5}).status_code == 404

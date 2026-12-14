@@ -27,7 +27,8 @@ const saved = (): Instrument => {
   return { kind: 'harmonica', key: 'C' }
 }
 
-type Readout = { big: string; detail: string; cents: string; hz: string; state: string } | null
+type Readout = { big: string; detail: string; cents: string; hz: string; state: string; faded?: boolean } | null
+const HOLD_MS = 800  // the last note stays up, dimmed, through short gaps (breaths, decays, re-picks)
 
 const cents = (c: number) => `${c >= 0 ? '+' : '−'}${Math.abs(c).toFixed(0)} ¢`
 const describeHarp = (h: Harmonica) =>
@@ -118,6 +119,7 @@ export default function App() {
     let lastSample = -1
     let wasPitched = false
     let lastReadout = ''
+    let shown: Readout = null, heardAt = 0
     let lastPanel = 0
     const acked = new Set<string>()
 
@@ -164,7 +166,9 @@ export default function App() {
         else drawKeyboard(keyboardEl.current, notes, heard)
       }
 
-      const next = readoutFor(inst.current, t, (t?.active_midi_notes ?? []).map((n) => n.note))
+      let next = readoutFor(inst.current, t, (t?.active_midi_notes ?? []).map((n) => n.note))
+      if (next) [shown, heardAt] = [next, performance.now()]
+      else if (shown && performance.now() - heardAt < HOLD_MS) next = { ...shown, faded: true }
       const sig = JSON.stringify(next)
       if (sig !== lastReadout) {
         lastReadout = sig
@@ -248,7 +252,7 @@ export default function App() {
       </header>
 
       <section className="live">
-        <div className="readout" aria-live="polite">
+        <div className={`readout${readout?.faded ? ' faded' : ''}`} aria-live="polite">
           {readout ? (
             <>
               <p className="tab" style={{ color: stateColor(readout.state) }}>{readout.big}</p>

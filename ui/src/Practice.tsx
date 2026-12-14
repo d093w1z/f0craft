@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { api, type Drill, type Job, type Lesson, type Report, type SessionRow, type Song, type Summary } from './api'
+import { api, type Drill, type DrillNote, type Job, type Lesson, type Report, type SessionRow, type Song, type Summary } from './api'
 import type { Instrument, Panel } from './App'
 import { noteName, profile } from './instrument'
 import type { CommandResult, JamTag, SessionTake, Telemetry } from './telemetry'
@@ -11,6 +11,9 @@ const isDrill = (trackId: string) => trackId.startsWith('drill_')
 
 // What Play plays: the song (or a section of it, once or repeated), or a drill over a click track.
 type Target = { kind: 'song' } | { kind: 'drill'; drill: Drill }
+
+const SPEEDS = [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1, 1.1, 1.25]  // the engine plays 0.5x to 1.25x, pitch kept
+const ON_TIME_MS = 30  // the take report's hit window, so live and report agree
 type Pending = { id: string; label: string; state: 'scoring' | 'failed' | 'unheard'; detail: string }
 
 export default function Practice({ connected, panel, latest, instrument, send, take, result }: {
@@ -28,6 +31,9 @@ export default function Practice({ connected, panel, latest, instrument, send, t
   const [trackId, setTrackId] = useState('')
   const [mode, setMode] = useState<'jam_sync' | 'dtw_practice'>('jam_sync')
   const [section, setSection] = useState({ from: 0, to: 0, repeat: false, click: false, bpm: 0 })
+  const [speed, setSpeed] = useState(1)  // playback rate, pitch kept: 0.5 = half speed
+  const [preparing, setPreparing] = useState('')
+  const [partNotes, setPartNotes] = useState<DrillNote[]>([])  // the part played along with, for live timing
   const [audioPath, setAudioPath] = useState('')
   const [importing, setImporting] = useState('')
   const [target, setTarget] = useState<Target>({ kind: 'song' })
@@ -68,6 +74,13 @@ export default function Practice({ connected, panel, latest, instrument, send, t
     setSelected('')
     loadHistory(song.song_id)
   }, [songId, songs])
+
+  useEffect(() => {
+    setPartNotes([])
+    if (!songId || !trackId) return
+    api<{ tracks: { track_id: string; notes: DrillNote[] }[] }>(`/songs/${songId}`)
+      .then((d) => setPartNotes(d.tracks.find((t) => t.track_id === trackId)?.notes ?? []), () => {})
+  }, [songId, trackId])
 
   // --- each take: score it as soon as the engine hands it in ---------------------------------
   const lastTake = useRef<SessionTake | null>(null)
@@ -134,7 +147,7 @@ export default function Practice({ connected, panel, latest, instrument, send, t
     if (target.kind === 'drill') {
       const d = target.drill
       const end = Math.max(...d.track.notes.map((n) => n.start_sec + n.duration_sec))
-      send('start_jam', { duration_sec: end + 60 / d.tempo_bpm, metronome_enabled: true, bpm: d.tempo_bpm,
+      send('start_jam', { duration_sec: end + 60 / d.tempo_bpm, metronome_enabled: true, bpm: d.tempo_bpm, playback_rate: speed,
                           tag: { kind: 'drill', song_id: song.song_id, track_id: d.track.track_id, title: d.title } })
     } else {
       // The song's recording, else your own backing track, else the part played by a synth.
@@ -146,7 +159,18 @@ export default function Practice({ connected, panel, latest, instrument, send, t
           return setPlayError(`Could not make the guide track: ${(e as Error).message}`)
         }
       }
+      if (speed !== 1) {
+        setPreparing(`Preparing the song at ${Math.round(speed * 100)}%…`)
+        try {
+          path = (await api<{ audio_path: string }>('/stretch', { method: 'POST', json: { audio_path: path, rate: speed } })).audio_path
+        } catch (e) {
+          return setPlayError(`Could not change the speed: ${(e as Error).message}`)
+        } finally {
+          setPreparing('')
+        }
+      }
       send('start_jam', { audio_path: path, loop_start_sec: section.from, loop_end_sec: section.to, loop: section.repeat,
+                          playback_rate: speed,
                           metronome_enabled: section.click && section.bpm > 0, bpm: section.bpm,
                           tag: { kind: 'song', song_id: song.song_id, track_id: trackId } })
     }
@@ -219,7 +243,8 @@ export default function Practice({ connected, panel, latest, instrument, send, t
 
       {song && (
         <Transport target={target} song={song} panel={panel} latest={latest} section={section} setSection={setSection}
-          audioPath={audioPath} setAudioPath={setAudioPath} blocked={blocked} playError={playError} play={play}
+          audioPath={audioPath} setAudioPath={setAudioPath} blocked={preparing || blocked} playError={playError} play={play}
+          speed={speed} setSpeed={setSpeed} expected={target.kind === 'drill' ? target.drill.track.notes : partNotes}
           stop={() => send('stop_jam')} back={() => setTarget({ kind: 'song' })} result={result} instrument={instrument} />
       )}
 
@@ -277,7 +302,7 @@ export default function Practice({ connected, panel, latest, instrument, send, t
 // The bar under the song picker: Play/Stop, where the jam is, and its options. A drill shows its
 // notes instead, with the one to play now highlighted as the click counts through it.
 function Transport({ target, song, panel, latest, section, setSection, audioPath, setAudioPath, blocked, playError, play, stop, back,
-                     result, instrument }: {
+                     result, instrument, speed, setSpeed, expected }: {
   target: Target
   song: Song
   panel: Panel | null
@@ -293,7 +318,11 @@ function Transport({ target, song, panel, latest, section, setSection, audioPath
   back: () => void
   result: CommandResult | null
   instrument: Instrument
+  speed: number
+  setSpeed: (s: number) => void
+  expected: DrillNote[]
 }) {
+  const timing = useRef<HTMLSpanElement>(null)
   const fill = useRef<HTMLDivElement>(null)
   const time = useRef<HTMLSpanElement>(null)
   const tokens = useRef<(HTMLSpanElement | null)[]>([])
@@ -326,6 +355,54 @@ function Transport({ target, song, panel, latest, section, setSection, audioPath
     return () => cancelAnimationFrame(raf)
   }, [drill, latest])
 
+  // Early / on time / late for each note as it starts, against the part's note of that pitch
+  // nearest it in song time; said in played milliseconds, which is what the player feels.
+  useEffect(() => {
+    let raf = 0
+    let lastSample = -1
+    let cand: { note: number | null; at: number | null; judged: boolean } = { note: null, at: null, judged: true }
+    const seen = new Set<number>()
+    const show = (pitch: number, at: number | null, rate: number) => {
+      const el = timing.current
+      if (!el || at === null) return
+      const near = expected.filter((n) => n.pitch_midi === pitch && Math.abs(n.start_sec - at) < 0.4)
+        .sort((a, b) => Math.abs(a.start_sec - at) - Math.abs(b.start_sec - at))[0]
+      if (!near) return
+      const ms = Math.round(((at - near.start_sec) * 1000) / rate)
+      el.textContent = Math.abs(ms) <= ON_TIME_MS ? 'On time' : ms < 0 ? `Early ${-ms} ms` : `Late ${ms} ms`
+      el.className = `timing ${Math.abs(ms) <= ON_TIME_MS ? 'on' : ms < 0 ? 'early' : 'late'}`
+    }
+    const frame = () => {
+      raf = requestAnimationFrame(frame)
+      const t = latest.current
+      if (!t?.jam) {
+        seen.clear()
+        if (timing.current) { timing.current.textContent = ''; timing.current.className = 'timing' }
+        return
+      }
+      const rate = t.jam.playback_rate || 1
+      for (const n of t.active_midi_notes) {
+        if (seen.has(n.on_sample)) continue
+        seen.add(n.on_sample)
+        show(n.note, n.song_time_sec, rate)
+      }
+      const a = t.audio_input
+      if (a && a.sample_index !== lastSample) {
+        lastSample = a.sample_index
+        // A note starts at its first frame but is judged once the next frame agrees, so a
+        // one-frame glitch (an attack heard an octave off) doesn't count as a note.
+        const note = a.pitched && a.midi_float !== null ? Math.round(a.midi_float) : null
+        if (note !== cand.note) cand = { note, at: a.aligned_song_time_sec, judged: false }
+        else if (!cand.judged && note !== null) {
+          cand.judged = true
+          show(note, cand.at, rate)
+        }
+      }
+    }
+    raf = requestAnimationFrame(frame)
+    return () => cancelAnimationFrame(raf)
+  }, [expected, latest])
+
   const beat = jam?.bpm ? 60 / jam.bpm : 0
   const state = !jam ? '' : jam.elapsed_sec < 0
     ? (beat ? `Count-in ${Math.ceil(-jam.elapsed_sec / beat)}` : 'Starting…')
@@ -346,6 +423,10 @@ function Transport({ target, song, panel, latest, section, setSection, audioPath
         <div className="progress" aria-hidden="true"><div ref={fill} /></div>
         <span ref={time} className="time" />
         <span className="transport-state" aria-live="polite">{state}</span>
+        <span ref={timing} className="timing" aria-live="polite" />
+        <label className="inline">Speed<select value={speed} disabled={playing} onChange={(e) => setSpeed(+e.target.value)}>
+          {SPEEDS.map((v) => <option key={v} value={v}>{Math.round(v * 100)}%</option>)}
+        </select></label>
       </div>
       {drill && (
         <p className="drill-sheet" aria-label={`Notes: ${drill.notation}`}>

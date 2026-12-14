@@ -6,7 +6,7 @@
 //   jam_probe midi COUNT INTERVAL_MS    note-ons/offs from an ALSA sequencer port, like a USB keyboard
 //   jam_probe tone COUNT INTERVAL_MS    harmonica-like tones into f0craft-rt:mic
 //
-// Ports are wired to f0craft-rt by name; start the engine first.
+// Ports are wired to f0craft-rt by name ($F0CRAFT_RT_NAME, default f0craft-rt); start the engine first.
 #include <alsa/asoundlib.h>
 #include <jack/jack.h>
 
@@ -16,6 +16,7 @@
 #include <cmath>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <numbers>
@@ -38,6 +39,11 @@ jack_client_t* open_jack(const char* name) {
     jack_client_t* c = jack_client_open(name, JackNoStartServer, nullptr);
     if (!c) throw std::runtime_error("cannot connect to JACK/PipeWire");
     return c;
+}
+
+std::string rt(const char* port) {
+    const char* name = std::getenv("F0CRAFT_RT_NAME");
+    return std::string(name && *name ? name : "f0craft-rt") + ":" + port;
 }
 
 void must_connect(jack_client_t* c, const std::string& from, const std::string& to) {
@@ -72,8 +78,8 @@ void run_delay(std::size_t d) {
     s.out = jack_port_register(s.c, "out", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
     jack_set_process_callback(s.c, delay_cb, &s);
     jack_activate(s.c);
-    must_connect(s.c, "f0craft-rt:out_L", "f0craft-delay:in");
-    must_connect(s.c, "f0craft-delay:out", "f0craft-rt:mic");
+    must_connect(s.c, rt("out_L"), "f0craft-delay:in");
+    must_connect(s.c, "f0craft-delay:out", rt("mic"));
     std::printf("{\"kind\":\"delay\",\"samples\":%zu}\n", d);
     std::fflush(stdout);
     while (!g_stop) std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -100,7 +106,7 @@ void run_midi(int count, int interval_ms) {
         }
     }
     if (bridged.empty()) throw std::runtime_error("PipeWire did not expose the f0craft-probe MIDI port to JACK");
-    must_connect(jc, bridged, "f0craft-rt:midi_in");
+    must_connect(jc, bridged, rt("midi_in"));
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
     auto send = [&](int note, int vel) {
@@ -183,7 +189,7 @@ void run_tone(int count, int interval_ms) {
     s->out = jack_port_register(s->c, "out", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
     jack_set_process_callback(s->c, tone_cb, s.get());
     jack_activate(s->c);
-    must_connect(s->c, "f0craft-tone:out", "f0craft-rt:mic");
+    must_connect(s->c, "f0craft-tone:out", rt("mic"));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));  // let the graph settle
     s->armed = true;
     while (!s->done && !g_stop) std::this_thread::sleep_for(std::chrono::milliseconds(20));

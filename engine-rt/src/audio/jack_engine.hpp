@@ -42,6 +42,9 @@ struct JamParams {
     double bpm = 0;                   // metronome; 0 = off
     double beat_offset_sec = 0;       // song time of a beat (first downbeat)
     float gain = 0.8f;
+    // Song seconds per played second: 0.5 plays at half speed. The audio is already stretched to
+    // match (pitch kept, off the audio thread); every field above is in played frames.
+    double rate = 1.0;
 };
 
 class JackEngine {
@@ -94,8 +97,9 @@ public:
     void start_jam(JamParams p);
     void stop_jam();
     bool playing() const noexcept { return playing_.load(std::memory_order_acquire); }
-    // Song position (seconds) at master sample s, or -1 if stopped or still counting in. A jam
-    // that doesn't loop stays at the region's end once it has played through.
+    // Song position (seconds, on the song's own timeline whatever the rate) at master sample s,
+    // or -1 if stopped or still counting in. A jam that doesn't loop stays at the region's end
+    // once it has played through.
     double song_time(std::uint64_t s) const noexcept;
 
     rt::SpscQueue<InputBlock, 256> input;  // ~1.4 s at 256-sample periods

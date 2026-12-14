@@ -49,4 +49,8 @@ umds::Track harmonica_take(std::span<const HarpFrame> frames, const Timeline& tl
 umds::Track pitched_take(std::span<const HarpFrame> frames, const Timeline& tl, const std::string& instrument,
                          std::uint32_t hop = 256, std::size_t min_frames = 10);
 
+// A take recorded while the song played at `rate` (0.5 = half speed), timed in played seconds,
+// moved onto the song's timeline: every time and duration is multiplied by rate.
+void to_song_time(umds::Track& take, double rate);
+
 }  // namespace f0craft::session

@@ -35,6 +35,7 @@ h2 { font-size: 1.15rem; margin: 0 0 10px; }
 .live { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 20px; min-height: 320px; }
 .readout { display: flex; flex-direction: column; justify-content: center; padding: 8px 4px; }
 .readout p { margin: 0; }
+.readout.faded { opacity: 0.45; }
 .tab { font-size: clamp(5rem, 11vw, 9rem); font-weight: 700; line-height: 0.95; letter-spacing: -0.02em;
        transition: color 120ms linear; }
 .detail { font-size: 1.15rem; margin-top: 8px !important; }
@@ -86,6 +87,9 @@ label.file input { padding: 6px 0; border: 0; background: none; }
 .progress > div { height: 100%; width: 0; background: var(--stable); }
 .time { font-size: 1.35rem; min-width: 9ch; text-align: right; }
 .transport-state { font-size: 1.35rem; min-width: 10ch; color: var(--vibrato); }
+.timing { font-size: 1.35rem; min-width: 9ch; font-variant-numeric: tabular-nums; }
+.timing.on { color: var(--stable); }
+.timing.early, .timing.late { color: var(--bend); }
 .transport.running .time { font-size: 1.8rem; font-weight: 700; }
 .drill-sheet { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 2.4rem; font-weight: 700; line-height: 1.2;
                color: var(--muted); }

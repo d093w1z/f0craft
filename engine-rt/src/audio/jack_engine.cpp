@@ -146,7 +146,7 @@ double JackEngine::song_time(std::uint64_t s) const noexcept {
     if (!playing() || s < jam_.start_sample) return -1;
     const auto len = jam_.loop_end - jam_.loop_start;
     const auto rel = s - jam_.start_sample;
-    return double(jam_.loop_start + (jam_.loop ? rel % len : std::min(rel, len))) / sample_rate_;
+    return double(jam_.loop_start + (jam_.loop ? rel % len : std::min(rel, len))) / sample_rate_ * jam_.rate;
 }
 
 int JackEngine::process(jack_nframes_t n) noexcept {

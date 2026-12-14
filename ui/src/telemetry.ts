@@ -46,6 +46,7 @@ export type Jam = {
   pass: number        // 0 while counting in
   finished: boolean   // played through (not looping); the engine stops it a moment later
   bpm: number
+  playback_rate: number // song seconds per played second: 0.5 = half speed
   audio_path: string  // '' for a click-only jam (drills)
   tag: JamTag | null
 }
@@ -65,7 +66,7 @@ export type Telemetry = {
   instrument: { kind: InstrumentKind; key: string }
   audio_links: { mic: number; outputs: number; mic_port: string; output_port: string }
   audio_input: AudioInput | null
-  active_midi_notes: { note: number; velocity: number; held_ms: number; on_sample: number }[]
+  active_midi_notes: { note: number; velocity: number; held_ms: number; on_sample: number; song_time_sec: number | null }[]
   calibration: Calibration
   stats: { buffer_size: number; input_drops: number; midi_drops: number }
 }

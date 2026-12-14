@@ -25,7 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError
 
 from api import db
-from core import instruments, render
+from core import instruments, render, stretch
 from core.midi_file import document_from_midi, tracks_from_midi
 from core.schema.umds import Track, UMDSDocument
 from core.scoring.scorer import score
@@ -53,6 +53,11 @@ class LessonIn(BaseModel):
     instrument: Literal["keyboard", "guitar", "harmonica", "voice", "melodic"] = "harmonica"
     key: str = "C"  # harmonica key
     difficulty_level: int = Field(2, ge=1, le=5)
+
+
+class StretchIn(BaseModel):
+    audio_path: str
+    rate: float = Field(ge=stretch.RATES[0], le=stretch.RATES[1])
 
 
 class CalibrationIn(BaseModel):
@@ -181,6 +186,27 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
             tmp = path.with_suffix(".part")
             render.write_wav(tmp, render.render(track))
             tmp.rename(path)  # never serve a half-written file
+        return {"audio_path": str(path)}
+
+    @app.post("/api/v1/stretch")
+    def stretch_audio(body: StretchIn):
+        """The audio at another tempo, pitch kept, for f0craft-rt's playback_rate; cached per file and rate."""
+        if body.rate == 1.0:
+            return {"audio_path": body.audio_path}
+        src = Path(body.audio_path)
+        if not src.is_file():
+            raise HTTPException(404, f"no audio file at {body.audio_path}")
+        st = src.stat()
+        tag = hashlib.sha256(f"{src.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+        path = files / f"stretch_{tag}_{body.rate:.2f}.wav"
+        if not path.exists():
+            tmp = path.with_suffix(".part")
+            try:
+                stretch.stretch(src, tmp, body.rate)
+            except Exception as e:
+                tmp.unlink(missing_ok=True)
+                raise HTTPException(422, f"could not stretch {src.name}: {e}")
+            tmp.rename(path)
         return {"audio_path": str(path)}
 
     @app.patch("/api/v1/songs/{song_id}/tracks/{track_id}")
