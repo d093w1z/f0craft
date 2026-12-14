@@ -2,13 +2,13 @@
 // arrangement in the middle, and a dock with takes, the coach and progress along the bottom.
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { api, type Drill, type Job, type Lesson, type Report, type SessionRow, type Song } from './api'
-import type { Instrument, Panel, Readout } from './App'
+import type { Instrument, Panel, Readout, StudioPart } from './App'
 import Arrangement, { type Beat, type Loop, type PartTrack } from './Arrangement'
 import { stateColor } from './draw'
 import { profile } from './instrument'
 import ProgressView from './Progress'
 import { LessonView, marksOf, ON_TIME_MS, ReportView } from './Review'
-import type { CommandResult, JamTag, SessionTake, Telemetry } from './telemetry'
+import { jamSongTime, type CommandResult, type JamTag, type SessionTake, type Telemetry } from './telemetry'
 
 const clock = (sec: number) => `${Math.floor(Math.max(0, sec) / 60)}:${String(Math.floor(Math.max(0, sec) % 60)).padStart(2, '0')}`
 const timeOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -29,8 +29,11 @@ const SPEEDS = [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1, 1.1, 1.25]  // the engine play
 const STEM: Record<string, string> = { vocals: 'Vocals', bass: 'Bass', other: 'Other instruments' }
 const partName = (t: { track_id: string; instrument: string }) => STEM[t.instrument] ? `${STEM[t.instrument]}, transcribed` : t.track_id
 type DockTab = 'takes' | 'coach' | 'progress'
+// What Play sounds like on a song with a recording: the recording, the shown part played by a
+// synth over it (to hear where the transcription follows the music), or the part alone.
+type Hear = 'recording' | 'both' | 'part'
 
-export default function Studio({ hidden, connected, panel, latest, instrument, send, take, result, readout }: {
+export default function Studio({ hidden, connected, panel, latest, instrument, send, take, result, readout, part: partRef }: {
   hidden: boolean
   connected: boolean
   panel: Panel | null
@@ -40,6 +43,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   take: SessionTake | null
   result: CommandResult | null
   readout: Readout
+  part: RefObject<StudioPart>  // set to the part shown, for the Live keyboard
 }) {
   const [songs, setSongs] = useState<Song[] | null>(null)
   const [apiError, setApiError] = useState('')
@@ -50,6 +54,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const [repeat, setRepeat] = useState(false)
   const [click, setClick] = useState(false)
   const [clickBpm, setClickBpm] = useState(0)
+  const [hear, setHear] = useState<Hear>('recording')
   const [speed, setSpeed] = useState(1)  // playback rate, pitch kept: 0.5 = half speed
   const [preparing, setPreparing] = useState('')
   const [doc, setDoc] = useState<SongDoc | null>(null)
@@ -184,13 +189,18 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
                           tag: { kind: 'drill', song_id: song.song_id, track_id: d.track.track_id, title: d.title } })
       return
     }
-    // The song's recording, else your own backing track, else the part played by a synth.
-    let path = song.audio_path ?? audioPath.trim()
+    // The song's recording, else your own backing track, else the part played by a synth; or
+    // the part, over the recording or alone, when chosen.
+    let path = song.audio_path ? (hear === 'recording' ? song.audio_path : '') : audioPath.trim()
     if (!path) {
       try {
-        path = (await api<{ audio_path: string }>(`/songs/${song.song_id}/tracks/${trackId}/guide`, { method: 'POST' })).audio_path
+        const mix = song.audio_path && hear === 'both' ? '?with_recording=true' : ''
+        setPreparing('Rendering the part…')
+        path = (await api<{ audio_path: string }>(`/songs/${song.song_id}/tracks/${trackId}/guide${mix}`, { method: 'POST' })).audio_path
       } catch (e) {
         return setPlayError(`Could not make the guide track: ${(e as Error).message}`)
+      } finally {
+        setPreparing('')
       }
     }
     if (speed !== 1) {
@@ -273,12 +283,14 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
         chords: [], sections: [],
         notes: drill.track.notes.map((n) => ({ ...n, cents_offset: 0, confidence: 1, source: 'f0craft_tutor' })) }
     : part
+  useEffect(() => { partRef.current = shown })
   const marks = report && row && shown && row.reference_track_id === shown.track_id ? marksOf(report) : null
   const message = playError || (result && !result.ok && result.action !== 'set_instrument' ? `${result.action.replace('_', ' ')}: ${result.detail}` : '')
 
   return (
     <section className={`studio${dockOpen ? '' : ' dock-closed'}`} hidden={hidden} aria-label="Studio">
       <Transport playing={playing} blocked={blocked} play={play} stop={stop} latest={latest} readout={readout}
+        hear={song?.audio_path && !drill ? hear : null} setHear={setHear}
         speed={speed} setSpeed={setSpeed} repeat={repeat} setRepeat={setRepeat} click={click} setClick={setClick}
         clickBpm={clickBpm} setClickBpm={setClickBpm} loop={drill ? { from: 0, to: 0 } : loop} setLoop={setLoop} mode={mode} setMode={setMode}
         drill={drill} beats={drill ? [] : lanes?.beats ?? []}
@@ -437,9 +449,10 @@ function SongFacts({ doc, lanes }: { doc: SongDoc; lanes: { chords: unknown[]; s
 }
 
 // The bar across the top: Play/Stop, loop, click and speed; the counter; what you're playing and how close to the beat.
-function Transport({ playing, blocked, play, stop, latest, readout, speed, setSpeed, repeat, setRepeat, click, setClick, clickBpm,
+function Transport({ playing, blocked, play, stop, latest, readout, hear, setHear, speed, setSpeed, repeat, setRepeat, click, setClick, clickBpm,
                      setClickBpm, loop, setLoop, mode, setMode, drill, beats, bpm, expected, instrumentInput }: {
   playing: boolean; blocked: string; play: () => void; stop: () => void; latest: RefObject<Telemetry | null>; readout: Readout
+  hear: Hear | null; setHear: (h: Hear) => void  // null: there's only the one thing to hear
   speed: number; setSpeed: (s: number) => void; repeat: boolean; setRepeat: (r: boolean) => void
   click: boolean; setClick: (c: boolean) => void; clickBpm: number; setClickBpm: (b: number) => void
   loop: Loop; setLoop: (l: Loop) => void; mode: 'jam_sync' | 'dtw_practice'; setMode: (m: 'jam_sync' | 'dtw_practice') => void
@@ -477,9 +490,7 @@ function Transport({ playing, blocked, play, stop, latest, readout, speed, setSp
       raf = requestAnimationFrame(frame)
       const t = latest.current
       const j = t?.jam
-      const len = j ? j.region_end_sec - j.region_start_sec : 0
-      const pos = j ? (j.loop ? ((Math.max(0, j.elapsed_sec) % len) + len) % len : Math.min(Math.max(0, j.elapsed_sec), len)) : 0
-      const at = j ? j.region_start_sec + pos : loop.from
+      const at = j ? jamSongTime(j) : loop.from
       if (counter.current) counter.current.textContent = barBeat(at)
       if (time.current) time.current.textContent = j ? `${clock(at)} of ${clock(j.region_end_sec)}` : loop.to ? `loop ${clock(loop.from)} to ${clock(loop.to)}` : clock(loop.from)
       if (state.current) {
@@ -565,6 +576,10 @@ function Transport({ playing, blocked, play, stop, latest, readout, speed, setSp
       </div>
 
       <div className="t-options">
+        {hear && <label className="inline">Hear<select value={hear} disabled={playing} onChange={(e) => setHear(e.target.value as Hear)}
+          title="Play the part's notes with a synth, to check the transcription by ear">
+          <option value="recording">Recording</option><option value="both">Recording + part</option><option value="part">Part only</option>
+        </select></label>}
         <label className="inline">Speed<select value={speed} disabled={playing} onChange={(e) => setSpeed(+e.target.value)}>
           {SPEEDS.map((v) => <option key={v} value={v}>{Math.round(v * 100)}%</option>)}
         </select></label>

@@ -185,6 +185,7 @@ def test_guide_audio_for_a_song_without_a_recording(client):
         assert w.getframerate() == 48000 and end < w.getnframes() / 48000 < end + 1.5
     assert api.post(f"/api/v1/songs/{song_id}/tracks/midi_ch1/guide").json()["audio_path"] == str(path)  # cached
     assert api.post(f"/api/v1/songs/{song_id}/tracks/nope/guide").status_code == 404
+    assert api.post(f"/api/v1/songs/{song_id}/tracks/midi_ch1/guide?with_recording=true").status_code == 422
 
 
 def test_stretch_is_cached_and_bounded(client):
@@ -220,3 +221,9 @@ def test_peaks_follow_the_recording(client):
     assert max(p["peaks"][:45]) < 0.01 and min(p["peaks"][55:]) > 0.9
     assert c.get(f"/api/v1/songs/{song}/peaks").json() == p  # from the cache
     assert c.get("/api/v1/songs/nope/peaks").status_code == 404
+
+    # The part over the recording: as long as the longer of the two, the tone still in it.
+    track = json.loads(SPEC_EXAMPLE.read_text())["tracks"][0]["track_id"]
+    mixed, _ = sf.read(c.post(f"/api/v1/songs/{song}/tracks/{track}/guide?with_recording=true").json()["audio_path"])
+    alone, _ = sf.read(c.post(f"/api/v1/songs/{song}/tracks/{track}/guide").json()["audio_path"])
+    assert len(mixed) >= max(96000, len(alone)) and np.abs(mixed[60000:90000]).max() > 0.1

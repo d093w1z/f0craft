@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import { api } from './api'
 import type { Instrument } from './App'
 import { guitarSpot, harpTabFor, noteName, parseChord } from './instrument'
-import type { Telemetry } from './telemetry'
+import { jamSongTime, type Telemetry } from './telemetry'
 
 export type Note = { note_id: string; pitch_midi: number; start_sec: number; duration_sec: number; cents_offset: number;
                      confidence: number; source: string; velocity?: number | null; pitch_contour?: unknown[] | null;
@@ -357,9 +357,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
       const j = latest.current?.jam
       if (!el || !sc) return
       if (!j || j.tag?.kind !== playheadKind) { el.style.display = 'none'; return }
-      const len = j.region_end_sec - j.region_start_sec
-      const pos = j.loop ? ((Math.max(0, j.elapsed_sec) % len) + len) % len : Math.min(Math.max(0, j.elapsed_sec), len)
-      const t = j.region_start_sec + pos
+      const t = jamSongTime(j)
       const x = HEAD + t * pps - sc.scrollLeft
       if (follow && j.elapsed_sec > 0 && (x > sc.clientWidth * 0.85 || x < HEAD)) sc.scrollLeft = Math.max(0, t * pps - (sc.clientWidth - HEAD) * 0.15)
       el.style.display = x < HEAD || x > sc.clientWidth ? 'none' : 'block'

@@ -51,6 +51,13 @@ export type Jam = {
   tag: JamTag | null
 }
 
+// Where in the song a jam is now, in song seconds (the region's start during the count-in).
+export function jamSongTime(j: Jam): number {
+  const len = j.region_end_sec - j.region_start_sec
+  const pos = j.loop ? ((Math.max(0, j.elapsed_sec) % len) + len) % len : Math.min(Math.max(0, j.elapsed_sec), len)
+  return j.region_start_sec + pos
+}
+
 // The UI's label for a jam, echoed back in session_take.
 export type JamTag = { kind: 'song'; song_id: string; track_id: string }
   | { kind: 'drill'; song_id: string; track_id: string; title: string }

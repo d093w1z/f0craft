@@ -175,18 +175,33 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         return json.loads(doc.model_dump_json())
 
     @app.post("/api/v1/songs/{song_id}/tracks/{track_id}/guide")
-    def guide_audio(song_id: str, track_id: str, c=Depends(conn)):
-        """A WAV of the part played by a plain synth, for songs without a recording; cached per content."""
-        row = c.execute("SELECT umds_payload FROM tracks WHERE song_id=? AND track_id=?", (song_id, track_id)).fetchone()
+    def guide_audio(song_id: str, track_id: str, with_recording: bool = False, c=Depends(conn)):
+        """A WAV of the part played by a plain synth: on its own (for songs without a recording, or
+        to hear just the transcription), or with_recording, over the song's recording turned down,
+        to hear where the transcription follows it. Cached per content."""
+        row = c.execute("SELECT t.umds_payload, s.audio_path FROM tracks t JOIN songs s USING (song_id) "
+                        "WHERE song_id=? AND track_id=?", (song_id, track_id)).fetchone()
         if not row:
             raise HTTPException(404, "track not found")
-        path = files / f"guide_{hashlib.sha256(row['umds_payload'].encode()).hexdigest()[:16]}.wav"
+        src = Path(row["audio_path"] or "")
+        if with_recording and not (row["audio_path"] and src.is_file()):
+            raise HTTPException(422, "this song has no recording")
+        key = row["umds_payload"] + (f"|{src}|{src.stat().st_mtime_ns}" if with_recording else "")
+        path = files / f"guide_{hashlib.sha256(key.encode()).hexdigest()[:16]}.wav"
         if not path.exists():
             track = Track.model_validate_json(row["umds_payload"])
             if not track.notes:
                 raise HTTPException(422, "this part has no notes")
+            out = render.render(track)
+            if with_recording:
+                raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-ac", "1", "-ar", str(render.SR),
+                                      "-f", "f32le", "-"], check=True, capture_output=True).stdout
+                rec = np.frombuffer(raw, np.float32) * 0.4  # the recording under the part
+                n = max(len(rec), len(out))
+                out = np.pad(rec, (0, n - len(rec))) + np.pad(out, (0, n - len(out)))
+                out /= max(1.0, float(np.abs(out).max()) / 0.95)
             tmp = path.with_suffix(".part")
-            render.write_wav(tmp, render.render(track))
+            render.write_wav(tmp, out)
             tmp.rename(path)  # never serve a half-written file
         return {"audio_path": str(path)}
 

@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from './api'
-import { drawFretboard, drawHarp, drawKeyboard, drawPitchScope, drawScope, scopeValue, stateColor, type NoteBar, type PitchPoint,
+import { drawFretboard, drawHarp, drawKeyboard, expectedAt, drawPitchScope, drawScope, scopeValue, stateColor, type NoteBar, type PitchPoint,
          type ScopePoint, SCOPE_SECONDS } from './draw'
 import { chordName, guitarPositions, HARP_KEYS, harpTab, noteName, profile, PROFILES } from './instrument'
 import Studio from './Studio'
-import { connect, epochMs, type Calibration, type CommandResult, type Harmonica, type InstrumentKind,
+import { connect, epochMs, jamSongTime, type Calibration, type CommandResult, type Harmonica, type InstrumentKind,
          type SessionTake, type Telemetry } from './telemetry'
+
+export type StudioPart = { track_id: string; notes: { pitch_midi: number; start_sec: number; duration_sec: number }[] } | null
 
 // ?probe=1: report when each MIDI note-on and pitch onset is drawn, for the latency gate.
 const PROBE = new URLSearchParams(location.search).has('probe')
@@ -81,6 +83,7 @@ export default function App() {
   const pitchScope = useRef<PitchPoint[]>([])
   const bars = useRef(new Map<string, NoteBar>())
   const keyboardEl = useRef<HTMLCanvasElement>(null)
+  const studioPart = useRef<StudioPart>(null)  // the part the Studio shows, for the keyboard's expected notes
   const scopeEl = useRef<HTMLCanvasElement>(null)
   const engine = useRef<ReturnType<typeof connect> | null>(null)
 
@@ -168,7 +171,11 @@ export default function App() {
       if (keyboardEl.current) {
         if (kind === 'harmonica') drawHarp(keyboardEl.current, inst.current.key, a?.pitched ? a.harmonica : null)
         else if (kind === 'guitar') drawFretboard(keyboardEl.current, heard, a?.harmonica?.state ?? 'stable')
-        else drawKeyboard(keyboardEl.current, notes, heard)
+        else {
+          const p = studioPart.current, j = t?.jam
+          const due = p && j && j.tag?.track_id === p.track_id && j.elapsed_sec >= -2 ? expectedAt(p.notes, jamSongTime(j)) : undefined
+          drawKeyboard(keyboardEl.current, notes, heard, due)
+        }
       }
 
       let next = readoutFor(inst.current, t, (t?.active_midi_notes ?? []).map((n) => n.note))
@@ -285,11 +292,11 @@ export default function App() {
             aria-label={instrument.kind === 'harmonica' ? 'Pitch relative to the reed, last six seconds' : 'Pitch over the last six seconds'} />
         </div>
         <canvas ref={keyboardEl} className={`map ${instrument.kind}`} aria-label={MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard} />
-        <p className="hint">{MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard}. The Studio shows the same note while you play along.</p>
+        <p className="hint">{MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard}.{instrument.kind === 'keyboard' ? ' While the Studio plays a part, the key to play now is marked in rose and the next one dashed.' : ' The Studio shows the same note while you play along.'}</p>
       </section>
 
       <Studio hidden={view !== 'studio'} connected={connected} panel={panel} latest={latest} instrument={instrument} send={send}
-              take={take} result={result} readout={readout} />
+              take={take} result={result} readout={readout} part={studioPart} />
 
       <section className="setup" hidden={view !== 'setup'} aria-label="Setup">
         <div className="setup-col">

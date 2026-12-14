@@ -23,8 +23,12 @@ export function fit(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
 const LOW = 21, HIGH = 108
 const isBlack = (n: number) => [1, 3, 6, 8, 10].includes(n % 12)
 
-// Held MIDI keys are filled; the note the mic hears (if any) is outlined.
-export function drawKeyboard(canvas: HTMLCanvasElement, notes: Telemetry['active_midi_notes'], heard: number | null = null) {
+// Held MIDI keys are filled; the note the mic hears (if any) is outlined. While the Studio plays
+// a part: the part's notes due now are marked with a bar along the key's top and a ring, the next
+// one coming with a dashed ring.
+export type Expected = { now: number[]; next: number[] }
+export function drawKeyboard(canvas: HTMLCanvasElement, notes: Telemetry['active_midi_notes'], heard: number | null = null,
+                             expected: Expected = { now: [], next: [] }) {
   const ctx = fit(canvas)
   const { width: w, height: h } = canvas.getBoundingClientRect()
   const held = new Map(notes.map((n) => [n.note, n.velocity]))
@@ -57,13 +61,44 @@ export function drawKeyboard(canvas: HTMLCanvasElement, notes: Telemetry['active
     ctx.fillRect(x, 0, kw * 0.64, h * 0.62)
     ctx.globalAlpha = 1
   }
-  if (heard !== null && heard >= LOW && heard <= HIGH) {
-    const black = isBlack(heard)
-    const x = black ? pos.get(heard - 1)! + kw * 0.68 : pos.get(heard)!
+  const key = (n: number) => {
+    const black = isBlack(n)
+    return { x: black ? pos.get(n - 1)! + kw * 0.68 : pos.get(n)!, w: black ? kw * 0.64 : kw, h: black ? h * 0.62 : h }
+  }
+  const inRange = (n: number) => n >= LOW && n <= HIGH
+  ctx.strokeStyle = css('--muted')
+  ctx.lineWidth = 2
+  ctx.setLineDash([4, 3])
+  for (const n of expected.next.filter((n) => inRange(n) && !expected.now.includes(n))) {
+    const k = key(n)
+    ctx.strokeRect(k.x + 2, 2, k.w - 4, k.h - 4)
+  }
+  ctx.setLineDash([])
+  for (const n of expected.now.filter(inRange)) {
+    const k = key(n)
+    ctx.fillStyle = css('--bend')
+    ctx.globalAlpha = 0.3
+    ctx.fillRect(k.x + 1, 0, k.w - 2, k.h)
+    ctx.globalAlpha = 1
+    ctx.fillRect(k.x + 1, 0, k.w - 2, 6)
+    ctx.strokeStyle = css('--bend')
+    ctx.lineWidth = 2
+    ctx.strokeRect(k.x + 2, 1, k.w - 4, k.h - 3)
+  }
+  if (heard !== null && inRange(heard)) {
+    const k = key(heard)
     ctx.strokeStyle = css('--vibrato')
     ctx.lineWidth = 3
-    ctx.strokeRect(x + 1.5, 1.5, (black ? kw * 0.64 : kw) - 3, (black ? h * 0.62 : h) - 3)
+    ctx.strokeRect(k.x + 1.5, 1.5, k.w - 3, k.h - 3)
   }
+}
+
+// The part's notes due at song time `at` and the next note(s) to start within `ahead` seconds.
+export function expectedAt(notes: { pitch_midi: number; start_sec: number; duration_sec: number }[], at: number, ahead = 2): Expected {
+  const now = notes.filter((n) => n.start_sec <= at && at < n.start_sec + n.duration_sec).map((n) => n.pitch_midi)
+  const later = notes.filter((n) => n.start_sec > at && n.start_sec - at < ahead)
+  const first = Math.min(...later.map((n) => n.start_sec))
+  return { now, next: later.filter((n) => n.start_sec - first < 0.03).map((n) => n.pitch_midi) }
 }
 
 // --- Pitch scope: any instrument, on a grid of note lanes --------------------------------------
