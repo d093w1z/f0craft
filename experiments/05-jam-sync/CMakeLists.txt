@@ -1,0 +1,5 @@
+if(JACK_FOUND)
+  add_executable(jam_probe jam_probe.cpp)
+  target_link_libraries(jam_probe PRIVATE PkgConfig::JACK PkgConfig::ALSA)
+  target_compile_options(jam_probe PRIVATE -Wall -Wextra)
+endif()
