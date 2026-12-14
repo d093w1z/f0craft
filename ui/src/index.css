@@ -209,7 +209,7 @@ canvas { display: block; }
              padding: 8px 18px; background: var(--surface-app); border-bottom: 1px solid var(--border-subtle); position: relative; }
 .t-buttons, .t-options { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .xfade { display: flex; align-items: center; gap: 8px; color: var(--text-muted); margin-right: 16px; }
-.xfade input { width: 140px; }
+.xfade .value { min-width: 10ch; }
 .play { width: 44px; height: 44px; border-radius: 50%; background: var(--state-play); display: grid; place-items: center; flex: none; }
 .play:hover:not(:disabled) { background: oklch(from var(--state-play) calc(l + 0.04) c h); }
 .play:disabled { background: var(--border-subtle); opacity: 1; }
@@ -217,11 +217,27 @@ canvas { display: block; }
 .icon-play { width: 0; height: 0; border-left: 15px solid var(--text-on-light); border-top: 10px solid transparent;
              border-bottom: 10px solid transparent; margin-left: 4px; }
 .icon-stop { width: 15px; height: 15px; background: var(--text-on-light); border-radius: 2px; }
-.bpm { width: 7ch !important; }
+/* One control for every number (Value.tsx): drag, wheel, keys, double-click to reset, click to type. */
+.value { display: inline-block; min-width: 6ch; padding: 3px 8px; border: 1px solid var(--control-border); border-radius: 4px;
+         background: var(--control-bg); color: var(--text-primary); text-align: center; cursor: ns-resize; user-select: none;
+         font-variant-numeric: tabular-nums; touch-action: none; }
+.value:hover:not(.disabled) { border-color: var(--text-muted); }
+.value.fill { background: linear-gradient(to right, var(--accent-select-soft) var(--fill), var(--control-bg) var(--fill)); }
+.value.disabled { opacity: 0.5; cursor: default; }
+.value.typing { cursor: text; width: 9ch; }
+.inline > .value { margin-left: 6px; }
+.tempo { display: inline-flex; gap: 4px; }
 .lcd { display: grid; min-width: 9.5em; padding: 2px 16px; border-left: 1px solid var(--border-subtle); border-right: 1px solid var(--border-subtle); }
-.counter { font-size: 2.6rem; font-weight: 700; line-height: 1; color: var(--text-primary); letter-spacing: 0.02em; }
+.counter { font-size: 2.6rem; font-weight: 700; line-height: 1; color: var(--text-primary); letter-spacing: 0.02em; cursor: pointer;
+           font-variant-numeric: tabular-nums; }
+.counter.typing { width: 5.5ch; padding: 0 4px; cursor: text; }
 .lcd-sub { color: var(--text-muted); white-space: nowrap; }
 .t-state { color: var(--text-primary); margin-left: 6px; }
+.t-state.rec { color: var(--text-error); font-weight: 700; }
+.t-state.rec::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%;
+                       background: var(--state-record); vertical-align: 0; }
+.armed { padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: 3px; color: var(--text-muted); white-space: nowrap; }
+.armed.rec { border-color: var(--state-record); color: var(--text-primary); }
 .heard { display: grid; justify-items: end; min-width: 8em; }
 .heard-note { font-size: 2.6rem; font-weight: 700; line-height: 1; transition: color 120ms linear; }
 .heard-note.faded { opacity: 0.45; }
@@ -231,8 +247,16 @@ canvas { display: block; }
 .timing.on { color: var(--take-on); }
 .timing.early { color: var(--take-early); }
 .timing.late { color: var(--take-late); }
-.level { width: 70px; height: 5px; background: var(--border-subtle); border-radius: 3px; overflow: hidden; }
-.level > span { display: block; height: 100%; width: 0; background: var(--meter-ok); }
+/* Input meter, -60 to 0 dB: green to -12, yellow to -3, red above; ticks at -48, -24, -12 and -6. */
+.level { position: relative; width: 90px; height: 8px; background: var(--border-subtle); border-radius: 2px; overflow: hidden; }
+.level > span { display: block; height: 100%; width: 0;
+                background: linear-gradient(to right, var(--meter-ok) 0 72px, var(--meter-warn) 72px 85.5px, var(--meter-clip) 85.5px) 0 0 / 90px 100%; }
+.level::after { content: ''; position: absolute; inset: 0; pointer-events: none;
+                background: linear-gradient(to right, transparent 18px, var(--surface-app) 18px 19px, transparent 19px 54px,
+                  var(--surface-app) 54px 55px, transparent 55px 72px, var(--surface-app) 72px 73px, transparent 73px 81px,
+                  var(--surface-app) 81px 82px, transparent 82px); }
+.clip { width: 10px; height: 10px; padding: 0; border-radius: 50%; border: 1px solid var(--border-strong); background: transparent; }
+.clip.on { background: var(--meter-clip); border-color: var(--meter-clip); }
 .t-hint { position: absolute; left: 82px; bottom: 2px; font-size: 0.92rem; color: var(--text-muted); }
 
 .drill-band { padding: 8px 18px 10px; background: var(--surface-raised); border-bottom: 1px solid var(--border-subtle); display: grid; gap: 2px; }

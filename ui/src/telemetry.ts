@@ -12,6 +12,7 @@ export type Harmonica = {
 export type AudioInput = {
   sample_index: number
   rms_db: number
+  peak_db?: number // loudest sample since the last report, for the clip light
   pitched: boolean
   freq_hz: number | null
   midi_float: number | null

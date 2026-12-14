@@ -445,10 +445,13 @@ int main(int argc, char** argv) try {
                 const double le = params.value("loop_end_sec", 0.0);
                 jp.loop_end = le > 0 ? std::min<std::uint64_t>(std::uint64_t(le / rate * sr), frames) : frames;
                 if (jp.loop_end <= jp.loop_start) return reply(false, "empty loop");
-                if (params.value("metronome_enabled", false)) jp.bpm = params.value("bpm", 0.0) * rate;
+                // count_in: one bar of clicks before the song, with or without the click after it.
+                const bool click = params.value("metronome_enabled", false), lead = params.value("count_in", click);
+                if (click || lead) jp.bpm = params.value("bpm", 0.0) * rate;
+                jp.click = click;
                 jp.loop = params.value("loop", false);
                 jp.beat_offset_sec = params.value("beat_offset_sec", 0.0) / rate;
-                const double count_in = jp.bpm > 0 ? 4 * 60.0 / jp.bpm : 0.0;  // one bar of clicks
+                const double count_in = lead && jp.bpm > 0 ? 4 * 60.0 / jp.bpm : 0.0;  // one bar of clicks
                 jp.start_sample = eng->clock() + std::uint64_t((0.1 + count_in) * sr);
                 eng->stop_jam();
                 finish_recording("stopped");  // a jam restarted without stopping still hands in its take
@@ -569,7 +572,8 @@ int main(int argc, char** argv) try {
             // (spec §3.1 step 4): compare against the timeline at sample - round_trip.
             const auto rtt = cal.state == "done" ? std::uint64_t(cal.round_trip_samples) : 0;
             const double aligned = q.sample >= rtt ? eng->song_time(q.sample - rtt) : -1;
-            in = {{"sample_index", q.sample}, {"rms_db", q.rms_db}, {"pitched", q.pitched},
+            const float peak = eng->take_input_peak();
+            in = {{"sample_index", q.sample}, {"rms_db", q.rms_db}, {"peak_db", 20.0f * std::log10(std::max(peak, 1e-6f))}, {"pitched", q.pitched},
                   {"freq_hz", q.pitched ? json(q.freq_hz) : json(nullptr)},
                   {"midi_float", q.pitched ? json(q.midi_float) : json(nullptr)},
                   {"cents_offset", q.pitched ? json(q.cents) : json(nullptr)}, {"confidence", q.confidence},

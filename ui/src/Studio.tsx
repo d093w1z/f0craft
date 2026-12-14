@@ -10,6 +10,7 @@ import { profile } from './instrument'
 import ProgressView from './Progress'
 import { partColor, partSwatch } from './theme'
 import { LessonView, marksOf, ON_TIME_MS, ReportView } from './Review'
+import { Value } from './Value'
 import { jamSongTime, type CommandResult, type JamTag, type SessionTake, type Telemetry } from './telemetry'
 
 const clock = (sec: number) => `${Math.floor(Math.max(0, sec) / 60)}:${String(Math.floor(Math.max(0, sec) % 60)).padStart(2, '0')}`
@@ -27,7 +28,6 @@ type Global = {
 }
 type SongDoc = { metadata: { duration_sec: number; source_type: string }; global_analysis: Global; tracks: (PartTrack & { beats: Beat[] })[] }
 
-const SPEEDS = [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1, 1.1, 1.25]  // the engine plays 0.5x to 1.25x, pitch kept
 const STEM: Record<string, string> = { vocals: 'Vocals', bass: 'Bass', guitar: 'Guitar', piano: 'Piano', other: 'Other instruments' }
 const METHOD: Record<string, string> = { 'htdemucs+basic_pitch': 'Basic Pitch', 'htdemucs+pyin': 'pitch tracker' }
 const partName = (t: { track_id: string; instrument: string; algorithm?: string | null }) =>
@@ -59,6 +59,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const [repeat, setRepeat] = useState(false)
   const [click, setClick] = useState(false)
   const [clickBpm, setClickBpm] = useState(0)
+  const [countIn, setCountIn] = useState(() => localStorage.getItem('f0craft.countIn') !== '0')
   const [fade, setFade] = useState(() => Number(localStorage.getItem('f0craft.fade') ?? 0))
   const [speed, setSpeed] = useState(1)  // playback rate, pitch kept: 0.5 = half speed
   const [preparing, setPreparing] = useState('')
@@ -229,10 +230,16 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     }
     send('set_mix', partPath ? mixOf(fade) : { recording: 1, part: 1 })
     send('start_jam', { audio_path: path, part_path: partPath, loop_start_sec: loop.from, loop_end_sec: loop.to, loop: repeat && loop.to > 0,
-                        playback_rate: speed, metronome_enabled: click && clickBpm > 0, bpm: clickBpm,
+                        playback_rate: speed, metronome_enabled: click && clickBpm > 0, count_in: countIn && clickBpm > 0, bpm: clickBpm,
                         tag: { kind: 'song', song_id: song.song_id, track_id: trackId } })
   }
-  const stop = () => send('stop_jam')
+  // Stop goes back to the start marker; with "stay where stopped" in Setup the marker moves there.
+  const stop = () => {
+    const j = latest.current?.jam
+    if (localStorage.getItem('f0craft.stopInPlace') === '1' && j && j.elapsed_sec >= 0 && target.kind === 'song' && !loop.to)
+      setLoop({ from: jamSongTime(j), to: 0 })
+    send('stop_jam')
+  }
 
   const blocked = !connected ? 'Start f0craft-rt to play.' : !song ? 'Choose a song.'
     : target.kind === 'song' && !trackId ? 'This song has no part to play along with.' : preparing
@@ -338,7 +345,8 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
       <Transport playing={playing} blocked={blocked} play={play} stop={stop} latest={latest} readout={readout}
         fade={song?.audio_path && !drill ? fade : null}
         setFade={(f) => { setFade(f); localStorage.setItem('f0craft.fade', String(f)); if (playing) send('set_mix', mixOf(f)) }}
-        speed={speed} setSpeed={setSpeed} repeat={repeat} setRepeat={setRepeat} click={click} setClick={setClick}
+        speed={speed} setSpeed={setSpeed} countIn={countIn}
+        setCountIn={(c) => { setCountIn(c); localStorage.setItem('f0craft.countIn', c ? '1' : '0') }} repeat={repeat} setRepeat={setRepeat} click={click} setClick={setClick}
         clickBpm={clickBpm} setClickBpm={setClickBpm} loop={drill ? { from: 0, to: 0 } : loop} setLoop={setLoop} mode={mode} setMode={setMode}
         drill={drill} beats={drill ? [] : lanes?.beats ?? []}
         bpm={drill ? drill.tempo_bpm : song?.bpm ?? null}
@@ -476,9 +484,8 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
                 <h3>Drills for {labelOf(row)}</h3>
                 {lesson !== 'writing' && !forThisInstrument(lesson) && (
                   <div className="row">
-                    <label className="inline">Difficulty<select value={difficulty} onChange={(e) => setDifficulty(+e.target.value)}>
-                      {[1, 2, 3, 4, 5].map((d) => <option key={d}>{d}</option>)}
-                    </select></label>
+                    <span className="inline">Difficulty<Value label="Difficulty" value={difficulty} min={1} max={5} step={1} reset={2}
+                      onChange={setDifficulty} format={(d) => `${d} of 5`} parse={parseFloat} /></span>
                     <button className="primary small" onClick={() => getLesson(row.session_id)}>Write {prof.label.toLowerCase()} drills</button>
                     {typeof lesson === 'string' && <p className="error">{lesson}</p>}
                   </div>
@@ -517,12 +524,14 @@ function SongFacts({ doc, lanes }: { doc: SongDoc; lanes: { chords: unknown[]; s
   )
 }
 
-// The bar across the top: Play/Stop, loop, click and speed; the counter; what you're playing and how close to the beat.
-function Transport({ playing, blocked, play, stop, latest, readout, fade, setFade, speed, setSpeed, repeat, setRepeat, click, setClick, clickBpm,
-                     setClickBpm, loop, setLoop, mode, setMode, drill, beats, bpm, expected, instrumentInput }: {
+// The bar across the top: Play/Stop, loop, click, count-in and tempo; the position; speed and the
+// crossfader; what you're playing, how close to the beat, and the input level.
+function Transport({ playing, blocked, play, stop, latest, readout, fade, setFade, speed, setSpeed, countIn, setCountIn, repeat, setRepeat,
+                     click, setClick, clickBpm, setClickBpm, loop, setLoop, mode, setMode, drill, beats, bpm, expected, instrumentInput }: {
   playing: boolean; blocked: string; play: () => void; stop: () => void; latest: RefObject<Telemetry | null>; readout: Readout
   fade: number | null; setFade: (f: number) => void  // null: there's only the one thing to hear
-  speed: number; setSpeed: (s: number) => void; repeat: boolean; setRepeat: (r: boolean) => void
+  speed: number; setSpeed: (s: number) => void; countIn: boolean; setCountIn: (c: boolean) => void
+  repeat: boolean; setRepeat: (r: boolean) => void
   click: boolean; setClick: (c: boolean) => void; clickBpm: number; setClickBpm: (b: number) => void
   loop: Loop; setLoop: (l: Loop) => void; mode: 'jam_sync' | 'dtw_practice'; setMode: (m: 'jam_sync' | 'dtw_practice') => void
   drill: Drill | null; beats: Beat[]; bpm: number | null
@@ -532,25 +541,44 @@ function Transport({ playing, blocked, play, stop, latest, readout, fade, setFad
   const time = useRef<HTMLSpanElement>(null)
   const state = useRef<HTMLSpanElement>(null)
   const timing = useRef<HTMLSpanElement>(null)
-  const meter = useRef<HTMLDivElement>(null)
+  const meter = useRef<HTMLSpanElement>(null)
+  const clip = useRef<HTMLButtonElement>(null)
+  const taps = useRef<number[]>([])
+  const [bars, setBars] = useState(() => localStorage.getItem('f0craft.position') !== 'time')  // the big readout: bar.beat or time
+  const [typingAt, setTypingAt] = useState(false)
 
-  // Bar and beat of a song time: from the detected beats, else the tempo.
-  const barBeat = useMemo(() => {
-    const bars: number[] = []
+  // Bar and beat of a song time, and back: from the detected beats, else the tempo in 4/4.
+  const grid = useMemo(() => {
+    const barOf: number[] = []
     let bar = 0
-    for (const b of beats) { if (b.is_downbeat || !bar) bar++; bars.push(bar) }
-    return (t: number) => {
+    for (const b of beats) { if (b.is_downbeat || !bar) bar++; barOf.push(bar) }
+    const label = (t: number) => {
       if (beats.length) {
         let i = beats.findIndex((b) => b.time_sec > t + 1e-3) - 1
         if (i === -2) i = beats.length - 1
         if (i < 0) return '1.1'
-        return `${bars[i]}.${beats[i].beat_number}`
+        return `${barOf[i]}.${beats[i].beat_number}`
       }
       if (!bpm) return clock(t)
       const n = Math.floor(t / (60 / bpm) + 1e-6)
       return `${Math.floor(n / 4) + 1}.${(n % 4) + 1}`
     }
+    const at = (b: number, beat: number) => {
+      if (beats.length) return beats.find((x, i) => barOf[i] === b && x.beat_number >= beat)?.time_sec ?? NaN
+      return bpm ? ((b - 1) * 4 + beat - 1) * (60 / bpm) : NaN
+    }
+    return { label, at, hasBars: beats.length > 0 || !!bpm }
   }, [beats, bpm])
+  const showBars = bars && grid.hasBars
+
+  // A typed start position: 1:23 or 83 is time, 12 or 12.3 is bar and beat when the readout shows bars.
+  const startAt = (text: string) => {
+    setTypingAt(false)
+    const s = text.trim()
+    const m = s.match(/^(\d+):(\d+(?:\.\d+)?)$/)
+    const t = m ? +m[1] * 60 + +m[2] : showBars && /^\d+(\.\d+)?$/.test(s) ? grid.at(+s.split('.')[0], +(s.split('.')[1] ?? 1)) : parseFloat(s)
+    if (Number.isFinite(t) && t >= 0) setLoop({ from: t, to: loop.to > t ? loop.to : 0 })
+  }
 
   // The counter, state and input level move every frame from the latest telemetry, outside React.
   useEffect(() => {
@@ -560,21 +588,26 @@ function Transport({ playing, blocked, play, stop, latest, readout, fade, setFad
       const t = latest.current
       const j = t?.jam
       const at = j ? jamSongTime(j) : loop.from
-      if (counter.current) counter.current.textContent = barBeat(at)
-      if (time.current) time.current.textContent = j ? `${clock(at)} of ${clock(j.region_end_sec)}` : loop.to ? `loop ${clock(loop.from)} to ${clock(loop.to)}` : clock(loop.from)
+      if (counter.current) counter.current.textContent = showBars ? grid.label(at) : clock(at)
+      if (time.current) time.current.textContent = j ? `${showBars ? clock(at) : grid.label(at)} of ${clock(j.region_end_sec)}`
+        : loop.to ? `loop ${clock(loop.from)} to ${clock(loop.to)}` : showBars ? clock(loop.from) : grid.label(loop.from)
       if (state.current) {
         const beat = j?.bpm ? 60 / j.bpm : 0
+        const rec = !!j && j.elapsed_sec >= 0 && !j.finished
         state.current.textContent = !j ? '' : j.elapsed_sec < 0 ? (beat ? `Count-in ${Math.ceil(-j.elapsed_sec / beat)}` : 'Starting')
-          : j.finished ? 'Finishing' : j.loop ? `Pass ${j.pass}` : 'Playing'
+          : j.finished ? 'Finishing' : `Recording take${j.loop ? `, pass ${j.pass}` : ''}`
+        state.current.className = `t-state${rec ? ' rec' : ''}`
       }
-      if (meter.current) {
-        const db = t?.audio_input?.rms_db ?? -90
-        meter.current.style.width = `${Math.max(0, Math.min(100, ((db + 60) / 60) * 100))}%`
+      const a = t?.audio_input
+      if (meter.current) meter.current.style.width = `${Math.max(0, Math.min(100, (((a?.rms_db ?? -90) + 60) / 60) * 100))}%`
+      if (clip.current && (a?.peak_db ?? -90) > -0.5) {  // latches until clicked
+        clip.current.classList.add('on')
+        clip.current.title = 'The input clipped: turn the mic gain down. Click to clear.'
       }
     }
     raf = requestAnimationFrame(frame)
     return () => cancelAnimationFrame(raf)
-  }, [latest, barBeat, loop])
+  }, [latest, grid, loop, showBars])
 
   // Early / on time / late for each note as it starts, against the part's note of that pitch
   // nearest it in song time; said in played milliseconds, which is what the player feels.
@@ -624,6 +657,17 @@ function Transport({ playing, blocked, play, stop, latest, readout, fade, setFad
     return () => cancelAnimationFrame(raf)
   }, [expected, latest])
 
+  // Tap tempo: the average gap of the last taps, a fresh start after a 2 s pause.
+  const tap = () => {
+    const now = performance.now()
+    const last = taps.current.at(-1)
+    taps.current = [...(last && now - last < 2000 ? taps.current : []), now].slice(-6)
+    if (taps.current.length > 1) {
+      const gaps = taps.current.slice(1).map((x, i) => x - taps.current[i])
+      setClickBpm(Math.min(300, Math.max(20, Math.round(60000 / (gaps.reduce((a, b) => a + b) / gaps.length)))))
+    }
+  }
+
   return (
     <div className={`transport${playing ? ' running' : ''}`} role="region" aria-label="Transport">
       <div className="t-buttons">
@@ -634,26 +678,38 @@ function Transport({ playing, blocked, play, stop, latest, readout, fade, setFad
         {!drill && <button className={`tool${repeat ? ' on' : ''}`} aria-pressed={repeat} disabled={playing || !loop.to}
           onClick={() => setRepeat(!repeat)} title={loop.to ? 'Repeat the loop until you stop (L)' : 'Drag on the ruler to choose a stretch to loop'}>Loop</button>}
         {!drill && <button className={`tool${click ? ' on' : ''}`} aria-pressed={click} disabled={playing || !clickBpm}
-          onClick={() => setClick(!click)} title="Click track">Click</button>}
-        {!drill && click && <input className="bpm" type="number" min={20} max={300} value={clickBpm} disabled={playing}
-          aria-label="Click BPM" onChange={(e) => setClickBpm(+e.target.value)} />}
+          onClick={() => setClick(!click)} title="Click on every beat while the song plays">Click</button>}
+        {!drill && <button className={`tool${countIn ? ' on' : ''}`} aria-pressed={countIn} disabled={playing || !clickBpm}
+          onClick={() => setCountIn(!countIn)} title="One bar of clicks before the song starts">Count-in</button>}
+        {!drill && clickBpm > 0 && <span className="tempo">
+          <Value label="Tempo" value={clickBpm} min={20} max={300} step={1} reset={bpm ? Math.round(bpm) : 120} disabled={playing}
+            onChange={setClickBpm} format={(b) => `${b} BPM`} parse={parseFloat} />
+          <button className="tool" disabled={playing} onClick={tap} title="Tap the beat a few times to set the tempo">Tap</button>
+        </span>}
       </div>
 
       <div className="lcd" aria-live="off">
-        <span ref={counter} className="counter" aria-label="Bar and beat" />
+        {typingAt
+          ? <input className="counter typing" autoFocus defaultValue={showBars ? grid.label(loop.from) : clock(loop.from)} aria-label="Start position"
+              onFocus={(e) => e.currentTarget.select()} onBlur={(e) => startAt(e.currentTarget.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') startAt(e.currentTarget.value); else if (e.key === 'Escape') setTypingAt(false) }} />
+          : <span ref={counter} className="counter" role="button" tabIndex={0} aria-label={showBars ? 'Bar and beat' : 'Time'}
+              title={`Click to show ${showBars ? 'time' : 'bar and beat'}. Double-click to type where Play starts.`}
+              onClick={() => { const b = !bars; setBars(b); localStorage.setItem('f0craft.position', b ? 'bars' : 'time') }}
+              onDoubleClick={() => { if (!playing && !drill) setTypingAt(true) }} />}
         <span className="lcd-sub"><span ref={time} /> <span ref={state} className="t-state" /></span>
       </div>
 
       <div className="t-options">
-        {fade !== null && <label className="xfade" title="Crossfader: the recording on the left, the part played by a synth on the right. Double-click to centre.">
+        {fade !== null && <span className="xfade">
           <span>Recording</span>
-          <input type="range" min={0} max={1} step={0.01} value={fade} onChange={(e) => setFade(+e.target.value)}
-            onDoubleClick={() => setFade(0.5)} aria-label="Crossfader, recording to part" />
+          <Value label="Crossfader, recording to part" value={fade} min={0} max={1} step={0.01} reset={0.5} onChange={setFade} fill
+            format={(f) => `${Math.round((1 - f) * 100)} / ${Math.round(f * 100)}`}
+            parse={(s) => parseFloat(s.split('/').at(-1)!) / 100} />
           <span>Part</span>
-        </label>}
-        <label className="inline">Speed<select value={speed} disabled={playing} onChange={(e) => setSpeed(+e.target.value)}>
-          {SPEEDS.map((v) => <option key={v} value={v}>{Math.round(v * 100)}%</option>)}
-        </select></label>
+        </span>}
+        <span className="inline">Speed<Value label="Speed" value={speed} min={0.5} max={1.25} step={0.05} reset={1} disabled={playing}
+          onChange={setSpeed} format={(v) => `${Math.round(v * 100)}%`} parse={(s) => parseFloat(s) / 100} /></span>
         {!drill && <label className="inline">Timing<select value={mode} disabled={playing} onChange={(e) => setMode(e.target.value as typeof mode)}>
           <option value="jam_sync">With the track</option><option value="dtw_practice">At my own pace</option>
         </select></label>}
@@ -666,7 +722,12 @@ function Transport({ playing, blocked, play, stop, latest, readout, fade, setFad
           style={{ color: readout ? stateColor(readout.state) : undefined }}>{readout?.big ?? 'Nothing heard'}</span>
         <span className="heard-sub">
           <span ref={timing} className="timing" />
-          {instrumentInput === 'audio' && <span className="level" title="Mic level"><span ref={meter} /></span>}
+          <span className={`armed${playing ? ' rec' : ''}`} title="What a take records">{instrumentInput === 'midi' ? 'MIDI in' : 'Mic in'}</span>
+          {instrumentInput === 'audio' && <>
+            <span className="level" title="Mic level: keep it in the green, touching yellow on loud notes"><span ref={meter} /></span>
+            <button ref={clip} className="clip" aria-label="Clip light" title="Lights when the input clips"
+              onClick={(e) => { e.currentTarget.classList.remove('on'); e.currentTarget.title = 'Lights when the input clips' }} />
+          </>}
         </span>
       </div>
       {blocked && !playing && <p className="t-hint">{blocked}</p>}

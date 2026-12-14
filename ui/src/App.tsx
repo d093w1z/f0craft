@@ -331,13 +331,18 @@ export default function App() {
 
 function Appearance() {
   const [name, setName] = useState<ThemeName>(currentTheme)
+  const [stopInPlace, setStopInPlace] = useState(() => localStorage.getItem('f0craft.stopInPlace') === '1')
   return (
     <div className="setup-col">
-      <h2>Appearance</h2>
+      <h2>Preferences</h2>
       <label className="inline">Theme<select value={name} onChange={(e) => { const t = e.target.value as ThemeName; setTheme(t); setName(t) }}>
         {THEMES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
       </select></label>
       <p className="hint">High contrast pushes text, lines and the grid further apart, for bright rooms or tired eyes.</p>
+      <label className="inline">When you stop<select value={stopInPlace ? '1' : '0'}
+        onChange={(e) => { localStorage.setItem('f0craft.stopInPlace', e.target.value); setStopInPlace(e.target.value === '1') }}>
+        <option value="0">Go back to the start marker</option><option value="1">Stay where you stopped</option>
+      </select></label>
     </div>
   )
 }

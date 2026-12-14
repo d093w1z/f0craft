@@ -40,7 +40,8 @@ struct JamParams {
     std::uint64_t start_sample = 0;   // master clock where song time == loop_start
     std::uint64_t loop_start = 0, loop_end = 0;  // song frames; loop_end > loop_start
     bool loop = false;                // repeat the region; otherwise play it once, then silence
-    double bpm = 0;                   // metronome; 0 = off
+    double bpm = 0;                   // beat grid for clicks; 0 = none
+    bool click = true;                // clicks while the song plays; the count-in clicks whenever bpm > 0
     double beat_offset_sec = 0;       // song time of a beat (first downbeat)
     float gain = 0.8f;
     // Song seconds per played second: 0.5 plays at half speed. The audio is already stretched to
@@ -65,6 +66,7 @@ public:
     std::uint32_t sample_rate() const noexcept { return sample_rate_; }
     std::uint32_t buffer_size() const noexcept { return buffer_size_; }
     std::uint64_t clock() const noexcept { return clock_.load(std::memory_order_acquire); }
+    float take_input_peak() noexcept { return input_peak_.exchange(0.0f, std::memory_order_relaxed); }
     std::uint64_t input_drops() const noexcept { return input_drops_.load(std::memory_order_relaxed); }
     std::uint64_t midi_drops() const noexcept { return midi_drops_.load(std::memory_order_relaxed); }
 
@@ -133,6 +135,7 @@ private:
     std::atomic<std::uint64_t> input_drops_{0}, midi_drops_{0};
     std::atomic<bool> playing_{false};
     std::atomic<float> mix_stereo_{1.0f}, mix_part_{1.0f};
+    std::atomic<float> input_peak_{0.0f};  // largest |mic sample| since the last take_input_peak()
     static_assert(std::atomic<float>::is_always_lock_free);
     float cur_stereo_ = 1.0f, cur_part_ = 1.0f;  // callback-private: the volumes last rendered
     JamParams jam_;

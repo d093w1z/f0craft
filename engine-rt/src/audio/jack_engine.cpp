@@ -169,6 +169,9 @@ int JackEngine::process(jack_nframes_t n) noexcept {
     blk.first_sample = t0;
     blk.n = n;
     std::memcpy(blk.s, in, n * sizeof(float));
+    float peak = input_peak_.load(std::memory_order_relaxed);  // a reader's reset may lose one period: harmless
+    for (jack_nframes_t i = 0; i < n; ++i) peak = std::max(peak, std::abs(in[i]));
+    input_peak_.store(peak, std::memory_order_relaxed);
     if (!input.push(blk)) input_drops_.fetch_add(1, std::memory_order_relaxed);
 
     // MIDI -> control thread, stamped with the sample it arrived at.
@@ -228,7 +231,7 @@ void JackEngine::render_jam(std::uint64_t t0, float* l, float* r, jack_nframes_t
             l[i] += gp * j.part[2 * pos];
             r[i] += gp * j.part[2 * pos + 1];
         }
-        if (beat > 0) {
+        if (beat > 0 && (rel < 0 || j.click)) {
             const double song = rel >= 0 ? double(pos) : double(j.loop_start) + double(rel);
             const double phase = std::fmod(song - j.beat_offset_sec * sample_rate_, beat);
             const double k = phase < 0 ? phase + beat : phase;
