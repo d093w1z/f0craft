@@ -1,0 +1,295 @@
+"""Offline song analysis (spec §3.3): audio file -> UMDS v1.0 document.
+
+    python -m core.analysis.pipeline SONG.flac [-o SONG.f0c]
+
+Stages: ffmpeg decode to mono 44.1 kHz float -> loudness, leading-silence offset, tuning ->
+tempo/beats (Essentia RhythmExtractor2013, cross-checked with librosa) -> key (Essentia,
+edma profile) -> chords (beat-synchronous treble/bass chroma, major/minor templates, Viterbi) ->
+metrical-level check (harmonic rhythm) -> meter and downbeats (chord-change alignment) -> sections (novelty on beat-synchronous features).
+Every estimate carries its confidence and source.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+import numpy as np
+
+from core.schema.umds import SCHEMA_VERSION, UMDSDocument
+
+SR = 44100
+TEMPO_AGREE = 0.02  # spec: trackers further apart than 2% flag half/double-time ambiguity
+SILENCE_DB = -50.0  # leading-silence threshold below peak
+
+
+def _es():
+    import essentia
+
+    essentia.log.infoActive = False  # Essentia logs INFO to stdout by default
+    import essentia.standard as es
+
+    return es
+
+
+def decode(path: Path) -> tuple[np.ndarray, dict]:
+    """Mono 44.1 kHz float32 via ffmpeg (any format ffmpeg reads), plus container tags."""
+    probe = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-select_streams", "a:0", str(path)],
+        check=True, capture_output=True, text=True).stdout)
+    if not probe.get("streams"):
+        raise ValueError(f"{path}: no audio stream")
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"],
+                         check=True, capture_output=True).stdout
+    tags = {k.lower(): v for k, v in probe.get("format", {}).get("tags", {}).items()}
+    return np.frombuffer(raw, np.float32).copy(), {
+        "title": tags.get("title") or path.stem, "artist": tags.get("artist"),
+        "sample_rate": int(probe["streams"][0]["sample_rate"]),
+    }
+
+
+def loudness_offset_tuning(x: np.ndarray) -> tuple[float | None, float, float]:
+    import librosa
+    import pyloudnorm
+
+    lufs = pyloudnorm.Meter(SR).integrated_loudness(x.astype(np.float64)) if len(x) > SR // 2 else None
+    lufs = None if lufs is None or not np.isfinite(lufs) else float(lufs)
+    # First 10 ms frame within SILENCE_DB of the peak.
+    hop = SR // 100
+    rms = np.sqrt(np.convolve(x.astype(np.float64) ** 2, np.ones(hop) / hop, mode="valid")[::hop] + 1e-20)
+    loud = np.flatnonzero(20 * np.log10(rms / (rms.max() + 1e-20)) > SILENCE_DB)
+    offset = float(loud[0] * hop / SR) if len(loud) else 0.0
+    tuning_frac = float(librosa.estimate_tuning(y=x, sr=SR))  # fraction of a semitone
+    return lufs, offset, 440.0 * 2 ** (tuning_frac / 12)
+
+
+def tempo_beats(x: np.ndarray) -> tuple[dict, np.ndarray]:
+    import librosa
+
+    bpm, ticks, conf, _, _ = _es().RhythmExtractor2013(method="multifeature")(x)
+    tempo = {"bpm": float(bpm), "confidence": float(np.clip(conf / 5.32, 0, 1)),  # multifeature conf is 0..5.32
+             "source": "essentia_rhythm_extractor_2013", "alternatives": []}
+    lr_bpm, _ = librosa.beat.beat_track(y=x, sr=SR, units="time")
+    lr_bpm = float(np.atleast_1d(lr_bpm)[0])
+    if lr_bpm > 0 and abs(lr_bpm - bpm) / bpm > TEMPO_AGREE:
+        # Disagreement (often half/double time): keep the second reading as an alternative.
+        # It gets half the primary's confidence: librosa's tracker reports none of its own.
+        tempo["alternatives"].append({"bpm": lr_bpm, "confidence": round(tempo["confidence"] / 2, 3),
+                                      "source": "librosa_beat_track"})
+    return tempo, np.asarray(ticks, dtype=float)
+
+
+def key(x: np.ndarray) -> dict:
+    k, scale, strength = _es().KeyExtractor(profileType="edma", sampleRate=SR)(x)
+    return {"root": k, "mode": scale, "confidence": float(np.clip(strength, 0, 1)), "source": "essentia_key_edma"}
+
+
+NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+CHORD_STAY = 0.70     # Viterbi self-transition per beat: expected chord length ~3 beats (half-bar changes)
+CHORD_SHARPNESS = 20  # softmax temperature on template scores
+BASS_WEIGHT = 0.5     # weight of the bass-chroma root match
+
+
+def chord_templates() -> tuple[np.ndarray, list[tuple[int, str]]]:
+    """24 binary templates (12 major, 12 minor), unit-normalised."""
+    t, labels = [], []
+    for quality, third in (("maj", 4), ("min", 3)):
+        for root in range(12):
+            v = np.zeros(12)
+            v[[root, (root + third) % 12, (root + 7) % 12]] = 1
+            t.append(v / np.linalg.norm(v))
+            labels.append((root, quality))
+    return np.array(t), labels
+
+
+def beat_chroma(x: np.ndarray, ticks: np.ndarray, tuning_hz: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Beat-synchronous treble (C3-C8) and bass (C1-C3) chroma from a tuning-corrected,
+    log-compressed constant-Q transform. Returns (treble, bass, energy), one column per beat.
+    Treble is unit-normalised; bass is scaled by its share of the energy, so a song with no
+    bass line doesn't turn low-level leakage into a root vote."""
+    import librosa
+
+    hop, bpo = 512, 36
+    tuning = 12 * np.log2(tuning_hz / 440.0)  # fraction of a semitone
+    cqt = np.abs(librosa.cqt(x, sr=SR, hop_length=hop, fmin=librosa.note_to_hz("C1"), n_bins=7 * bpo,
+                             bins_per_octave=bpo, tuning=tuning))
+    cqt = np.log1p(100 * cqt)
+    pcs = (np.arange(cqt.shape[0]) // (bpo // 12)) % 12  # bin -> pitch class (3 bins per semitone, centre-aligned)
+
+    def fold(rows):
+        c = np.zeros((12, cqt.shape[1]))
+        np.add.at(c, pcs[rows], cqt[rows])
+        return c
+
+    bass_rows = np.arange(0, 2 * bpo)
+    treble_rows = np.arange(2 * bpo, cqt.shape[0])
+    frames = librosa.time_to_frames(ticks, sr=SR, hop_length=hop)
+    treble = librosa.util.sync(fold(treble_rows), frames, aggregate=np.median)
+    bass = librosa.util.sync(fold(bass_rows), frames, aggregate=np.median)
+    energy = treble.sum(axis=0)
+    tn, bn = np.linalg.norm(treble, axis=0), np.linalg.norm(bass, axis=0)
+    reliability = np.clip(2 * bn / (bn + tn + 1e-9), 0, 1)  # 1 when bass is at least as strong as treble
+    return treble / (tn + 1e-9), bass / (bn + 1e-9) * reliability, energy
+
+
+def chords(x: np.ndarray, ticks: np.ndarray, tuning_hz: float) -> list[dict]:
+    """Template matching over beat-synchronous chroma with a bass-root bonus, smoothed by
+    Viterbi. Each span keeps the runner-up chord as an alternative."""
+    import librosa
+
+    if len(ticks) < 2:
+        return []
+    treble, bass, energy = beat_chroma(x, ticks, tuning_hz)
+    # librosa.util.sync adds a segment before the first and after the last tick; keep the
+    # segments between consecutive ticks only: column i+1 spans ticks[i]..ticks[i+1].
+    treble, bass, energy = treble[:, 1:len(ticks)], bass[:, 1:len(ticks)], energy[1:len(ticks)]
+    tmpl, labels = chord_templates()
+    score = tmpl @ treble + BASS_WEIGHT * bass[[r for r, _ in labels]]
+    prob = np.exp(CHORD_SHARPNESS * (score - score.max(axis=0)))
+    prob /= prob.sum(axis=0)
+    path = librosa.sequence.viterbi(prob, librosa.sequence.transition_loop(len(labels), CHORD_STAY))
+    voiced = energy > 0.05 * np.median(energy)  # no chord over silent beats
+
+    spans = []
+    for i, state in enumerate(path):
+        if not voiced[i]:
+            continue
+        if spans and spans[-1]["state"] == state and spans[-1]["last"] == i - 1:
+            spans[-1]["last"] = i
+        else:
+            spans.append({"state": int(state), "first": i, "last": i})
+    out = []
+    for n, sp in enumerate(spans):
+        cols = slice(sp["first"], sp["last"] + 1)
+        mean_p = prob[:, cols].mean(axis=1)
+        root, quality = labels[sp["state"]]
+        alt = int(np.argsort(mean_p)[-2] if np.argmax(mean_p) == sp["state"] else np.argmax(mean_p))
+        ar, aq = labels[alt]
+        sym = lambda r, q: NOTE_NAMES[r] + ("m" if q == "min" else "")
+        out.append({"chord_id": f"ch_{n + 1:03d}", "symbol": sym(root, quality), "root": NOTE_NAMES[root],
+                    "quality": quality, "bass": None, "start_sec": float(ticks[sp["first"]]),
+                    "end_sec": float(ticks[sp["last"] + 1]), "confidence": float(mean_p[sp["state"]]),
+                    "source": "f0craft_chroma_viterbi",
+                    "alternatives": [{"symbol": sym(ar, aq), "confidence": float(mean_p[alt]),
+                                      "source": "f0craft_chroma_viterbi"}]})
+    return out
+
+
+def metrical_level(x: np.ndarray, tempo: dict, ticks: np.ndarray, chord_list: list[dict],
+                   tuning_hz: float) -> tuple[dict, np.ndarray, list[dict]]:
+    """Harmonic-rhythm check on the beat tracker's metrical level. If chord changes sit more
+    than ~4.5 beats apart, the tracker has most likely counted subdivisions (e.g. arpeggiated
+    eighths), so re-track at the tempo that puts a change every 4 beats. The tracker's own
+    reading is kept as an alternative."""
+    import librosa
+
+    if len(chord_list) < 4:
+        return tempo, ticks, chord_list
+    starts = [int(np.argmin(np.abs(ticks - c["start_sec"]))) for c in chord_list]
+    k = float(np.median(np.diff(starts)))
+    if k <= 4.5:
+        return tempo, ticks, chord_list
+    # ponytail: assumes one change per bar of 4; a song that truly changes chord every 2 bars is
+    # halved. The original reading stays in alternatives; a downbeat tracker would settle it.
+    bpm = tempo["bpm"] * 4 / k
+    _, new_ticks = librosa.beat.beat_track(y=x, sr=SR, bpm=bpm, units="time")
+    if len(new_ticks) < 8:
+        return tempo, ticks, chord_list
+    bpm = float(60 / np.median(np.diff(new_ticks)))
+    conf = tempo["confidence"] / 2  # a heuristic correction, not a measurement
+    tempo = {"bpm": bpm, "confidence": round(conf, 3), "source": "f0craft_harmonic_rhythm_level",
+             "alternatives": [{"bpm": tempo["bpm"], "confidence": tempo["confidence"], "source": tempo["source"]},
+                              *tempo["alternatives"]]}
+    return tempo, new_ticks, chords(x, new_ticks, tuning_hz)
+
+
+def meter_downbeats(ticks: np.ndarray, chord_list: list[dict], beat_source: str) -> tuple[dict | None, list[dict], float]:
+    """Meter and bar phase from where chord changes land: changes cluster on downbeats.
+    Returns (time_signature, beats, confidence)."""
+    if len(ticks) < 8 or len(chord_list) < 3:
+        return None, [], 0.0
+    change_beats = [int(np.argmin(np.abs(ticks - c["start_sec"]))) for c in chord_list[1:]]
+    best = (0.0, 4, 0)
+    for meter in (4, 3):  # 4 first: wins ties
+        for phase in range(meter):
+            score = float(np.mean([(b - phase) % meter == 0 for b in change_beats]))
+            if score > best[0]:
+                best = (score, meter, phase)
+    score, meter, phase = best
+    beats = [{"time_sec": float(t), "beat_number": (i - phase) % meter + 1, "is_downbeat": (i - phase) % meter == 0,
+              "confidence": score, "source": beat_source} for i, t in enumerate(ticks)]
+    ts = {"numerator": meter, "denominator": 4, "confidence": score, "source": "f0craft_chord_change_meter"}
+    return ts, beats, score
+
+
+def sections(x: np.ndarray, ticks: np.ndarray, duration: float) -> list[dict]:
+    """Boundaries at peaks of a checkerboard novelty curve over beat-synchronous chroma+MFCC."""
+    import librosa
+
+    if len(ticks) < 16:
+        return [{"section_id": "sec_01", "label": "section_1", "start_sec": 0.0, "end_sec": duration,
+                 "confidence": 0.0, "source": "f0craft_novelty_sections"}]
+    hop = 512
+    frames = librosa.time_to_frames(ticks, sr=SR, hop_length=hop)
+    feat = np.vstack([librosa.feature.chroma_cqt(y=x, sr=SR, hop_length=hop),
+                      librosa.util.normalize(librosa.feature.mfcc(y=x, sr=SR, hop_length=hop, n_mfcc=13), axis=1)])
+    sync = librosa.util.sync(feat, frames, aggregate=np.median)
+    sync = sync / (np.linalg.norm(sync, axis=0, keepdims=True) + 1e-9)
+    ssm = sync.T @ sync
+    k = 8  # beats per kernel half
+    kern = np.kron(np.array([[1, -1], [-1, 1]]), np.ones((k, k)))
+    pad = np.pad(ssm, k, mode="edge")
+    nov = np.array([np.sum(pad[i:i + 2 * k, i:i + 2 * k] * kern) for i in range(ssm.shape[0])])
+    nov = np.clip(nov, 0, None)
+    nov = nov / nov.max() if nov.max() > 0 else nov
+    peaks = librosa.util.peak_pick(nov, pre_max=k, post_max=k, pre_avg=k, post_avg=k, delta=0.1, wait=2 * k)
+    bounds = [0.0] + [float(ticks[min(p, len(ticks) - 1)]) for p in peaks if p > 0] + [duration]
+    conf = [1.0] + [float(nov[p]) for p in peaks if p > 0]
+    return [{"section_id": f"sec_{i + 1:02d}", "label": f"section_{i + 1}", "start_sec": a, "end_sec": b,
+             "confidence": c, "source": "f0craft_novelty_sections"}
+            for i, (a, b, c) in enumerate(zip(bounds[:-1], bounds[1:], conf))]
+
+
+def analyze(path: Path) -> UMDSDocument:
+    x, info = decode(path)
+    duration = len(x) / SR
+    lufs, offset, tuning_hz = loudness_offset_tuning(x)
+    tempo, ticks = tempo_beats(x)
+    chord_list = chords(x, ticks, tuning_hz)
+    tempo, ticks, chord_list = metrical_level(x, tempo, ticks, chord_list, tuning_hz)
+    beat_source = ("librosa_beat_track" if tempo["source"] == "f0craft_harmonic_rhythm_level"
+                   else "essentia_rhythm_extractor_2013")
+    ts, beats, _ = meter_downbeats(ticks, chord_list, beat_source)
+    doc = {
+        "schema_version": SCHEMA_VERSION, "generator": "f0craft-core", "song_id": str(uuid.uuid4()),
+        "metadata": {"title": info["title"], "artist": info["artist"], "duration_sec": duration,
+                     "source_type": "audio_file", "source_uri": str(path.resolve()), "sample_rate": info["sample_rate"],
+                     "audio_offset_sec": offset, "tuning_a4_hz": tuning_hz, "loudness_lufs": lufs},
+        "global_analysis": {"tempo": tempo, "key": key(x), "time_signature": ts},
+        "tracks": [{"track_id": "full_mix_analysis", "role": "chords", "instrument": "full_mix",
+                    "provenance": "algorithmic", "algorithm": "f0craft_chroma_viterbi",
+                    "sections": sections(x, ticks, duration), "beats": beats, "chords": chord_list, "notes": []}],
+    }
+    return UMDSDocument.model_validate(doc, strict=False)  # JSON-shaped input; validation still applies
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("audio", type=Path)
+    p.add_argument("-o", "--out", type=Path)
+    a = p.parse_args(argv)
+    doc = analyze(a.audio)
+    out = a.out or a.audio.with_suffix(".f0c")
+    out.write_text(doc.model_dump_json(indent=2))
+    g = doc.global_analysis
+    print(f"{out}: {g.tempo.bpm:.1f} BPM, key {g.key.root} {g.key.mode}, "
+          f"{len(doc.tracks[0].chords)} chords, {len(doc.tracks[0].sections)} sections", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
