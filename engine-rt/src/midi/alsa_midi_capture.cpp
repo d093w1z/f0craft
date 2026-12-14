@@ -15,10 +15,10 @@ void check(int err, const char* what) {
 }
 
 // ponytail: the stamping clock is the ALSA seq queue's monotonic real-time
-// timer (kernel hrtimer), scaled to frames at the nominal sample rate. There is
-// no audio device in Phase 1, so this is not yet the interface's hardware
-// sample counter; P4 drives the queue from the PCM timer (SND_TIMER_CLASS_PCM)
-// or correlates it with the audio callback's master_sample_clock.
+// timer (kernel hrtimer), scaled to frames at the nominal sample rate, not the
+// interface's sample counter. Fine for this standalone capture tool (no audio
+// device involved). The live engine, f0craft-rt, takes MIDI through JACK instead
+// and stamps each event with the audio period's frame counter plus its offset.
 std::uint64_t to_samples(const snd_seq_real_time_t& t, std::uint32_t sr) noexcept {
     return std::uint64_t(t.tv_sec) * sr + std::uint64_t(t.tv_nsec) * sr / 1'000'000'000u;
 }

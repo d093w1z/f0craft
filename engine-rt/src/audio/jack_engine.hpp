@@ -1,0 +1,113 @@
+// Real-time audio/MIDI engine on JACK (spec §3.1, thread 1). Under PipeWire this is
+// pipewire-jack; the spec's JUCE layer isn't installed, and JACK gives the same callback.
+//
+// The callback is the only RT code: it stamps everything with the hardware frame counter
+// (jack_last_frame_time deltas, so xruns skip clock values instead of shifting them), pushes mic
+// input and MIDI into SPSC queues, and renders reference playback, metronome and the
+// calibration burst. It never allocates, locks, logs or makes syscalls.
+#pragma once
+
+#include "rt/spsc_queue.hpp"
+
+#include <jack/jack.h>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace f0craft::audio {
+
+constexpr std::uint32_t kMaxBlock = 1024;  // largest JACK period we accept
+
+struct InputBlock {
+    std::uint64_t first_sample;  // master sample clock of s[0]
+    std::uint32_t n;
+    float s[kMaxBlock];
+};
+
+struct MidiEvent {
+    std::uint64_t sample;  // master sample clock, sample-accurate within the period
+    std::uint8_t status, d1, d2;
+};
+
+// Reference audio for jam playback. Written by the control thread only while playback is
+// stopped (see JackEngine::stop_jam); read by the callback only while it runs.
+struct JamParams {
+    std::vector<float> stereo;        // interleaved L/R at the engine rate
+    std::uint64_t start_sample = 0;   // master clock where song time == loop_start
+    std::uint64_t loop_start = 0, loop_end = 0;  // song frames; loop_end > loop_start
+    double bpm = 0;                   // metronome; 0 = off
+    double beat_offset_sec = 0;       // song time of a beat (first downbeat)
+    float gain = 0.8f;
+};
+
+class JackEngine {
+public:
+    struct Options {
+        std::string name = "f0craft-rt";
+        std::string input_port;      // connect mic from this port; empty = first physical capture
+        bool connect_audio = true;   // auto-wire mic and outputs to the hardware (input_port still applies)
+        bool connect_midi = true;    // every physical MIDI capture port
+    };
+
+    explicit JackEngine(Options opt);
+    ~JackEngine();
+    JackEngine(const JackEngine&) = delete;
+    JackEngine& operator=(const JackEngine&) = delete;
+
+    std::uint32_t sample_rate() const noexcept { return sample_rate_; }
+    std::uint32_t buffer_size() const noexcept { return buffer_size_; }
+    std::uint64_t clock() const noexcept { return clock_.load(std::memory_order_acquire); }
+    std::uint64_t input_drops() const noexcept { return input_drops_.load(std::memory_order_relaxed); }
+    std::uint64_t midi_drops() const noexcept { return midi_drops_.load(std::memory_order_relaxed); }
+
+    // CLOCK_REALTIME microseconds at which master sample `s` passed the engine's ports.
+    // Non-RT. Lets external tools line engine samples up with their own wall-clock logs.
+    std::int64_t sample_to_epoch_us(std::uint64_t s) const;
+
+    // Port latencies JACK reports for the connected hardware, in samples (informational:
+    // calibration measures the real round trip).
+    std::uint32_t reported_capture_latency() const;
+    std::uint32_t reported_playback_latency() const;
+
+    // Calibration burst (1 kHz, Hann-windowed) starting at master sample `at`.
+    void schedule_burst(std::uint64_t at) noexcept { burst_at_.store(at, std::memory_order_release); }
+    static constexpr std::uint32_t kBurstLen = 480;  // 10 ms at 48 kHz
+    const std::array<float, kBurstLen>& burst() const noexcept { return burst_; }
+
+    // Jam playback. start_jam takes ownership of p; stop_jam waits for the callback to let go.
+    void start_jam(JamParams p);
+    void stop_jam();
+    bool playing() const noexcept { return playing_.load(std::memory_order_acquire); }
+    // Song position (seconds) at master sample s, or -1 if stopped or still counting in.
+    double song_time(std::uint64_t s) const noexcept;
+
+    rt::SpscQueue<InputBlock, 256> input;  // ~1.4 s at 256-sample periods
+    rt::SpscQueue<MidiEvent, 1024> midi;
+
+private:
+    static int process_cb(jack_nframes_t n, void* self) { return static_cast<JackEngine*>(self)->process(n); }
+    int process(jack_nframes_t n) noexcept;
+    void render_jam(std::uint64_t t0, float* l, float* r, jack_nframes_t n) noexcept;
+
+    jack_client_t* client_ = nullptr;
+    jack_port_t *mic_ = nullptr, *out_l_ = nullptr, *out_r_ = nullptr, *midi_in_ = nullptr;
+    std::uint32_t sample_rate_ = 0, buffer_size_ = 0;
+    std::array<float, kBurstLen> burst_{};
+
+    std::atomic<std::uint64_t> clock_{0};
+    // JACK frame time = frame_base_ + master sample (mod 2^32). Changes only when PipeWire moves
+    // the node to another driver, whose frame counter is unrelated to the previous one.
+    std::atomic<std::uint32_t> frame_base_{0};
+    std::atomic<bool> started_{false};
+    std::uint32_t last_frame_ = 0, last_n_ = 0;  // callback-private
+    std::uint64_t last_t0_ = 0;
+    std::atomic<std::uint64_t> burst_at_{UINT64_MAX};
+    std::atomic<std::uint64_t> input_drops_{0}, midi_drops_{0};
+    std::atomic<bool> playing_{false};
+    JamParams jam_;
+};
+
+}  // namespace f0craft::audio
