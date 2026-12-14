@@ -5,3 +5,4 @@ __pycache__/
 .pytest_cache/
 experiments/*/out/
 compile_commands.json
+/*.f0c

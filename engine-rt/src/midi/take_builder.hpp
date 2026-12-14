@@ -18,10 +18,11 @@ struct TakeOptions {
     std::string instrument = "midi_keyboard";
 };
 
-// Pairs NoteOn/NoteOff per (channel, key) in FIFO order. MIDI pitch is exact,
-// so cents_offset is 0 and confidence 1; pitch-wheel motion during a note is
-// kept in pitch_contour (null when the wheel stayed centred). Notes still held
-// at end_sample get confidence 0.5 because their true duration is unknown.
+// Pairs NoteOn/NoteOff per (channel, key). MIDI pitch is exact, so
+// cents_offset is 0 and confidence 1; pitch-wheel motion during a note is kept
+// in pitch_contour (null when the wheel stayed centred). A note whose NoteOff
+// never arrived gets confidence 0.5, since its true duration is unknown: one
+// re-struck while still held (closed at the new strike) or still held at end_sample.
 umds::Track build_take(std::span<const MidiEvent> events, const TakeOptions& opt);
 
 umds::Document make_take_document(umds::Track track, const TakeOptions& opt, std::string title);

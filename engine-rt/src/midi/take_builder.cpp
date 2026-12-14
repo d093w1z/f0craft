@@ -3,7 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
-#include <deque>
+#include <cstdint>
 #include <random>
 
 namespace f0craft::midi {
@@ -15,7 +15,9 @@ umds::Track build_take(std::span<const MidiEvent> events, const TakeOptions& opt
     auto sec = [&](std::uint64_t s) { return (double(s) - double(opt.origin_sample)) / sr; };
     auto cents_of = [&](std::int16_t bend) { return bend * opt.bend_range_semitones * 100.0 / 8192.0; };
 
-    std::array<std::array<std::deque<std::size_t>, 128>, 16> held{};  // note indices awaiting NoteOff
+    constexpr std::size_t kNone = SIZE_MAX;
+    std::array<std::array<std::size_t, 128>, 16> held;  // index of the sounding note per key
+    for (auto& ch : held) ch.fill(kNone);
     std::array<std::int16_t, 16> wheel{};
 
     auto add_point = [&](umds::Note& n, std::uint64_t at, std::int16_t bend) {
@@ -24,43 +26,43 @@ umds::Track build_take(std::span<const MidiEvent> events, const TakeOptions& opt
         const double hz = opt.tuning_a4_hz * std::exp2((n.pitch_midi + cents / 100.0 - 69.0) / 12.0);
         n.pitch_contour->push_back({std::max(0.0, sec(at) - n.start_sec), hz, cents});
     };
+    // Ends the note sounding on a key. `lost_off`: no NoteOff was seen for it.
+    auto close = [&](std::size_t& slot, std::uint64_t at, bool lost_off) {
+        if (slot == kNone) return;
+        auto& n = track.notes[slot];
+        n.duration_sec = std::max(0.0, sec(at) - n.start_sec);
+        if (lost_off) n.confidence = 0.5;
+        slot = kNone;
+    };
 
     for (const auto& e : events) {
         const auto ch = e.channel & 0x0F;
         switch (e.type) {
             case EventType::NoteOn: {
+                auto& slot = held[ch][e.note & 0x7F];
+                close(slot, e.sample_index, true);  // a held key can't be struck again: its NoteOff was lost
                 char id[24];
                 std::snprintf(id, sizeof id, "n_%04zu", track.notes.size() + 1);
                 umds::Note n{.note_id = id, .pitch_midi = e.note & 0x7F, .cents_offset = 0.0,
                              .start_sec = sec(e.sample_index), .velocity = e.velocity & 0x7F,
                              .confidence = 1.0, .source = "usb_midi"};
                 if (wheel[ch] != 0) add_point(n, e.sample_index, wheel[ch]);
-                held[ch][e.note & 0x7F].push_back(track.notes.size());
+                slot = track.notes.size();
                 track.notes.push_back(std::move(n));
                 break;
             }
-            case EventType::NoteOff: {
-                auto& q = held[ch][e.note & 0x7F];
-                if (q.empty()) break;  // NoteOff without NoteOn (pressed before capture started)
-                auto& n = track.notes[q.front()];
-                q.pop_front();
-                n.duration_sec = std::max(0.0, sec(e.sample_index) - n.start_sec);
+            case EventType::NoteOff:  // without a NoteOn (key pressed before capture): ignored
+                close(held[ch][e.note & 0x7F], e.sample_index, false);
                 break;
-            }
             case EventType::PitchWheel:
                 wheel[ch] = e.bend;
-                for (auto& key : held[ch])
-                    for (auto i : key) add_point(track.notes[i], e.sample_index, e.bend);
+                for (auto i : held[ch])
+                    if (i != kNone) add_point(track.notes[i], e.sample_index, e.bend);
                 break;
         }
     }
     for (auto& chan : held)
-        for (auto& key : chan)
-            for (auto i : key) {
-                auto& n = track.notes[i];
-                n.duration_sec = std::max(0.0, sec(opt.end_sample) - n.start_sec);
-                n.confidence = 0.5;
-            }
+        for (auto& slot : chan) close(slot, opt.end_sample, true);
     return track;
 }
 

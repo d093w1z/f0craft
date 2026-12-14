@@ -60,7 +60,6 @@ int main(int argc, char** argv) try {
     std::vector<MidiEvent> events;
     events.reserve(1 << 16);
     cap->start();
-    const auto origin = cap->now_samples();
     std::fprintf(stderr, "capturing from %d source(s)%s; Ctrl-C to stop\n", connected,
                  cap->realtime_priority() ? " (SCHED_FIFO)" : " (no RT priority)");
     const auto t0 = std::chrono::steady_clock::now();
@@ -73,7 +72,7 @@ int main(int argc, char** argv) try {
     cap->stop();
     while (cap->events().pop(e)) events.push_back(e);
 
-    TakeOptions opt{.sample_rate = cap->sample_rate(), .origin_sample = origin, .end_sample = end,
+    TakeOptions opt{.sample_rate = cap->sample_rate(), .origin_sample = 0, .end_sample = end,  // start() zeroes the clock queue
                     .bend_range_semitones = bend_range};
     auto doc = make_take_document(build_take(events, opt), opt, title);
     std::ofstream(out) << nlohmann::json(doc).dump(2) << '\n';
