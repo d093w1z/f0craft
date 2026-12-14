@@ -70,6 +70,8 @@ public:
     // Port latencies JACK reports for the connected hardware, in samples (informational:
     // calibration measures the real round trip).
     std::uint32_t reported_capture_latency() const;
+    // Port the mic input is connected to ("" if none): identifies the interface for stored calibration.
+    std::string input_device() const;
     std::uint32_t reported_playback_latency() const;
 
     // Calibration burst (1 kHz, Hann-windowed) starting at master sample `at`.

@@ -95,6 +95,14 @@ std::uint32_t JackEngine::reported_capture_latency() const {
     return r.max;
 }
 
+std::string JackEngine::input_device() const {
+    const char** c = jack_port_get_connections(mic_);
+    if (!c) return {};
+    std::string name = c[0];
+    jack_free(c);
+    return name;
+}
+
 std::uint32_t JackEngine::reported_playback_latency() const {
     jack_latency_range_t r;
     jack_port_get_latency_range(out_l_, JackPlaybackLatency, &r);

@@ -26,8 +26,9 @@ public:
     // text message to on_message.
     void poll(int timeout_ms, const std::function<void(std::string_view)>& on_message);
 
-    // Send a text frame to every open client. A client whose socket buffer is full is dropped
-    // (a stalled tab must not back up the stream).
+    // Send a text frame to every open client. What the socket can't take now is buffered and
+    // flushed by poll(); a client more than 4 MB behind is dropped (a stalled tab must not
+    // back up the stream).
     void broadcast(std::string_view text);
 
     std::size_t clients() const;
@@ -36,11 +37,12 @@ private:
     struct Client {
         int fd;
         bool open = false;  // handshake done
-        std::string in;
+        std::string in, out;
     };
     void handshake(Client& c);
     void read_frames(Client& c, const std::function<void(std::string_view)>& on_message);
     bool send_frame(Client& c, std::uint8_t opcode, std::string_view payload);
+    bool flush(Client& c);
     void drop(Client& c);
 
     int listen_fd_ = -1;

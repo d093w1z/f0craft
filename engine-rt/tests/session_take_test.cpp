@@ -1,0 +1,60 @@
+#include "session/session_take.hpp"
+
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+using namespace f0craft;
+using session::HarpFrame;
+
+HarpFrame frame(std::uint64_t s, int hole, dsp::Breath b, int bend, int reed_midi, float cents) {
+    HarpFrame f{};
+    f.sample = s;
+    f.pitched = f.resolved = true;
+    f.hole = std::int8_t(hole), f.bend = std::int8_t(bend), f.breath = b;
+    f.midi_float = float(reed_midi) + cents / 100.0f;
+    f.cents = cents;
+    f.freq_hz = 440.0f * std::exp2((f.midi_float - 69.0f) / 12.0f);
+    f.confidence = 0.9f;
+    return f;
+}
+
+int main() {
+    const std::uint32_t hop = 256, sr = 48000;
+    std::vector<HarpFrame> fr;
+    std::uint64_t s = 100'000;
+    // -4 for 40 frames, +8 c sharp
+    for (int i = 0; i < 40; ++i, s += hop) fr.push_back(frame(s, 4, dsp::Breath::Draw, 0, 74, 8));
+    s += 20 * hop;  // gap
+    // -3 bending down to -3'' and holding: 8 frames natural, 6 frames passing -3', 30 frames on -3''
+    for (int i = 0; i < 8; ++i, s += hop) fr.push_back(frame(s, 3, dsp::Breath::Draw, 0, 71, -10));
+    for (int i = 0; i < 6; ++i, s += hop) fr.push_back(frame(s, 3, dsp::Breath::Draw, -1, 70, -20));
+    for (int i = 0; i < 30; ++i, s += hop) fr.push_back(frame(s, 3, dsp::Breath::Draw, -2, 69, -15));
+    // a 5-frame blip: too short to be a note
+    s += 10 * hop;
+    for (int i = 0; i < 5; ++i, s += hop) fr.push_back(frame(s, 6, dsp::Breath::Blow, 0, 79, 0));
+
+    // Song starts at sample 100'000 + 48'000 (1 s in), compensated by a 1728-sample round trip, loop from 10 s.
+    const session::Timeline tl{.sample_rate = sr, .origin = 100'000 - 48'000 + 1728, .loop_start = 10.0};
+    const auto t = session::harmonica_take(fr, tl, "C", hop, 10);
+    assert(t.notes.size() == 2);
+    const auto& a = t.notes[0];
+    assert(a.pitch_midi == 74 && std::abs(a.cents_offset - 8) < 1e-6 && a.instrument_meta->hole == 4);
+    assert(*a.instrument_meta->breath == "draw" && *a.instrument_meta->bend_semitones == 0);
+    assert(std::abs(a.start_sec - (10.0 + (48'000 - 1728) / 48000.0)) < 1e-9);
+    assert(std::abs(a.duration_sec - 40.0 * hop / sr) < 1e-9);
+    const auto& b = t.notes[1];
+    assert(b.pitch_midi == 69 && *b.instrument_meta->bend_semitones == -2 && std::abs(b.cents_offset + 15) < 1e-6);
+    assert(b.pitch_contour && b.pitch_contour->size() == 11);  // 44 frames, every 4th
+    assert(t.notes[0].note_id == "n_0001" && t.notes[1].note_id == "n_0002");
+
+    // MIDI: one note in the count-in (dropped), one after the start.
+    std::vector<audio::MidiEvent> ev = {{1000, 0x90, 60, 100}, {2000, 0x80, 60, 0},
+                                        {60'000, 0x90, 64, 90}, {72'000, 0x90, 64, 0}};
+    const session::Timeline mt{.sample_rate = sr, .origin = 48'000, .loop_start = 2.0};
+    const auto m = session::midi_take(ev, 80'000, mt);
+    assert(m.notes.size() == 1 && m.notes[0].pitch_midi == 64 && m.notes[0].velocity == 90);
+    assert(std::abs(m.notes[0].start_sec - 2.25) < 1e-9 && std::abs(m.notes[0].duration_sec - 0.25) < 1e-9);
+    std::puts("session_take_test ok");
+}

@@ -11,6 +11,7 @@
 #include "dsp/pitch_tracker.hpp"
 #include "dsp/richter.hpp"
 #include "net/ws_server.hpp"
+#include "session/session_take.hpp"
 
 #include <aubio/aubio.h>
 #include <nlohmann/json.hpp>
@@ -38,17 +39,11 @@ namespace {
 
 volatile std::sig_atomic_t g_stop = 0;
 
-struct PitchOut {
-    std::uint64_t sample;  // master clock of the frame centre
-    float rms_db, freq_hz, midi_float, confidence, cents;
-    bool pitched, resolved, ambiguous;
-    std::int8_t hole, bend;
-    dsp::Breath breath;
-    char state[12];
-};
+using PitchOut = session::HarpFrame;
 
 struct Calibration {
     std::string state = "uncalibrated";  // uncalibrated | running | done | failed
+    std::string source;                  // measured | stored (restored from the API)
     std::int64_t round_trip_samples = 0;
     double spread_ms = 0;
     int detected = 0, attempts = 0;
@@ -175,6 +170,7 @@ private:
         const double spread = double(lags_.back() - lags_.front()) * 1000.0 / eng_.sample_rate();
         set_cal([&](Calibration& c) {
             c.state = "done";
+            c.source = "measured";
             c.round_trip_samples = median;
             c.spread_ms = spread;
         });
@@ -281,6 +277,60 @@ int main(int argc, char** argv) try {
     std::array<std::uint64_t, 128> on_sample{};
     std::optional<PitchOut> pitch;
     bool was_pitched = false;
+
+    // What was played during the current jam (spec §3.1 thread 3). Reserved up front; the IPC
+    // thread isn't real-time, the reserve just avoids regrowth mid-session.
+    struct Recording {
+        bool active = false;
+        std::uint64_t start_sample = 0;
+        double loop_start = 0, loop_end = 0;
+        std::string audio_path;
+        std::vector<audio::MidiEvent> midi;
+        std::vector<PitchOut> frames;
+    } rec;
+    rec.midi.reserve(100'000);
+    rec.frames.reserve(200'000);  // ~18 min of pitch frames
+
+    auto calibration = [&] {
+        std::lock_guard lk(shared.mu);
+        return shared.cal;
+    };
+    // Sends the takes of the jam that just ended, on the song timeline (see session_take.hpp).
+    auto finish_recording = [&] {
+        if (!rec.active) return;
+        rec.active = false;
+        const auto cal = calibration();
+        const std::int64_t rtt = cal.state == "done" ? cal.round_trip_samples : 0;
+        // The mic hears the player one full round trip after the music left the engine. MIDI
+        // only waits for the output half: estimated as the round trip minus the input latency
+        // the driver reports (the input side is the one drivers report well).
+        // ponytail: estimate; a MIDI-in -> audio-out loopback would measure it.
+        const std::int64_t midi_comp = std::max<std::int64_t>(0, rtt - std::int64_t(eng->reported_capture_latency()));
+        const auto loop_start_samples = std::int64_t(rec.loop_start * sr);
+        auto timeline = [&](std::int64_t comp) {
+            return session::Timeline{.sample_rate = std::uint32_t(sr), .origin = std::int64_t(rec.start_sample) + comp,
+                                     .loop_start = double(loop_start_samples) / sr};
+        };
+        std::string key;
+        {
+            std::lock_guard lk(shared.mu);
+            key = shared.key;
+        }
+        json takes = json::object();
+        if (!rec.midi.empty())
+            takes["midi"] = session::midi_take(rec.midi, eng->clock(), timeline(midi_comp));
+        auto harp = session::harmonica_take(rec.frames, timeline(rtt), key);
+        if (!harp.notes.empty()) takes["harmonica"] = std::move(harp);
+        ws.broadcast(json{{"type", "session_take"},
+                          {"jam", {{"audio_path", rec.audio_path}, {"loop_start_sec", rec.loop_start},
+                                   {"loop_end_sec", rec.loop_end}, {"playback_rate", 1.0}}},
+                          {"compensation_ms", {{"mic", double(rtt) * 1000 / sr}, {"midi", double(midi_comp) * 1000 / sr}}},
+                          {"calibrated", cal.state == "done"},
+                          {"takes", takes}}
+                         .dump());
+        rec.midi.clear();
+        rec.frames.clear();
+    };
     auto next_tick = Clock::now();
     const auto tick = std::chrono::microseconds(16'667);
 
@@ -316,6 +366,12 @@ int main(int argc, char** argv) try {
                 jp.beat_offset_sec = params.value("beat_offset_sec", 0.0);
                 const double count_in = jp.bpm > 0 ? 4 * 60.0 / jp.bpm : 0.0;  // one bar of clicks
                 jp.start_sample = eng->clock() + std::uint64_t((0.1 + count_in) * sr);
+                finish_recording();  // a jam restarted without stopping still hands in its take
+                rec.active = true;
+                rec.start_sample = jp.start_sample;
+                rec.loop_start = double(jp.loop_start) / sr;
+                rec.loop_end = double(jp.loop_end) / sr;
+                rec.audio_path = params.at("audio_path").get<std::string>();
                 eng->start_jam(std::move(jp));
                 {
                     std::lock_guard lk(shared.mu);
@@ -327,6 +383,14 @@ int main(int argc, char** argv) try {
                 reply(true, "");
             } else if (action == "stop_jam") {
                 eng->stop_jam();
+                finish_recording();
+                reply(true, "");
+            } else if (action == "set_calibration") {
+                // A round trip stored earlier for this device (f0craft-api), applied without beeping.
+                const auto samples = params.at("round_trip_samples").get<std::int64_t>();
+                if (samples <= 0) return reply(false, "round_trip_samples must be positive");
+                std::lock_guard lk(shared.mu);
+                shared.cal = {.state = "done", .source = "stored", .round_trip_samples = samples};
                 reply(true, "");
             } else if (action == "paint_ack") {
                 // Latency probe: the UI reports when it drew an event; relay to all clients.
@@ -344,6 +408,7 @@ int main(int argc, char** argv) try {
         bool urgent = false;
         audio::MidiEvent m;
         while (eng->midi.pop(m)) {
+            if (rec.active) rec.midi.push_back(m);
             const auto type = m.status & 0xF0;
             if (type == 0x90 && m.d2 > 0) {
                 vel[m.d1 & 127] = m.d2, on_sample[m.d1 & 127] = m.sample;
@@ -355,6 +420,7 @@ int main(int argc, char** argv) try {
         }
         PitchOut p;
         while (pitch_q->pop(p)) {
+            if (rec.active) rec.frames.push_back(p);
             if (p.pitched != was_pitched) urgent = true;  // onsets/releases go out now, not on the tick
             was_pitched = p.pitched;
             pitch = p;
@@ -365,14 +431,14 @@ int main(int argc, char** argv) try {
         if (!ws.clients()) continue;
 
         const auto clk = eng->clock();
-        Calibration cal;
+        const Calibration cal = calibration();
         std::string key;
         {
             std::lock_guard lk(shared.mu);
-            cal = shared.cal;
             key = shared.key;
         }
         const double st = eng->song_time(clk);
+        const std::string device = eng->input_device();
         json notes = json::array();
         for (int n = 0; n < 128; ++n)
             if (vel[n])
@@ -403,7 +469,9 @@ int main(int argc, char** argv) try {
             {"transport_state", !eng->playing() ? "stopped" : st < 0 ? "count_in" : "playing"},
             {"audio_input", in},
             {"active_midi_notes", notes},
-            {"calibration", {{"state", cal.state}, {"round_trip_samples", cal.round_trip_samples},
+            {"calibration", {{"state", cal.state}, {"source", cal.source}, {"round_trip_samples", cal.round_trip_samples},
+                             {"device_uid", device + "@" + std::to_string(int(sr)) + "/" + std::to_string(eng->buffer_size())},
+                             {"device_name", device},
                              {"round_trip_ms", double(cal.round_trip_samples) * 1000.0 / sr}, {"spread_ms", cal.spread_ms},
                              {"bursts_detected", cal.detected}, {"bursts_attempted", cal.attempts}, {"error", cal.error},
                              {"reported_ms", double(eng->reported_capture_latency() + eng->reported_playback_latency()) * 1000.0 / sr}}},

@@ -21,6 +21,7 @@ namespace {
 
 constexpr std::size_t kMaxMessage = 64 * 1024;
 constexpr std::size_t kMaxHeader = 8 * 1024;
+constexpr std::size_t kMaxBacklog = 4 * 1024 * 1024;  // unsent bytes before a client counts as stalled
 
 std::array<std::uint8_t, 20> sha1(std::string_view msg) {
     std::uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
@@ -133,7 +134,7 @@ std::size_t WsServer::clients() const {
 
 void WsServer::poll(int timeout_ms, const std::function<void(std::string_view)>& on_message) {
     std::vector<pollfd> fds{{listen_fd_, POLLIN, 0}};
-    for (auto& c : clients_) fds.push_back({c.fd, POLLIN, 0});
+    for (auto& c : clients_) fds.push_back({c.fd, short(POLLIN | (c.out.empty() ? 0 : POLLOUT)), 0});
     if (::poll(fds.data(), fds.size(), timeout_ms) <= 0) return;
 
     if (fds[0].revents & POLLIN) {
@@ -146,8 +147,9 @@ void WsServer::poll(int timeout_ms, const std::function<void(std::string_view)>&
         }
     }
     for (std::size_t i = 1; i < fds.size(); ++i) {
-        if (!(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
         auto& c = clients_[i - 1];
+        if (fds[i].revents & POLLOUT) flush(c);
+        if (c.fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
         char buf[4096];
         while (true) {
             const auto n = recv(c.fd, buf, sizeof buf, 0);
@@ -240,8 +242,23 @@ bool WsServer::send_frame(Client& c, std::uint8_t opcode, std::string_view paylo
         for (int i = 7; i >= 0; --i) f += char(std::uint64_t(payload.size()) >> (8 * i));
     }
     f += payload;
-    const auto n = send(c.fd, f.data(), f.size(), MSG_NOSIGNAL);
-    if (n != ssize_t(f.size())) {  // partial write or full buffer: this client can't keep up
+    c.out += f;
+    return flush(c);
+}
+
+bool WsServer::flush(Client& c) {
+    while (!c.out.empty()) {
+        const auto n = send(c.fd, c.out.data(), c.out.size(), MSG_NOSIGNAL);
+        if (n > 0) {
+            c.out.erase(0, std::size_t(n));
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            break;  // the rest goes out when poll() reports the socket writable
+        } else {
+            drop(c);
+            return false;
+        }
+    }
+    if (c.out.size() > kMaxBacklog) {  // a stalled tab must not back up the stream
         drop(c);
         return false;
     }
