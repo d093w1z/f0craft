@@ -13,16 +13,22 @@ umds::Track build_take(std::span<const MidiEvent> events, const TakeOptions& opt
                       .provenance = "live_capture", .algorithm = "usb_midi"};
     const double sr = opt.sample_rate;
     auto sec = [&](std::uint64_t s) { return (double(s) - double(opt.origin_sample)) / sr; };
-    auto cents_of = [&](std::int16_t bend) { return bend * opt.bend_range_semitones * 100.0 / 8192.0; };
 
     constexpr std::size_t kNone = SIZE_MAX;
     std::array<std::array<std::size_t, 128>, 16> held;  // index of the sounding note per key
     for (auto& ch : held) ch.fill(kNone);
     std::array<std::int16_t, 16> wheel{};
+    std::array<double, 16> range;  // bend range, semitones
+    range.fill(opt.bend_range_semitones);
+    std::array<bool, 16> pedal{};
+    std::array<std::array<bool, 128>, 16> released{};  // key let go while the pedal held it
+    std::array<std::uint8_t, 16> rpn_msb, rpn_lsb;
+    rpn_msb.fill(127), rpn_lsb.fill(127);  // 127/127 = RPN null
+    auto cents_of = [&](int ch, std::int16_t bend) { return bend * range[ch] * 100.0 / 8192.0; };
 
-    auto add_point = [&](umds::Note& n, std::uint64_t at, std::int16_t bend) {
+    auto add_point = [&](umds::Note& n, int ch, std::uint64_t at, std::int16_t bend) {
         if (!n.pitch_contour) n.pitch_contour.emplace();
-        const double cents = cents_of(bend);
+        const double cents = cents_of(ch, bend);
         const double hz = opt.tuning_a4_hz * std::exp2((n.pitch_midi + cents / 100.0 - 69.0) / 12.0);
         n.pitch_contour->push_back({std::max(0.0, sec(at) - n.start_sec), hz, cents});
     };
@@ -40,24 +46,46 @@ umds::Track build_take(std::span<const MidiEvent> events, const TakeOptions& opt
         switch (e.type) {
             case EventType::NoteOn: {
                 auto& slot = held[ch][e.note & 0x7F];
-                close(slot, e.sample_index, true);  // a held key can't be struck again: its NoteOff was lost
+                // A held key can't be struck again: its NoteOff was lost, unless the pedal held it.
+                close(slot, e.sample_index, !released[ch][e.note & 0x7F]);
+                released[ch][e.note & 0x7F] = false;
                 char id[24];
                 std::snprintf(id, sizeof id, "n_%04zu", track.notes.size() + 1);
                 umds::Note n{.note_id = id, .pitch_midi = e.note & 0x7F, .cents_offset = 0.0,
                              .start_sec = sec(e.sample_index), .velocity = e.velocity & 0x7F,
                              .confidence = 1.0, .source = "usb_midi"};
-                if (wheel[ch] != 0) add_point(n, e.sample_index, wheel[ch]);
+                if (wheel[ch] != 0) add_point(n, ch, e.sample_index, wheel[ch]);
                 slot = track.notes.size();
                 track.notes.push_back(std::move(n));
                 break;
             }
             case EventType::NoteOff:  // without a NoteOn (key pressed before capture): ignored
-                close(held[ch][e.note & 0x7F], e.sample_index, false);
+                if (pedal[ch] && held[ch][e.note & 0x7F] != kNone) released[ch][e.note & 0x7F] = true;
+                else close(held[ch][e.note & 0x7F], e.sample_index, false);
                 break;
             case EventType::PitchWheel:
                 wheel[ch] = e.bend;
                 for (auto i : held[ch])
-                    if (i != kNone) add_point(track.notes[i], e.sample_index, e.bend);
+                    if (i != kNone) add_point(track.notes[i], ch, e.sample_index, e.bend);
+                break;
+            case EventType::Control:
+                switch (e.note & 0x7F) {
+                    case 64:  // sustain pedal
+                        pedal[ch] = e.velocity >= 64;
+                        if (!pedal[ch])
+                            for (int k = 0; k < 128; ++k)
+                                if (released[ch][k]) close(held[ch][k], e.sample_index, false), released[ch][k] = false;
+                        break;
+                    case 101: rpn_msb[ch] = e.velocity; break;
+                    case 100: rpn_lsb[ch] = e.velocity; break;
+                    case 6:  // data entry MSB: semitones
+                        if (rpn_msb[ch] == 0 && rpn_lsb[ch] == 0) range[ch] = e.velocity & 0x7F;
+                        break;
+                    case 38:  // data entry LSB: cents
+                        if (rpn_msb[ch] == 0 && rpn_lsb[ch] == 0) range[ch] = std::floor(range[ch]) + (e.velocity & 0x7F) / 100.0;
+                        break;
+                    case 98: case 99: rpn_msb[ch] = rpn_lsb[ch] = 127; break;  // NRPN: not ours
+                }
                 break;
         }
     }

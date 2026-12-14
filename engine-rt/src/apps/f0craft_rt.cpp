@@ -312,6 +312,11 @@ int main(int argc, char** argv) try {
 
     std::array<std::uint8_t, 128> vel{};
     std::array<std::uint64_t, 128> on_sample{};
+    // Live controls, omni (all channels share them, like vel): wheel, sustain, mod, RPN 0 range.
+    std::array<bool, 128> sustained{};  // key released while the pedal holds it
+    bool pedal = false;
+    int wheel = 0, mod = 0, rpn_msb = 127, rpn_lsb = 127;
+    double bend_range = 2.0;
     std::optional<PitchOut> pitch;
     bool was_pitched = false;
 
@@ -523,11 +528,37 @@ int main(int argc, char** argv) try {
             if (rec.active) rec.midi.push_back(m);
             const auto type = m.status & 0xF0;
             if (type == 0x90 && m.d2 > 0) {
-                vel[m.d1 & 127] = m.d2, on_sample[m.d1 & 127] = m.sample;
+                vel[m.d1 & 127] = m.d2, on_sample[m.d1 & 127] = m.sample, sustained[m.d1 & 127] = false;
                 urgent = true;
             } else if (type == 0x80 || (type == 0x90 && m.d2 == 0)) {
-                vel[m.d1 & 127] = 0;
+                if (pedal && vel[m.d1 & 127]) sustained[m.d1 & 127] = true;
+                else vel[m.d1 & 127] = 0;
                 urgent = true;
+            } else if (type == 0xE0) {
+                wheel = ((m.d2 << 7) | m.d1) - 8192;
+                urgent = true;
+            } else if (type == 0xB0) {
+                const int v = m.d2 & 127;
+                switch (m.d1 & 127) {
+                    case 64:
+                        pedal = v >= 64;
+                        if (!pedal)
+                            for (int k = 0; k < 128; ++k)
+                                if (sustained[k]) sustained[k] = false, vel[k] = 0;
+                        urgent = true;
+                        break;
+                    case 1: mod = v; break;
+                    case 101: rpn_msb = v; break;
+                    case 100: rpn_lsb = v; break;
+                    case 6: if (rpn_msb == 0 && rpn_lsb == 0) bend_range = v; break;
+                    case 38: if (rpn_msb == 0 && rpn_lsb == 0) bend_range = std::floor(bend_range) + v / 100.0; break;
+                    case 98: case 99: rpn_msb = rpn_lsb = 127; break;
+                    case 121:  // reset all controllers
+                        wheel = mod = 0, pedal = false;
+                        for (int k = 0; k < 128; ++k)
+                            if (sustained[k]) sustained[k] = false, vel[k] = 0;
+                        break;
+                }
             }
         }
         PitchOut p;
@@ -587,7 +618,7 @@ int main(int argc, char** argv) try {
                 const double at = on_sample[n] >= mc ? eng->song_time(on_sample[n] - mc) : -1;
                 notes.push_back({{"note", n}, {"velocity", vel[n]}, {"on_sample", on_sample[n]},
                                  {"held_ms", double(clk - std::min(clk, on_sample[n])) * 1000.0 / sr},
-                                 {"song_time_sec", at >= 0 ? json(at) : json(nullptr)}});
+                                 {"song_time_sec", at >= 0 ? json(at) : json(nullptr)}, {"sustained", sustained[n]}});
             }
         json in = nullptr;
         if (pitch) {
@@ -621,6 +652,8 @@ int main(int argc, char** argv) try {
             {"audio_devices", devices},
             {"audio_input", in},
             {"active_midi_notes", notes},
+            {"midi_controls", {{"pitch_bend_cents", wheel * bend_range * 100.0 / 8192.0}, {"bend_range_semitones", bend_range},
+                               {"sustain", pedal}, {"modulation", mod}}},
             {"calibration", {{"state", cal.state}, {"source", cal.source}, {"round_trip_samples", cal.round_trip_samples},
                              {"device_uid", device + "@" + std::to_string(int(sr)) + "/" + std::to_string(eng->buffer_size())},
                              {"device_name", device},

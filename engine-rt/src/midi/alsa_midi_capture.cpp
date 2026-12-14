@@ -141,8 +141,14 @@ void AlsaMidiCapture::run() noexcept {
                     e.channel = ev->data.control.channel;
                     e.bend = static_cast<std::int16_t>(ev->data.control.value);
                     break;
+                case SND_SEQ_EVENT_CONTROLLER:
+                    e.type = EventType::Control;
+                    e.channel = ev->data.control.channel;
+                    e.note = static_cast<std::uint8_t>(ev->data.control.param & 0x7F);
+                    e.velocity = static_cast<std::uint8_t>(ev->data.control.value & 0x7F);
+                    break;
                 default:
-                    continue;  // cc, clock, sysex, port announcements: not captured in P1
+                    continue;  // clock, sysex, port announcements: not captured in P1
             }
             if (queue_.push(e)) captured_.fetch_add(1, std::memory_order_relaxed);
             else queue_drops_.fetch_add(1, std::memory_order_relaxed);

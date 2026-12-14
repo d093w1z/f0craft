@@ -78,7 +78,9 @@ export type Telemetry = {
                  input_choice?: string; output_choice?: string }  // chosen in Setup; '' = the first one found
   audio_devices?: { inputs: AudioDevice[]; outputs: AudioDevice[] }  // physical devices and their JACK ports
   audio_input: AudioInput | null
-  active_midi_notes: { note: number; velocity: number; held_ms: number; on_sample: number; song_time_sec: number | null }[]
+  active_midi_notes: { note: number; velocity: number; held_ms: number; on_sample: number; song_time_sec: number | null
+                       sustained?: boolean }[]  // sustained: key released, held on by the pedal
+  midi_controls?: { pitch_bend_cents: number; bend_range_semitones: number; sustain: boolean; modulation: number }
   calibration: Calibration
   stats: { buffer_size: number; input_drops: number; midi_drops: number
            limited_periods?: number; output_muted?: boolean }  // the engine's output guard

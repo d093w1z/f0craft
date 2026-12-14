@@ -15,14 +15,14 @@ typedef struct _snd_seq snd_seq_t;
 
 namespace f0craft::midi {
 
-enum class EventType : std::uint8_t { NoteOn, NoteOff, PitchWheel };
+enum class EventType : std::uint8_t { NoteOn, NoteOff, PitchWheel, Control };
 
 struct MidiEvent {
     std::uint64_t sample_index;  // capture sample clock, see AlsaMidiCapture
     EventType type;
     std::uint8_t channel;
-    std::uint8_t note;      // NoteOn/NoteOff
-    std::uint8_t velocity;  // NoteOn/NoteOff (release velocity for NoteOff)
+    std::uint8_t note;      // NoteOn/NoteOff; Control: controller number
+    std::uint8_t velocity;  // NoteOn/NoteOff (release velocity for NoteOff); Control: value
     std::int16_t bend;      // PitchWheel, -8192..8191
 };
 

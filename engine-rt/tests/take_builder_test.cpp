@@ -48,5 +48,27 @@ int main() {
     assert(j["metadata"]["source_type"] == "live_capture" && j["metadata"]["duration_sec"] == 4.0);
     assert(j["tracks"][0]["notes"][0]["pitch_contour"].is_null());
     assert(doc.song_id.size() == 36 && doc.song_id[14] == '4');
+
+    // Sustain pedal and RPN 0 bend range.
+    std::vector<MidiEvent> pv = {
+        {S * 1, EventType::Control, 0, 101, 0, 0}, {S * 1, EventType::Control, 0, 100, 0, 0},
+        {S * 1, EventType::Control, 0, 6, 12, 0},                // range: 12 semitones
+        {S * 1, EventType::Control, 0, 64, 127, 0},              // pedal down
+        {S * 1, EventType::NoteOn, 0, 60, 100, 0},
+        {S * 2, EventType::NoteOff, 0, 60, 0, 0},                // held by the pedal
+        {S * 2, EventType::NoteOn, 0, 62, 100, 0},
+        {S * 2 + 24000, EventType::PitchWheel, 0, 0, 0, 4096},   // +6 semitones at range 12
+        {S * 3, EventType::NoteOff, 0, 62, 0, 0},
+        {S * 3, EventType::NoteOn, 0, 62, 80, 0},                // re-struck under the pedal: not a lost off
+        {S * 4, EventType::Control, 0, 64, 0, 0},                // pedal up: 60 ends; 62 still held
+        {S * 5, EventType::NoteOff, 0, 62, 0, 0},
+    };
+    auto u = build_take(pv, {.origin_sample = S, .end_sample = S * 6});
+    assert(u.notes.size() == 3);
+    assert(u.notes[0].pitch_midi == 60 && near(u.notes[0].duration_sec, 3.0) && u.notes[0].confidence == 1.0);
+    assert(near(u.notes[1].duration_sec, 1.0) && u.notes[1].confidence == 1.0);
+    assert(near(u.notes[1].pitch_contour->front().cents, 600.0));
+    assert(near(u.notes[0].pitch_contour->front().cents, 600.0));  // the sustained note bends too
+    assert(near(u.notes[2].duration_sec, 2.0) && u.notes[2].confidence == 1.0);
     std::puts("take_builder_test: ok");
 }

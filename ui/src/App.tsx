@@ -63,8 +63,10 @@ function readoutFor(inst: Instrument, t: Telemetry | null, held: number[]): Read
     if (!held.length) return null
     const sorted = [...held].sort((a, b) => a - b)
     const chord = chordName(sorted)
-    return { big: chord ?? sorted.map(noteName).join(' '), detail: chord ? sorted.map(noteName).join(' ') : '',
-             cents: '', hz: '', state: 'stable' }
+    const c = t?.midi_controls, bend = c?.pitch_bend_cents ?? 0
+    const detail = [chord ? sorted.map(noteName).join(' ') : '', c?.sustain ? 'pedal down' : ''].filter(Boolean).join(', ')
+    return { big: chord ?? sorted.map(noteName).join(' '), detail, cents: Math.abs(bend) >= 1 ? cents(bend) : '', hz: '',
+             state: Math.abs(bend) >= 1 ? 'bend' : 'stable' }
   }
   const a = t?.audio_input
   if (!a?.pitched || a.midi_float === null) return null

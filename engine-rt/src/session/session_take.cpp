@@ -36,6 +36,7 @@ umds::Track midi_take(std::span<const audio::MidiEvent> events, std::uint64_t en
         else if (type == 0x80 || type == 0x90) ev.push_back({e.sample, midi::EventType::NoteOff, ch, e.d1, e.d2, 0});
         else if (type == 0xE0) ev.push_back({e.sample, midi::EventType::PitchWheel, ch, 0, 0,
                                              std::int16_t(((e.d2 << 7) | e.d1) - 8192)});
+        else if (type == 0xB0) ev.push_back({e.sample, midi::EventType::Control, ch, e.d1, e.d2, 0});
     }
     // build_take measures from origin_sample; shift onto the song timeline afterwards.
     const std::uint64_t origin = std::uint64_t(std::max<std::int64_t>(tl.origin, 0));

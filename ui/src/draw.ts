@@ -31,7 +31,8 @@ export function drawKeyboard(canvas: HTMLCanvasElement, notes: Telemetry['active
                              expected: Expected = { now: [], next: [] }) {
   const ctx = fit(canvas)
   const { width: w, height: h } = canvas.getBoundingClientRect()
-  const held = new Map(notes.map((n) => [n.note, n.velocity]))
+  // A key the pedal holds after release draws at half strength.
+  const held = new Map(notes.map((n) => [n.note, n.sustained ? n.velocity / 2 : n.velocity]))
   const whites = Array.from({ length: HIGH - LOW + 1 }, (_, i) => LOW + i).filter((n) => !isBlack(n))
   const kw = w / whites.length
   const on = theme['pitch-stable']
