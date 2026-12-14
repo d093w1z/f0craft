@@ -299,3 +299,5 @@ li.take { grid-template-columns: 1fr; }
 .import-stages li.failed::before { border-color: var(--bend); background: var(--bend); }
 @keyframes pulse { 50% { background: var(--stable); } }
 @media (prefers-reduced-motion: reduce) { .import-stages li.now::before { animation: none; background: var(--stable); } .import-bar span { transition: none; } }
+.export { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.export a.tool { text-decoration: none; }

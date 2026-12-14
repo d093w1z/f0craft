@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.main import create_app
+from core.midi_file import tracks_from_midi
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC_EXAMPLE = ROOT / "test-data/umds/spec_example.f0c"
@@ -199,6 +200,21 @@ def test_title_defaults_to_the_uploaded_name(client):
     with mid.open("rb") as f:
         song_id = api.post("/api/v1/songs/import", files={"file": ("Blues in A.mid", f)}).json()["song_id"]
     assert api.get(f"/api/v1/songs/{song_id}").json()["metadata"]["title"] == "Blues in A"
+
+
+def test_midi_export(client):
+    api, tmp = client
+    mid = tmp / "x.mid"
+    write_midi(mid, MELODY)
+    with mid.open("rb") as f:
+        song_id = api.post("/api/v1/songs/import", files={"file": ("My song?.mid", f)}).json()["song_id"]
+    r = api.get(f"/api/v1/songs/{song_id}/export.mid")
+    assert r.status_code == 200 and r.headers["content-disposition"] == 'attachment; filename="My song.mid"'
+    back = tmp / "back.mid"
+    back.write_bytes(r.content)
+    assert [n.pitch_midi for n in tracks_from_midi(back)[0][0].notes] == [p for p, _ in MELODY]
+    assert api.get(f"/api/v1/songs/{song_id}/export.mid?tracks=nope").status_code == 422
+    assert api.get("/api/v1/songs/nope/export.mid").status_code == 404
 
 
 def test_guide_audio_for_a_song_without_a_recording(client):

@@ -1,7 +1,7 @@
 // The studio (spec §6.1.2-4): transport across the top, the song browser on the left, the
 // arrangement in the middle, and a dock with takes, the coach and progress along the bottom.
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { api, type Drill, type Job, type Lesson, type Report, type SessionRow, type Song } from './api'
+import { api, API_URL, type Drill, type Job, type Lesson, type Report, type SessionRow, type Song } from './api'
 import type { Instrument, Panel, Readout, StudioPart } from './App'
 import Arrangement, { type Beat, type Loop, type PartTrack } from './Arrangement'
 import ImportDoc, { importProgress, importStatus, type Import } from './ImportDoc'
@@ -28,7 +28,9 @@ type SongDoc = { metadata: { duration_sec: number; source_type: string }; global
 
 const SPEEDS = [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1, 1.1, 1.25]  // the engine plays 0.5x to 1.25x, pitch kept
 const STEM: Record<string, string> = { vocals: 'Vocals', bass: 'Bass', other: 'Other instruments' }
-const partName = (t: { track_id: string; instrument: string }) => STEM[t.instrument] ? `${STEM[t.instrument]}, transcribed` : t.track_id
+const METHOD: Record<string, string> = { 'htdemucs+basic_pitch': 'Basic Pitch', 'htdemucs+pyin': 'pitch tracker' }
+const partName = (t: { track_id: string; instrument: string; algorithm?: string | null }) =>
+  STEM[t.instrument] ? `${STEM[t.instrument]}, transcribed${t.algorithm && METHOD[t.algorithm] ? ` by ${METHOD[t.algorithm]}` : ''}` : t.track_id
 type DockTab = 'takes' | 'coach' | 'progress'
 // On a song with a recording, Play also plays the shown part by a synth, and a crossfader sets
 // how much of each you hear (0 = the recording, 1 = the part), live: to check a transcription by
@@ -100,7 +102,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   useEffect(() => {
     localStorage.setItem('f0craft.song', songId)
     if (!song) return
-    const melody = parts.find((t) => t.role === 'melody') ?? parts[0]
+    const melody = parts.find((t) => t.instrument === 'vocals') ?? parts.find((t) => t.role === 'melody') ?? parts[0]
     setTrackId(melody?.track_id ?? '')
     setLoop({ from: 0, to: 0 })
     setClickBpm(song.bpm ? Math.round(song.bpm) : 0)
@@ -379,6 +381,13 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
             <label className="import">Import a song<input type="file" accept="audio/*,.mid,.midi,.f0c,.json" disabled={playing}
               onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) upload(f) }} /></label>
             {song && doc && <SongFacts doc={doc} lanes={lanes} />}
+            {song && parts.length > 0 && (
+              <div className="export pad" title="A MIDI file of the notes, tempo, meter, sections and chord symbols, for a DAW or notation program">
+                <span className="muted">Export as MIDI</span>
+                <a className="tool" href={`${API_URL}/songs/${song.song_id}/export.mid`} download>All parts</a>
+                {trackId && <a className="tool" href={`${API_URL}/songs/${song.song_id}/export.mid?tracks=${encodeURIComponent(trackId)}`} download>This part</a>}
+              </div>
+            )}
             {song && !song.audio_path && !drill && (
               <label className="pad">No recording: Play plays the part with a simple synth. A backing track to use instead (optional)
                 <input value={audioPath} placeholder="/home/you/music/song.flac" disabled={playing}

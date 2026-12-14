@@ -73,3 +73,72 @@ def document_from_midi(path: Path, title: str | None = None) -> UMDSDocument:
                      "source_uri": str(Path(path).resolve()), "sample_rate": 48000},
         "global_analysis": g, "tracks": tracks,
     }, strict=False)
+
+
+# --- UMDS -> Standard MIDI file ---------------------------------------------------------------
+
+TICKS = 480
+BEND_RANGE_ST = 12  # set on each bent channel (RPN 0): sung slides and harmonica bends pass ±2
+# General MIDI programs for the instruments the analysis names; anything else plays as a piano.
+PROGRAMS = {"vocals": 53, "bass": 33, "guitar": 25, "piano": 0, "other": 0, "harmonica": 22}
+
+
+def _monophonic(notes) -> bool:
+    ends = [n.start_sec + n.duration_sec for n in notes]
+    return all(notes[i + 1].start_sec >= ends[i] - 1e-3 for i in range(len(notes) - 1))
+
+
+def midi_from_document(doc: UMDSDocument, track_ids: list[str] | None = None) -> mido.MidiFile:
+    """A type-1 MIDI file: a conductor track (tempo, meter, sections as markers, chord symbols as
+    text) and one track per part with notes, each on its own channel (skipping 10, percussion).
+    Note times are the document's seconds at its tempo, so they land where they were heard;
+    only the bar grid assumes that tempo holds (ponytail: one tempo; a tempo map from the beats
+    if songs drift). Pitch curves become pitch bend on parts that play one note at a time: on a
+    part with overlapping notes a bend would move every note sounding, so there only the notes."""
+    g = doc.global_analysis
+    bpm = g.tempo.bpm if g.tempo else 120.0
+    tick = lambda sec: max(0, round(sec * bpm / 60 * TICKS))  # noqa: E731
+    mid = mido.MidiFile(type=1, ticks_per_beat=TICKS)
+
+    def track(events: list[tuple[int, int, mido.Message | mido.MetaMessage]], name: str) -> None:
+        tr = mido.MidiTrack([mido.MetaMessage("track_name", name=name, time=0)])
+        last = 0
+        for t, _, msg in sorted(events, key=lambda e: (e[0], e[1])):  # at one tick: offs, bends, then ons
+            tr.append(msg.copy(time=t - last))
+            last = t
+        mid.tracks.append(tr)
+
+    head: list = [(0, 0, mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm)))]
+    if g.time_signature:
+        head.append((0, 0, mido.MetaMessage("time_signature", numerator=g.time_signature.numerator,
+                                            denominator=g.time_signature.denominator)))
+    for t in doc.tracks:
+        head += [(tick(s.start_sec), 1, mido.MetaMessage("marker", text=s.label)) for s in t.sections]
+        head += [(tick(c.start_sec), 1, mido.MetaMessage("text", text=c.symbol)) for c in t.chords]
+    track(head, doc.metadata.title or "song")
+
+    parts = [t for t in doc.tracks if t.notes and t.role != "user_take" and not t.track_id.startswith("drill_")
+             and (track_ids is None or t.track_id in track_ids)]
+    channels = [c for c in range(16) if c != 9]
+    for ch, t in zip(channels, parts):  # ponytail: parts past the 15th are left out
+        notes = sorted(t.notes, key=lambda n: n.start_sec)
+        ev: list = [(0, 0, mido.Message("program_change", channel=ch, program=PROGRAMS.get(t.instrument, 0)))]
+        bend = _monophonic(notes) and any(n.pitch_contour or n.cents_offset for n in notes)
+        if bend:
+            ev += [(0, 0, mido.Message("control_change", channel=ch, control=c, value=v))
+                   for c, v in ((101, 0), (100, 0), (6, BEND_RANGE_ST), (38, 0))]
+        to_bend = lambda cents: max(-8192, min(8191, round(cents / (BEND_RANGE_ST * 100) * 8192)))  # noqa: E731
+        for n in notes:
+            on, off = tick(n.start_sec), max(tick(n.start_sec + n.duration_sec), tick(n.start_sec) + 1)
+            ev.append((on, 2, mido.Message("note_on", channel=ch, note=n.pitch_midi, velocity=n.velocity or 90)))
+            ev.append((off, 0, mido.Message("note_off", channel=ch, note=n.pitch_midi)))
+            if bend:
+                curve = [(p.t_offset_sec, p.cents) for p in n.pitch_contour] if n.pitch_contour else [(0.0, n.cents_offset)]
+                last = None
+                for dt, cents in curve:
+                    v = to_bend(cents)
+                    if last is None or abs(v - last) >= 14:  # ~2 cents at ±12 semitones
+                        ev.append((tick(n.start_sec + dt), 1, mido.Message("pitchwheel", channel=ch, pitch=v)))
+                        last = v
+        track(ev, f"{t.instrument} ({t.track_id})")
+    return mid

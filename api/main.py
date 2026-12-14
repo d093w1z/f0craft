@@ -4,7 +4,7 @@
 
 Additions to the spec's endpoint table, needed by the practice loop:
 GET /api/v1/songs (library), GET /api/v1/jobs (imports being analysed),
-GET /api/v1/jobs/{id} (audio analysis progress),
+GET /api/v1/jobs/{id} (audio analysis progress), GET /api/v1/songs/{id}/export.mid,
 GET /api/v1/lessons/{id}, GET /api/v1/hardware/calibration?device_uid=..., and import with
 a song_id form field to attach a MIDI file's tracks to an existing song (e.g. a melody
 reference for an analysed recording).
@@ -13,8 +13,10 @@ reference for an analysed recording).
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import uuid
@@ -30,7 +32,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from api import db
 from core import instruments, progress, render, stretch
-from core.midi_file import document_from_midi, tracks_from_midi
+from core.midi_file import document_from_midi, midi_from_document, tracks_from_midi
 from core.schema.umds import Track, UMDSDocument
 from core.scoring.scorer import score
 
@@ -186,6 +188,22 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         if not doc:
             raise HTTPException(404, "song not found")
         return json.loads(doc.model_dump_json())
+
+    @app.get("/api/v1/songs/{song_id}/export.mid")
+    def export_midi(song_id: str, tracks: str | None = None, c=Depends(conn)):
+        """The song as a Standard MIDI file, for a DAW or notation program: its parts (or the
+        comma-separated track ids asked for), tempo, meter, sections and chord symbols."""
+        doc = db.get_document(c, song_id)
+        if not doc:
+            raise HTTPException(404, "song not found")
+        mid = midi_from_document(doc, tracks.split(",") if tracks else None)
+        if len(mid.tracks) < 2:
+            raise HTTPException(422, "no part with notes to export")
+        out = io.BytesIO()
+        mid.save(file=out)
+        name = re.sub(r"[^\w\- ]+", "", doc.metadata.title or "").strip() or "song"
+        return Response(out.getvalue(), media_type="audio/midi",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.mid"'})
 
     @app.post("/api/v1/songs/{song_id}/tracks/{track_id}/guide")
     def guide_audio(song_id: str, track_id: str, c=Depends(conn)):
