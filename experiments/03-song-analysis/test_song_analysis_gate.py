@@ -59,13 +59,14 @@ def chord_recall(truth: dict, est_chords: list) -> float:
 
 
 def midi_onsets(mid_path: Path) -> list[tuple[float, int]]:
-    """(onset_sec, pitch) of every note-on in a MIDI file, all channels."""
+    """(onset_sec, pitch) of every pitched note-on in a MIDI file. Channel 10 (index 9) is
+    General MIDI percussion: its note numbers are drum sounds, not pitches."""
     import mido
 
     t, out = 0.0, []
     for msg in mido.MidiFile(mid_path):  # iteration yields delta times in seconds
         t += msg.time
-        if msg.type == "note_on" and msg.velocity > 0:
+        if msg.type == "note_on" and msg.velocity > 0 and msg.channel != 9:
             out.append((t, msg.note))
     return out
 
