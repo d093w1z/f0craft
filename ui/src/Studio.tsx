@@ -1,0 +1,619 @@
+// The studio (spec §6.1.2-4): transport across the top, the song browser on the left, the
+// arrangement in the middle, and a dock with takes, the coach and progress along the bottom.
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { api, type Drill, type Job, type Lesson, type Report, type SessionRow, type Song } from './api'
+import type { Instrument, Panel, Readout } from './App'
+import Arrangement, { type Beat, type Loop, type PartTrack } from './Arrangement'
+import { stateColor } from './draw'
+import { profile } from './instrument'
+import ProgressView from './Progress'
+import { LessonView, marksOf, ON_TIME_MS, ReportView } from './Review'
+import type { CommandResult, JamTag, SessionTake, Telemetry } from './telemetry'
+
+const clock = (sec: number) => `${Math.floor(Math.max(0, sec) / 60)}:${String(Math.floor(Math.max(0, sec) % 60)).padStart(2, '0')}`
+const timeOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+const isDrill = (trackId: string) => trackId.startsWith('drill_')
+const pct = (x: number) => `${Math.round(100 * x)}%`
+
+// What Play plays: the song (or a stretch of it, once or looped), or a drill over a click track.
+type Target = { kind: 'song' } | { kind: 'drill'; drill: Drill }
+type Pending = { id: string; label: string; state: 'scoring' | 'failed' | 'unheard'; detail: string }
+type Global = {
+  tempo: { bpm: number; confidence: number; source: string; alternatives: { bpm: number }[] } | null
+  key: { root: string; mode: string; confidence: number; source: string } | null
+  time_signature: { numerator: number; denominator: number; confidence: number } | null
+}
+type SongDoc = { metadata: { duration_sec: number; source_type: string }; global_analysis: Global; tracks: (PartTrack & { beats: Beat[] })[] }
+
+const SPEEDS = [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1, 1.1, 1.25]  // the engine plays 0.5x to 1.25x, pitch kept
+const STEM: Record<string, string> = { vocals: 'Vocals', bass: 'Bass', other: 'Other instruments' }
+const partName = (t: { track_id: string; instrument: string }) => STEM[t.instrument] ? `${STEM[t.instrument]}, transcribed` : t.track_id
+type DockTab = 'takes' | 'coach' | 'progress'
+
+export default function Studio({ hidden, connected, panel, latest, instrument, send, take, result, readout }: {
+  hidden: boolean
+  connected: boolean
+  panel: Panel | null
+  latest: RefObject<Telemetry | null>
+  instrument: Instrument
+  send: (action: string, params?: object) => void
+  take: SessionTake | null
+  result: CommandResult | null
+  readout: Readout
+}) {
+  const [songs, setSongs] = useState<Song[] | null>(null)
+  const [apiError, setApiError] = useState('')
+  const [songId, setSongId] = useState(() => localStorage.getItem('f0craft.song') ?? '')
+  const [trackId, setTrackId] = useState('')
+  const [mode, setMode] = useState<'jam_sync' | 'dtw_practice'>('jam_sync')
+  const [loop, setLoop] = useState<Loop>({ from: 0, to: 0 })
+  const [repeat, setRepeat] = useState(false)
+  const [click, setClick] = useState(false)
+  const [clickBpm, setClickBpm] = useState(0)
+  const [speed, setSpeed] = useState(1)  // playback rate, pitch kept: 0.5 = half speed
+  const [preparing, setPreparing] = useState('')
+  const [doc, setDoc] = useState<SongDoc | null>(null)
+  const [part, setPart] = useState<PartTrack | null>(null)
+  const [partVersion, setPartVersion] = useState(0)  // bumped after an edit is saved
+  const [audioPath, setAudioPath] = useState('')
+  const [importing, setImporting] = useState('')
+  const [target, setTarget] = useState<Target>({ kind: 'song' })
+  const [history, setHistory] = useState<SessionRow[]>([])
+  const [pending, setPending] = useState<Pending[]>([])
+  const [selected, setSelected] = useState('')
+  const [reports, setReports] = useState<Record<string, Report>>({})
+  const [lessons, setLessons] = useState<Record<string, Lesson | 'writing' | string>>({})  // string: error
+  const [drillTitles, setDrillTitles] = useState<Record<string, string>>({})
+  const [difficulty, setDifficulty] = useState(2)
+  const [playError, setPlayError] = useState('')
+  const [dock, setDock] = useState<DockTab>('takes')
+  const [dockOpen, setDockOpen] = useState(true)
+  const [browserOpen, setBrowserOpen] = useState(true)
+
+  const song = songs?.find((s) => s.song_id === songId) ?? null
+  const parts = song?.tracks.filter((t) => t.role !== 'user_take' && !isDrill(t.track_id) && t.notes > 0) ?? []
+  const prof = profile(instrument.kind)
+  const playing = !!panel && panel.transport_state !== 'stopped'
+
+  // --- library -------------------------------------------------------------------------------
+  const load = (select?: string) =>
+    api<Song[]>('/songs').then((list) => {
+      setSongs(list)
+      setApiError('')
+      if (select) setSongId(select)
+    }, () => setApiError('f0craft-api is not running. Start it with: uv run python -m api.main'))
+  useEffect(() => { load() }, [])
+
+  const loadHistory = (id = songId) =>
+    id ? api<SessionRow[]>(`/sessions?song_id=${id}`).then(setHistory, () => {}) : setHistory([])
+
+  useEffect(() => {
+    localStorage.setItem('f0craft.song', songId)
+    if (!song) return
+    const melody = parts.find((t) => t.role === 'melody') ?? parts[0]
+    setTrackId(melody?.track_id ?? '')
+    setLoop({ from: 0, to: 0 })
+    setClickBpm(song.bpm ? Math.round(song.bpm) : 0)
+    setAudioPath('')
+    setTarget({ kind: 'song' })
+    setSelected('')
+    loadHistory(song.song_id)
+  }, [songId, !!songs])  // a new song, or the first list: not every reload (saving an edit reloads it)
+
+  useEffect(() => {
+    if (!songId) return setDoc(null)
+    api<SongDoc>(`/songs/${songId}`).then(setDoc, () => setDoc(null))
+  }, [songId, partVersion])
+  // The song's own sections, chords and beats: on an imported recording they sit on the analysis
+  // track, not on the transcribed parts.
+  const lanes = doc?.tracks.find((t) => t.chords.length || t.sections.length || t.beats.length) ?? null
+  useEffect(() => {
+    const t = doc?.tracks.find((x) => x.track_id === trackId) ?? null
+    // A part without its own sections and chords is studied over the song's.
+    setPart(t && lanes && !t.chords.length && !t.sections.length ? { ...t, chords: lanes.chords, sections: lanes.sections } : t)
+  }, [doc, trackId])
+
+  // --- each take: score it as soon as the engine hands it in ---------------------------------
+  const lastTake = useRef<SessionTake | null>(null)
+  useEffect(() => {
+    if (!take || take === lastTake.current) return
+    lastTake.current = take
+    const tag = take.tag as JamTag | null
+    const id = crypto.randomUUID()
+    const label = tag?.kind === 'drill' ? `Drill: ${tag.title}` : 'New take'
+    if (!tag || take.passes === 0) return  // stopped during the count-in, or a jam started elsewhere
+    setDock('takes')
+    setDockOpen(true)
+    const heard = profile(take.instrument.kind).input === 'midi' ? take.takes.midi : take.takes.audio
+    if (!heard) {
+      setPending((p) => [{ id, label, state: 'unheard',
+        detail: prof.input === 'midi' ? 'No MIDI notes came in. Is the keyboard connected?'
+          : 'No notes were heard. Check the mic level and that the right instrument is chosen.' }, ...p])
+      return
+    }
+    setPending((p) => [{ id, label, state: 'scoring', detail: 'Scoring…' }, ...p])
+    api<{ session_id: string; report: Report }>('/sessions', { method: 'POST', json: {
+      song_id: tag.song_id, reference_track_id: tag.track_id, mode: tag.kind === 'drill' ? 'jam_sync' : mode,
+      instrument: profile(take.instrument.kind).input === 'midi' ? 'midi' : 'audio', user_take: heard,
+      loop_start_sec: take.jam.loop_start_sec, loop_end_sec: take.jam.loop_end_sec,
+      end_sec: take.jam.end_sec, playback_rate: take.jam.playback_rate,
+      telemetry: { compensation_ms: take.compensation_ms, calibrated: take.calibrated, passes: take.passes,
+                   reason: take.reason, instrument: take.instrument },
+    } }).then((s) => {
+      setPending((p) => p.filter((x) => x.id !== id))
+      setReports((r) => ({ ...r, [s.session_id]: s.report }))
+      setSelected(s.session_id)
+      if (tag.song_id === songId) loadHistory()
+    }, (e) => setPending((p) => p.map((x) => x.id === id ? { ...x, state: 'failed', detail: `Scoring failed: ${e.message}` } : x)))
+  }, [take])
+
+  // --- selected take: its report and lesson --------------------------------------------------
+  const row = history.find((h) => h.session_id === selected)
+  useEffect(() => {
+    if (!selected || reports[selected]) return
+    api<{ report: Report }>(`/sessions/${selected}/report`).then((r) => setReports((x) => ({ ...x, [selected]: r.report })), () => {})
+  }, [selected])
+  useEffect(() => {
+    const lid = row?.lesson_id
+    if (!lid || lessons[selected]) return
+    api<Lesson>(`/lessons/${lid}`).then((l) => keepLesson(selected, l), () => {})
+  }, [row?.lesson_id, selected])
+
+  const keepLesson = (sessionId: string, raw: Lesson) => {
+    // Lessons from before P6 call the notation "tabs".
+    const l = { ...raw, drills: raw.drills.map((d) => ({ ...d, notation: d.notation ?? (d as { tabs?: string }).tabs ?? '' })) }
+    setLessons((x) => ({ ...x, [sessionId]: l }))
+    setDrillTitles((t) => ({ ...t, ...Object.fromEntries(l.drills.map((d) => [d.track.track_id, d.title])) }))
+  }
+  const getLesson = (sessionId: string) => {
+    setLessons((x) => ({ ...x, [sessionId]: 'writing' }))
+    api<Lesson>('/tutor/lesson', { method: 'POST',
+      json: { session_id: sessionId, instrument: instrument.kind, key: instrument.key, difficulty_level: difficulty } })
+      .then((l) => { keepLesson(sessionId, l); loadHistory() },
+            (e) => setLessons((x) => ({ ...x, [sessionId]: `Drills failed: ${e.message}` })))
+  }
+
+  // --- transport -----------------------------------------------------------------------------
+  const play = async () => {
+    if (!song) return
+    setPlayError('')
+    if (target.kind === 'drill') {
+      const d = target.drill
+      const end = Math.max(...d.track.notes.map((n) => n.start_sec + n.duration_sec))
+      send('start_jam', { duration_sec: end + 60 / d.tempo_bpm, metronome_enabled: true, bpm: d.tempo_bpm, playback_rate: speed,
+                          tag: { kind: 'drill', song_id: song.song_id, track_id: d.track.track_id, title: d.title } })
+      return
+    }
+    // The song's recording, else your own backing track, else the part played by a synth.
+    let path = song.audio_path ?? audioPath.trim()
+    if (!path) {
+      try {
+        path = (await api<{ audio_path: string }>(`/songs/${song.song_id}/tracks/${trackId}/guide`, { method: 'POST' })).audio_path
+      } catch (e) {
+        return setPlayError(`Could not make the guide track: ${(e as Error).message}`)
+      }
+    }
+    if (speed !== 1) {
+      setPreparing(`Preparing the song at ${Math.round(speed * 100)}%…`)
+      try {
+        path = (await api<{ audio_path: string }>('/stretch', { method: 'POST', json: { audio_path: path, rate: speed } })).audio_path
+      } catch (e) {
+        return setPlayError(`Could not change the speed: ${(e as Error).message}`)
+      } finally {
+        setPreparing('')
+      }
+    }
+    send('start_jam', { audio_path: path, loop_start_sec: loop.from, loop_end_sec: loop.to, loop: repeat && loop.to > 0,
+                        playback_rate: speed, metronome_enabled: click && clickBpm > 0, bpm: clickBpm,
+                        tag: { kind: 'song', song_id: song.song_id, track_id: trackId } })
+  }
+  const stop = () => send('stop_jam')
+
+  const blocked = !connected ? 'Start f0craft-rt to play.' : !song ? 'Choose a song.'
+    : target.kind === 'song' && !trackId ? 'This song has no part to play along with.' : preparing
+
+  // Space plays and stops, as in every DAW; L loops.
+  const keys = useRef({ playing, blocked, play, stop })
+  useEffect(() => { keys.current = { playing, blocked, play, stop } })
+  useEffect(() => {
+    if (hidden) return
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement
+      if (el.closest('input, select, textarea, button, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return
+      if (e.code === 'Space') {
+        e.preventDefault()
+        const k = keys.current
+        if (k.playing) k.stop()
+        else if (!k.blocked) k.play()
+      } else if (e.key.toLowerCase() === 'l' && !keys.current.playing) setRepeat((r) => !r)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [hidden])
+
+  const upload = async (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    if (song && /\.(mid|midi)$/i.test(file.name)) form.append('song_id', song.song_id)  // add parts to this song
+    setImporting(`Importing ${file.name}…`)
+    try {
+      const r = await api<{ song_id?: string; job_id?: string }>('/songs/import', { method: 'POST', body: form })
+      let id = r.song_id
+      if (r.job_id) {
+        setImporting(`Analysing ${file.name}: separating instruments, finding chords and transcribing. A few minutes.`)
+        for (;;) {
+          await new Promise((ok) => setTimeout(ok, 2000))
+          const job = await api<Job>(`/jobs/${r.job_id}`)
+          if (job.state === 'failed') throw new Error(job.error ?? 'analysis failed')
+          if (job.state === 'done') { id = job.song_id!; break }
+        }
+      }
+      setImporting('')
+      await load(id)
+    } catch (e) {
+      setImporting(`Import failed: ${(e as Error).message}`)
+    }
+  }
+
+  // Take labels: song takes numbered in the order they were played; drill takes by drill title.
+  const numbered = useMemo(() => {
+    const songTakes = history.filter((h) => !isDrill(h.reference_track_id)).reverse()
+    return new Map(songTakes.map((h, i) => [h.session_id, i + 1]))
+  }, [history])
+  const labelOf = (h: SessionRow) => isDrill(h.reference_track_id)
+    ? `Drill: ${drillTitles[h.reference_track_id] ?? 'practice'}` : `Take ${numbered.get(h.session_id)}`
+
+  const forThisInstrument = (l: Lesson | string | undefined) => typeof l === 'object' && l.instrument?.kind === instrument.kind
+    && (instrument.kind !== 'harmonica' || l.instrument?.key === instrument.key)
+  const report = reports[selected]
+  const lesson = lessons[selected]
+  const drill = target.kind === 'drill' ? target.drill : null
+  const shown: PartTrack | null = drill
+    ? { track_id: drill.track.track_id, role: 'drill', instrument: instrument.kind, provenance: 'algorithmic', algorithm: 'tutor',
+        chords: [], sections: [],
+        notes: drill.track.notes.map((n) => ({ ...n, cents_offset: 0, confidence: 1, source: 'f0craft_tutor' })) }
+    : part
+  const marks = report && row && shown && row.reference_track_id === shown.track_id ? marksOf(report) : null
+  const message = playError || (result && !result.ok && result.action !== 'set_instrument' ? `${result.action.replace('_', ' ')}: ${result.detail}` : '')
+
+  return (
+    <section className={`studio${dockOpen ? '' : ' dock-closed'}`} hidden={hidden} aria-label="Studio">
+      <Transport playing={playing} blocked={blocked} play={play} stop={stop} latest={latest} readout={readout}
+        speed={speed} setSpeed={setSpeed} repeat={repeat} setRepeat={setRepeat} click={click} setClick={setClick}
+        clickBpm={clickBpm} setClickBpm={setClickBpm} loop={drill ? { from: 0, to: 0 } : loop} setLoop={setLoop} mode={mode} setMode={setMode}
+        drill={drill} beats={drill ? [] : lanes?.beats ?? []}
+        bpm={drill ? drill.tempo_bpm : song?.bpm ?? null}
+        expected={shown?.notes ?? []} instrumentInput={prof.input} />
+      {(message || preparing) && <p className={message ? 'banner error' : 'banner'} role="status">{message || preparing}</p>}
+      {drill && <DrillSheet drill={drill} latest={latest} />}
+
+      <div className={`studio-main${browserOpen ? '' : ' browser-closed'}`}>
+        <aside className="browser" aria-label="Songs">
+          <div className="pane-head">
+            <h2>Songs</h2>
+            <button className="tool" onClick={() => setBrowserOpen(!browserOpen)} aria-expanded={browserOpen}
+              title={browserOpen ? 'Hide the song list' : 'Show the song list'}>{browserOpen ? '‹' : '›'}</button>
+          </div>
+          {browserOpen && <>
+            {apiError ? <p className="error pad">{apiError}</p> : (
+              <ul className="songs">
+                {songs?.map((s) => (
+                  <li key={s.song_id}>
+                    <button className={`song${s.song_id === songId ? ' on' : ''}`} aria-current={s.song_id === songId}
+                      disabled={playing} onClick={() => setSongId(s.song_id)}>
+                      <span className="song-title">{s.title}</span>
+                      <span className="muted">{[s.musical_key, s.bpm ? `${Math.round(s.bpm)} BPM` : null,
+                        s.audio_path ? 'recording' : 'MIDI'].filter(Boolean).join(', ')}</span>
+                    </button>
+                  </li>
+                ))}
+                {songs && !songs.length && <li className="muted pad">No songs yet. Import a recording or a MIDI file.</li>}
+              </ul>
+            )}
+            <label className="import">Import a song<input type="file" accept="audio/*,.mid,.midi,.f0c,.json" disabled={playing}
+              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) upload(f) }} /></label>
+            {importing && <p className={`pad ${importing.startsWith('Import failed') ? 'error' : 'muted'}`} role="status">{importing}</p>}
+            {song && doc && <SongFacts doc={doc} lanes={lanes} />}
+            {song && !song.audio_path && !drill && (
+              <label className="pad">No recording: Play plays the part with a simple synth. A backing track to use instead (optional)
+                <input value={audioPath} placeholder="/home/you/music/song.flac" disabled={playing}
+                  onChange={(e) => setAudioPath(e.target.value)} /></label>
+            )}
+          </>}
+        </aside>
+
+        <div className="center">
+          {song && shown ? (
+            <Arrangement songId={song.song_id} part={shown} readOnly={!!drill} partLabel={drill ? drill.title : partName(shown)}
+              bpm={drill ? drill.tempo_bpm : song.bpm} beats={drill ? [] : lanes?.beats ?? []}
+              duration={drill ? 0 : doc?.metadata.duration_sec ?? 0} instrument={instrument} hasAudio={!drill && !!song.audio_path}
+              loop={drill ? { from: 0, to: 0 } : loop} setLoop={drill ? () => {} : setLoop} latest={latest}
+              playheadKind={drill ? 'drill' : 'song'} marks={marks}
+              onSaved={() => { setPartVersion((v) => v + 1); load(song.song_id) }}
+              toolbar={drill
+                ? <button className="tool" onClick={() => setTarget({ kind: 'song' })} disabled={playing}>‹ Back to the song</button>
+                : <label className="inline">Part<select value={trackId} onChange={(e) => setTrackId(e.target.value)} disabled={playing || !parts.length}>
+                    {parts.map((t) => <option key={t.track_id} value={t.track_id}>
+                      {partName(t)} ({t.notes} notes{t.provenance === 'human_verified' ? ', checked' : ''})</option>)}
+                  </select></label>} />
+          ) : (
+            <div className="empty">
+              {song ? <p>This song has no part with notes to study.</p> : <>
+                <h2>Choose a song to study and play along with</h2>
+                <p className="muted">Import a recording and it is separated into parts, transcribed, and given chords,
+                  sections and a tempo. MIDI and .f0c files are read as they are.</p>
+              </>}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <section className="dock" aria-label="Takes, coach and progress">
+        <div className="tabs" role="tablist">
+          {([['takes', `Takes${history.length ? ` (${history.length})` : ''}`], ['coach', 'Coach'], ['progress', 'Progress']] as const).map(([k, name]) => (
+            <button key={k} role="tab" aria-selected={dock === k} className={`tab${dock === k ? ' on' : ''}`}
+              onClick={() => { setDock(k); setDockOpen(true) }}>{name}</button>
+          ))}
+          <span className="spacer" />
+          <button className="tool" onClick={() => setDockOpen(!dockOpen)} aria-expanded={dockOpen}>{dockOpen ? 'Hide' : 'Show'}</button>
+        </div>
+        <div className="dock-body" hidden={!dockOpen}>
+          <div className="results" hidden={dock !== 'takes'}>
+            <ol className="takes" aria-label="Takes">
+              {pending.map((p) => (
+                <li key={p.id} className={`take ${p.state}`}>
+                  <span className="take-name">{p.label}</span>
+                  <span className={p.state === 'scoring' ? 'muted' : 'error'}>{p.detail}</span>
+                </li>
+              ))}
+              {history.map((h) => (
+                <li key={h.session_id}>
+                  <button className={`take${h.session_id === selected ? ' selected' : ''}`} onClick={() => setSelected(h.session_id)}
+                    aria-pressed={h.session_id === selected}>
+                    <span className="take-name">{labelOf(h)}</span>
+                    <span className="muted">{timeOf(h.created_at)}</span>
+                    <span className="take-score">{Math.round(h.composite_score)}</span>
+                  </button>
+                </li>
+              ))}
+              {!pending.length && !history.length && <li className="muted">Your takes appear here. Press Play or Space, play
+                along, and each take is scored when the song ends or you stop.</li>}
+            </ol>
+            <div className="take-detail">
+              {row && report ? <>
+                <h3>{labelOf(row)} <span className="muted">at {timeOf(row.created_at)}</span></h3>
+                <ReportView r={report} audio={report.instrument !== 'midi'} />
+              </> : selected ? <p className="muted">Loading…</p> : <p className="muted">Choose a take to see how it went.</p>}
+            </div>
+          </div>
+
+          <div className="coach" hidden={dock !== 'coach'}>
+            {!row ? <p className="muted">Choose a take of the song, and the coach writes drills for the notes you missed,
+              checked against your {prof.label.toLowerCase()} before you see them.</p>
+              : isDrill(row.reference_track_id) ? <p className="muted">This is a drill take. Choose a take of the song for new drills.</p>
+              : <>
+                <h3>Drills for {labelOf(row)}</h3>
+                {lesson !== 'writing' && !forThisInstrument(lesson) && (
+                  <div className="row">
+                    <label className="inline">Difficulty<select value={difficulty} onChange={(e) => setDifficulty(+e.target.value)}>
+                      {[1, 2, 3, 4, 5].map((d) => <option key={d}>{d}</option>)}
+                    </select></label>
+                    <button className="primary small" onClick={() => getLesson(row.session_id)}>Write {prof.label.toLowerCase()} drills</button>
+                    {typeof lesson === 'string' && <p className="error">{lesson}</p>}
+                  </div>
+                )}
+                {lesson === 'writing' && <p className="muted" aria-live="polite">Writing drills. The local model takes about a minute.</p>}
+                {lesson && typeof lesson === 'object' && (
+                  <LessonView l={lesson} practising={drill?.track.track_id ?? ''} busy={playing}
+                    onPractise={(d) => setTarget({ kind: 'drill', drill: d })} />
+                )}
+              </>}
+          </div>
+
+          <div hidden={dock !== 'progress'}>
+            {song ? <ProgressView songId={song.song_id} refresh={history.length} onLevel={setDifficulty} />
+              : <p className="muted">Choose a song to see its history.</p>}
+          </div>
+        </div>
+      </section>
+    </section>
+  )
+}
+
+// What the analysis found for the song, each with how sure it was: estimates, not facts.
+function SongFacts({ doc, lanes }: { doc: SongDoc; lanes: { chords: unknown[]; sections: unknown[] } | null }) {
+  const g = doc.global_analysis
+  const alt = g.tempo?.alternatives.map((a) => Math.round(a.bpm)).filter((b) => b !== Math.round(g.tempo!.bpm))
+  const found = doc.metadata.source_type === 'audio_file'
+  return (
+    <dl className="facts pad" aria-label={found ? 'What the analysis found' : 'From the file'}>
+      <div><dt>Length</dt><dd>{clock(doc.metadata.duration_sec)}</dd></div>
+      {g.key && <div><dt>Key</dt><dd>{g.key.root} {g.key.mode}{found && <span className="muted"> {pct(g.key.confidence)} sure</span>}</dd></div>}
+      {g.tempo && <div><dt>Tempo</dt><dd>{Math.round(g.tempo.bpm)} BPM{found && <span className="muted"> {pct(g.tempo.confidence)} sure{alt?.length ? `, or ${alt.join(' or ')}` : ''}</span>}</dd></div>}
+      {g.time_signature && <div><dt>Meter</dt><dd>{g.time_signature.numerator}/{g.time_signature.denominator}{found && <span className="muted"> {pct(g.time_signature.confidence)} sure</span>}</dd></div>}
+      {lanes && <div><dt>Found</dt><dd>{lanes.chords.length} chords, {lanes.sections.length} sections</dd></div>}
+    </dl>
+  )
+}
+
+// The bar across the top: Play/Stop, loop, click and speed; the counter; what you're playing and how close to the beat.
+function Transport({ playing, blocked, play, stop, latest, readout, speed, setSpeed, repeat, setRepeat, click, setClick, clickBpm,
+                     setClickBpm, loop, setLoop, mode, setMode, drill, beats, bpm, expected, instrumentInput }: {
+  playing: boolean; blocked: string; play: () => void; stop: () => void; latest: RefObject<Telemetry | null>; readout: Readout
+  speed: number; setSpeed: (s: number) => void; repeat: boolean; setRepeat: (r: boolean) => void
+  click: boolean; setClick: (c: boolean) => void; clickBpm: number; setClickBpm: (b: number) => void
+  loop: Loop; setLoop: (l: Loop) => void; mode: 'jam_sync' | 'dtw_practice'; setMode: (m: 'jam_sync' | 'dtw_practice') => void
+  drill: Drill | null; beats: Beat[]; bpm: number | null
+  expected: { pitch_midi: number; start_sec: number }[]; instrumentInput: 'midi' | 'audio'
+}) {
+  const counter = useRef<HTMLSpanElement>(null)
+  const time = useRef<HTMLSpanElement>(null)
+  const state = useRef<HTMLSpanElement>(null)
+  const timing = useRef<HTMLSpanElement>(null)
+  const meter = useRef<HTMLDivElement>(null)
+
+  // Bar and beat of a song time: from the detected beats, else the tempo.
+  const barBeat = useMemo(() => {
+    const bars: number[] = []
+    let bar = 0
+    for (const b of beats) { if (b.is_downbeat || !bar) bar++; bars.push(bar) }
+    return (t: number) => {
+      if (beats.length) {
+        let i = beats.findIndex((b) => b.time_sec > t + 1e-3) - 1
+        if (i === -2) i = beats.length - 1
+        if (i < 0) return '1.1'
+        return `${bars[i]}.${beats[i].beat_number}`
+      }
+      if (!bpm) return clock(t)
+      const n = Math.floor(t / (60 / bpm) + 1e-6)
+      return `${Math.floor(n / 4) + 1}.${(n % 4) + 1}`
+    }
+  }, [beats, bpm])
+
+  // The counter, state and input level move every frame from the latest telemetry, outside React.
+  useEffect(() => {
+    let raf = 0
+    const frame = () => {
+      raf = requestAnimationFrame(frame)
+      const t = latest.current
+      const j = t?.jam
+      const len = j ? j.region_end_sec - j.region_start_sec : 0
+      const pos = j ? (j.loop ? ((Math.max(0, j.elapsed_sec) % len) + len) % len : Math.min(Math.max(0, j.elapsed_sec), len)) : 0
+      const at = j ? j.region_start_sec + pos : loop.from
+      if (counter.current) counter.current.textContent = barBeat(at)
+      if (time.current) time.current.textContent = j ? `${clock(at)} of ${clock(j.region_end_sec)}` : loop.to ? `loop ${clock(loop.from)} to ${clock(loop.to)}` : clock(loop.from)
+      if (state.current) {
+        const beat = j?.bpm ? 60 / j.bpm : 0
+        state.current.textContent = !j ? '' : j.elapsed_sec < 0 ? (beat ? `Count-in ${Math.ceil(-j.elapsed_sec / beat)}` : 'Starting')
+          : j.finished ? 'Finishing' : j.loop ? `Pass ${j.pass}` : 'Playing'
+      }
+      if (meter.current) {
+        const db = t?.audio_input?.rms_db ?? -90
+        meter.current.style.width = `${Math.max(0, Math.min(100, ((db + 60) / 60) * 100))}%`
+      }
+    }
+    raf = requestAnimationFrame(frame)
+    return () => cancelAnimationFrame(raf)
+  }, [latest, barBeat, loop])
+
+  // Early / on time / late for each note as it starts, against the part's note of that pitch
+  // nearest it in song time; said in played milliseconds, which is what the player feels.
+  useEffect(() => {
+    let raf = 0
+    let lastSample = -1
+    let cand: { note: number | null; at: number | null; judged: boolean } = { note: null, at: null, judged: true }
+    const seen = new Set<number>()
+    const show = (pitch: number, at: number | null, rate: number) => {
+      const el = timing.current
+      if (!el || at === null) return
+      const near = expected.filter((n) => n.pitch_midi === pitch && Math.abs(n.start_sec - at) < 0.4)
+        .sort((a, b) => Math.abs(a.start_sec - at) - Math.abs(b.start_sec - at))[0]
+      if (!near) return
+      const ms = Math.round(((at - near.start_sec) * 1000) / rate)
+      el.textContent = Math.abs(ms) <= ON_TIME_MS ? 'On time' : ms < 0 ? `Early ${-ms} ms` : `Late ${ms} ms`
+      el.className = `timing ${Math.abs(ms) <= ON_TIME_MS ? 'on' : ms < 0 ? 'early' : 'late'}`
+    }
+    const frame = () => {
+      raf = requestAnimationFrame(frame)
+      const t = latest.current
+      if (!t?.jam) {
+        seen.clear()
+        if (timing.current && timing.current.textContent) { timing.current.textContent = ''; timing.current.className = 'timing' }
+        return
+      }
+      const rate = t.jam.playback_rate || 1
+      for (const n of t.active_midi_notes) {
+        if (seen.has(n.on_sample)) continue
+        seen.add(n.on_sample)
+        show(n.note, n.song_time_sec, rate)
+      }
+      const a = t.audio_input
+      if (a && a.sample_index !== lastSample) {
+        lastSample = a.sample_index
+        // A note starts at its first frame but is judged once the next frame agrees, so a
+        // one-frame glitch (an attack heard an octave off) doesn't count as a note.
+        const note = a.pitched && a.midi_float !== null ? Math.round(a.midi_float) : null
+        if (note !== cand.note) cand = { note, at: a.aligned_song_time_sec, judged: false }
+        else if (!cand.judged && note !== null) {
+          cand.judged = true
+          show(note, cand.at, rate)
+        }
+      }
+    }
+    raf = requestAnimationFrame(frame)
+    return () => cancelAnimationFrame(raf)
+  }, [expected, latest])
+
+  return (
+    <div className={`transport${playing ? ' running' : ''}`} role="region" aria-label="Transport">
+      <div className="t-buttons">
+        {playing
+          ? <button className="play stop" onClick={stop} aria-label="Stop" title="Stop (Space)"><span className="icon-stop" /></button>
+          : <button className="play" onClick={play} disabled={!!blocked} aria-label={drill ? 'Play the drill' : 'Play'}
+              title={blocked || 'Play (Space)'}><span className="icon-play" /></button>}
+        {!drill && <button className={`tool${repeat ? ' on' : ''}`} aria-pressed={repeat} disabled={playing || !loop.to}
+          onClick={() => setRepeat(!repeat)} title={loop.to ? 'Repeat the loop until you stop (L)' : 'Drag on the ruler to choose a stretch to loop'}>Loop</button>}
+        {!drill && <button className={`tool${click ? ' on' : ''}`} aria-pressed={click} disabled={playing || !clickBpm}
+          onClick={() => setClick(!click)} title="Click track">Click</button>}
+        {!drill && click && <input className="bpm" type="number" min={20} max={300} value={clickBpm} disabled={playing}
+          aria-label="Click BPM" onChange={(e) => setClickBpm(+e.target.value)} />}
+      </div>
+
+      <div className="lcd" aria-live="off">
+        <span ref={counter} className="counter" aria-label="Bar and beat" />
+        <span className="lcd-sub"><span ref={time} /> <span ref={state} className="t-state" /></span>
+      </div>
+
+      <div className="t-options">
+        <label className="inline">Speed<select value={speed} disabled={playing} onChange={(e) => setSpeed(+e.target.value)}>
+          {SPEEDS.map((v) => <option key={v} value={v}>{Math.round(v * 100)}%</option>)}
+        </select></label>
+        {!drill && <label className="inline">Timing<select value={mode} disabled={playing} onChange={(e) => setMode(e.target.value as typeof mode)}>
+          <option value="jam_sync">With the track</option><option value="dtw_practice">At my own pace</option>
+        </select></label>}
+        {!drill && (loop.from > 0 || loop.to > 0) && <button className="tool" disabled={playing} onClick={() => setLoop({ from: 0, to: 0 })}>
+          Clear {loop.to ? 'loop' : 'start'}</button>}
+      </div>
+
+      <div className="heard" aria-live="polite">
+        <span className={`heard-note${readout?.faded ? ' faded' : ''}${readout ? '' : ' idle'}`}
+          style={{ color: readout ? stateColor(readout.state) : undefined }}>{readout?.big ?? 'Nothing heard'}</span>
+        <span className="heard-sub">
+          <span ref={timing} className="timing" />
+          {instrumentInput === 'audio' && <span className="level" title="Mic level"><span ref={meter} /></span>}
+        </span>
+      </div>
+      {blocked && !playing && <p className="t-hint">{blocked}</p>}
+    </div>
+  )
+}
+
+// A drill's notation, large, with the note to play now lit as the click counts through it.
+function DrillSheet({ drill, latest }: { drill: Drill; latest: RefObject<Telemetry | null> }) {
+  const tokens = useRef<(HTMLSpanElement | null)[]>([])
+  useEffect(() => {
+    let raf = 0
+    let current = -1
+    const frame = () => {
+      raf = requestAnimationFrame(frame)
+      const j = latest.current?.jam
+      const t = j?.tag?.kind === 'drill' ? j.elapsed_sec : -1
+      const idx = drill.track.notes.findIndex((n) => t >= n.start_sec && t < n.start_sec + n.duration_sec)
+      if (idx !== current) {
+        tokens.current[current]?.classList.remove('now')
+        tokens.current[idx]?.classList.add('now')
+        current = idx
+      }
+    }
+    raf = requestAnimationFrame(frame)
+    return () => cancelAnimationFrame(raf)
+  }, [drill, latest])
+  return (
+    <div className="drill-band">
+      <span className="muted">{drill.title}, {Math.round(drill.tempo_bpm)} BPM, one bar of clicks first</span>
+      <p className="drill-sheet" aria-label={`Notes: ${drill.notation}`}>
+        {drill.notation.split(' ').map((w, i) => <span key={i} ref={(el) => { tokens.current[i] = el }}>{w}</span>)}
+      </p>
+    </div>
+  )
+}

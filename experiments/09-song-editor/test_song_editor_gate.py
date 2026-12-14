@@ -1,7 +1,7 @@
 """Phase 9 exit gate (spec §9, P9): song study and arrangement editor.
 
 1. Every edit saved through PATCH validates as UMDS and marks the track human_verified. The
-   edits are the ones the UI's editor makes (ui/src/Editor.tsx), sent the way it sends them:
+   edits are the ones the UI's editor makes (ui/src/Arrangement.tsx), sent the way it sends them:
    a note moved up a semitone, one moved later, one deleted, one added, a chord and a section
    added. Notes nobody touched keep their source and confidence. Edits that would break the
    schema are refused and change nothing.

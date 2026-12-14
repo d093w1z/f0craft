@@ -3,7 +3,7 @@ import { api } from './api'
 import { drawFretboard, drawHarp, drawKeyboard, drawPitchScope, drawScope, scopeValue, stateColor, type NoteBar, type PitchPoint,
          type ScopePoint, SCOPE_SECONDS } from './draw'
 import { chordName, guitarPositions, HARP_KEYS, harpTab, noteName, profile, PROFILES } from './instrument'
-import Practice from './Practice'
+import Studio from './Studio'
 import { connect, epochMs, type Calibration, type CommandResult, type Harmonica, type InstrumentKind,
          type SessionTake, type Telemetry } from './telemetry'
 
@@ -17,7 +17,7 @@ const MAP_LABEL: Partial<Record<InstrumentKind, string>> = {
 }
 
 export type Instrument = { kind: InstrumentKind; key: string }
-export type Panel = Pick<Telemetry, 'calibration' | 'transport_state' | 'song_time_sec' | 'stats' | 'jam' | 'audio_links'>
+export type Panel = Pick<Telemetry, 'calibration' | 'transport_state' | 'song_time_sec' | 'stats' | 'jam' | 'audio_links' | 'sample_rate'>
 
 const saved = (): Instrument => {
   try {
@@ -27,7 +27,7 @@ const saved = (): Instrument => {
   return { kind: 'harmonica', key: 'C' }
 }
 
-type Readout = { big: string; detail: string; cents: string; hz: string; state: string; faded?: boolean } | null
+export type Readout = { big: string; detail: string; cents: string; hz: string; state: string; faded?: boolean } | null
 const HOLD_MS = 800  // the last note stays up, dimmed, through short gaps (breaths, decays, re-picks)
 
 const cents = (c: number) => `${c >= 0 ? '+' : '−'}${Math.abs(c).toFixed(0)} ¢`
@@ -65,7 +65,12 @@ function readoutFor(inst: Instrument, t: Telemetry | null, held: number[]): Read
            state: a.harmonica?.state ?? 'stable' }
 }
 
+type View = 'live' | 'studio' | 'setup'
+const VIEWS: [View, string][] = [['live', 'Live'], ['studio', 'Studio'], ['setup', 'Setup']]
+
 export default function App() {
+  const [view, setViewState] = useState<View>(() => (localStorage.getItem('f0craft.view') as View) || 'studio')
+  const setView = (v: View) => { setViewState(v); localStorage.setItem('f0craft.view', v) }
   const latest = useRef<Telemetry | null>(null)
   // Every note seen since the last drawn frame. Telemetry can carry a note-on and its note-off
   // between two animation frames (a grace note, or a busy browser); latching keeps each note
@@ -177,7 +182,7 @@ export default function App() {
       if (t && performance.now() - lastPanel > 100) {
         lastPanel = performance.now()
         setPanel({ calibration: t.calibration, transport_state: t.transport_state, song_time_sec: t.song_time_sec,
-                   stats: t.stats, jam: t.jam, audio_links: t.audio_links })
+                   stats: t.stats, jam: t.jam, audio_links: t.audio_links, sample_rate: t.sample_rate })
       }
 
       if (PROBE && t) {
@@ -230,9 +235,15 @@ export default function App() {
     : { text: prof.input === 'audio' ? `Listening on ${portLabel(links.mic_port)}` : `Playing to ${portLabel(links.output_port)}`, warn: false }
 
   return (
-    <main>
-      <header>
-        <h1>F0Craft</h1>
+    <div className="app">
+      <header className="topbar">
+        <span className="brand">F0Craft</span>
+        <nav className="views" aria-label="Views">
+          {VIEWS.map(([v, name]) => (
+            <button key={v} className={`view-tab${view === v ? ' on' : ''}`} aria-current={view === v ? 'page' : undefined}
+              onClick={() => setView(v)}>{name}</button>
+          ))}
+        </nav>
         <label className="inline">
           Instrument
           <select value={instrument.kind} disabled={busy}
@@ -248,43 +259,64 @@ export default function App() {
             </select>
           </label>
         )}
-        <p className={`status${connected && !status.warn ? ' on' : ''}${status.warn ? ' warn' : ''}`} role="status">{status.text}</p>
+        <span className="spacer" />
+        <button className={`chip${cal?.state === 'done' ? '' : ' warn'}`} onClick={() => setView('setup')}
+          title="Round-trip latency: timing scores are corrected by it">
+          {cal?.state === 'done' ? `Latency ${cal.round_trip_ms.toFixed(0)} ms` : connected ? 'Not calibrated' : 'Latency'}</button>
+        <button className={`chip status${connected && !status.warn ? ' on' : ''}${status.warn ? ' warn' : ''}`} role="status"
+          onClick={() => setView('setup')}>{status.text}</button>
       </header>
 
-      <section className="live">
-        <div className={`readout${readout?.faded ? ' faded' : ''}`} aria-live="polite">
-          {readout ? (
-            <>
-              <p className="tab" style={{ color: stateColor(readout.state) }}>{readout.big}</p>
-              {readout.detail && <p className="detail">{readout.detail}</p>}
-              {readout.cents && <p className="numbers"><span>{readout.cents}</span><span>{readout.hz}</span></p>}
-              {instrument.kind === 'harmonica' && <p className="state">{readout.state.replace('_', ' ')}</p>}
-            </>
-          ) : (
-            <p className="idle">{prof.hint}</p>
-          )}
+      <section className="live" hidden={view !== 'live'} aria-label="Live">
+        <div className="live-main">
+          <div className={`readout${readout?.faded ? ' faded' : ''}`} aria-live="polite">
+            {readout ? (
+              <>
+                <p className="tab" style={{ color: stateColor(readout.state) }}>{readout.big}</p>
+                {readout.detail && <p className="detail">{readout.detail}</p>}
+                {readout.cents && <p className="numbers"><span>{readout.cents}</span><span>{readout.hz}</span></p>}
+                {instrument.kind === 'harmonica' && <p className="state">{readout.state.replace('_', ' ')}</p>}
+              </>
+            ) : (
+              <p className="idle">{prof.hint}</p>
+            )}
+          </div>
+          <canvas ref={scopeEl} className="scope"
+            aria-label={instrument.kind === 'harmonica' ? 'Pitch relative to the reed, last six seconds' : 'Pitch over the last six seconds'} />
         </div>
-        <canvas ref={scopeEl} className="scope"
-          aria-label={instrument.kind === 'harmonica' ? 'Pitch relative to the reed, last six seconds' : 'Pitch over the last six seconds'} />
+        <canvas ref={keyboardEl} className={`map ${instrument.kind}`} aria-label={MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard} />
+        <p className="hint">{MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard}. The Studio shows the same note while you play along.</p>
       </section>
 
-      <canvas ref={keyboardEl} className={`map ${instrument.kind}`} aria-label={MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard} />
+      <Studio hidden={view !== 'studio'} connected={connected} panel={panel} latest={latest} instrument={instrument} send={send}
+              take={take} result={result} readout={readout} />
 
-      <Practice connected={connected} panel={panel} latest={latest} instrument={instrument} send={send} take={take}
-                result={result} />
-
-      <section className="setup">
-        <div className="panel">
+      <section className="setup" hidden={view !== 'setup'} aria-label="Setup">
+        <div className="setup-col">
           <h2>Latency</h2>
           <CalibrationView cal={cal} />
-          <button onClick={() => send('start_calibration')} disabled={!connected || cal?.state === 'running' || busy}>
+          <button className="primary" onClick={() => send('start_calibration')} disabled={!connected || cal?.state === 'running' || busy}>
             {cal?.state === 'running' ? 'Calibrating…' : cal?.state === 'done' ? 'Calibrate again' : 'Calibrate'}
           </button>
           <p className="hint">Hold the mic near the speaker or an earcup. The engine plays five short beeps and times
-            how long each takes to come back. Timing scores need this once per audio setup.</p>
+            how long each takes to come back. Timing scores need this once per audio setup; it is saved for that setup.</p>
+        </div>
+        <div className="setup-col">
+          <h2>Audio and MIDI</h2>
+          <dl className="facts">
+            <div><dt>Engine</dt><dd>{connected ? 'f0craft-rt connected' : 'Waiting for f0craft-rt on port 9001'}</dd></div>
+            {links && <div><dt>Microphone</dt><dd>{links.mic ? portLabel(links.mic_port) : <span className="error">not connected</span>}</dd></div>}
+            {links && <div><dt>Output</dt><dd>{links.outputs ? portLabel(links.output_port) : <span className="error">not connected</span>}</dd></div>}
+            {panel && <div><dt>Buffer</dt><dd>{panel.stats.buffer_size} samples, {(panel.stats.buffer_size / panel.sample_rate * 1000).toFixed(1)} ms</dd></div>}
+            {panel && <div><dt>Dropped</dt><dd>{panel.stats.input_drops} audio, {panel.stats.midi_drops} MIDI
+              {panel.stats.input_drops + panel.stats.midi_drops > 0 && <span className="muted"> (a busy machine; scores may suffer)</span>}</dd></div>}
+            <div><dt>Listening for</dt><dd>{prof.label}{instrument.kind === 'harmonica' ? ` in ${instrument.key}` : ''}, from {prof.input === 'midi' ? 'MIDI' : 'the microphone'}</dd></div>
+          </dl>
+          <p className="hint">Start the engine with <code>./build/engine-rt/f0craft-rt</code> and the library with
+            <code> uv run python -m api.main</code>. The instrument above sets how the engine listens.</p>
         </div>
       </section>
-    </main>
+    </div>
   )
 }
 

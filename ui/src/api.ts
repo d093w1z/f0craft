@@ -41,5 +41,5 @@ export type DrillNote = { note_id: string; pitch_midi: number; start_sec: number
 export type Drill = { title: string; instructions: string; notation: string; tempo_bpm: number;
                       track: { track_id: string; notes: DrillNote[] } }
 export type Lesson = { lesson_id: string; feedback: string; drills: Drill[]; model: string;
-                       instrument: { kind: string; key: string; notation: string | null };
+                       instrument?: { kind: string; key: string; notation: string | null };  // absent on lessons from before P6
                        verification: { attempts: number; drills_rejected: number; notes_delivered: number } }
