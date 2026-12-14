@@ -34,7 +34,9 @@ Known limits:
   48 kHz. Phase 1 has no audio device, so the PCM hardware counter is not used yet.
   Phase 4 replaces this clock.
 - The system timer here ticks at 1 kHz, which accounts for the ~0.5 ms measured jitter.
-- The capture thread gets `SCHED_FIFO` only when the user has an rtprio limit (for
-  example the `realtime` group). Without it, the thread runs at normal priority.
+- The capture thread gets `SCHED_FIFO` only when the user has an rtprio limit. Without
+  it, the thread runs at normal priority. On Arch:
+  `sudo pacman -S realtime-privileges && sudo usermod -aG realtime $USER`, then log in
+  again; `ulimit -r` should print 98.
 - Control changes, including the sustain pedal, are not captured. Device hot-plug is
   not handled.
