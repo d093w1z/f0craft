@@ -1,20 +1,62 @@
 import { useEffect, useRef, useState } from 'react'
-import { drawKeyboard, drawScope, scopeValue, stateColor, type ScopePoint, SCOPE_SECONDS } from './draw'
 import { api } from './api'
+import { drawKeyboard, drawPitchScope, drawScope, scopeValue, stateColor, type NoteBar, type PitchPoint,
+         type ScopePoint, SCOPE_SECONDS } from './draw'
+import { chordName, guitarPositions, HARP_KEYS, harpTab, noteName, profile, PROFILES } from './instrument'
 import Practice from './Practice'
-import { connect, epochMs, type Calibration, type CommandResult, type Harmonica, type SessionTake,
-         type Telemetry } from './telemetry'
+import { connect, epochMs, type Calibration, type CommandResult, type Harmonica, type InstrumentKind,
+         type SessionTake, type Telemetry } from './telemetry'
 
 // ?probe=1: report when each MIDI note-on and pitch onset is drawn, for the latency gate.
 const PROBE = new URLSearchParams(location.search).has('probe')
-const KEYS = ['G', 'Ab', 'A', 'Bb', 'B', 'C', 'Db', 'D', 'Eb', 'E', 'F', 'F#']
 
-// Harmonica tab: '-' marks a draw, one apostrophe per semitone of bend (-3'' = hole 3 draw, whole-step bend).
-const tab = (h: Harmonica) => `${h.breath === 'draw' ? '−' : ''}${h.hole}${"'".repeat(-h.bend_semitones)}`
-const describe = (h: Harmonica) =>
+export type Instrument = { kind: InstrumentKind; key: string }
+export type Panel = Pick<Telemetry, 'calibration' | 'transport_state' | 'song_time_sec' | 'stats' | 'jam' | 'audio_links'>
+
+const saved = (): Instrument => {
+  try {
+    const v = JSON.parse(localStorage.getItem('f0craft.instrument') ?? '')
+    if (PROFILES.some((p) => p.kind === v.kind) && HARP_KEYS.includes(v.key)) return v
+  } catch { /* first visit */ }
+  return { kind: 'harmonica', key: 'C' }
+}
+
+type Readout = { big: string; detail: string; cents: string; hz: string; state: string } | null
+
+const cents = (c: number) => `${c >= 0 ? '+' : '−'}${Math.abs(c).toFixed(0)} ¢`
+const describeHarp = (h: Harmonica) =>
   `${h.breath}${h.bend_semitones ? `, ${-h.bend_semitones} semitone bend` : ''}${h.ambiguous ? ' (or the same pitch elsewhere)' : ''}`
+const describeGuitar = (midi: number) => {
+  const pos = guitarPositions(midi).slice(0, 3).map((p) => {
+    const [s, f] = p.split(':')
+    return f === '0' ? `string ${s} open` : `string ${s} fret ${f}`
+  })
+  return pos.length ? pos.join(', or ') : 'below the low E string'
+}
+const portLabel = (port: string) => port.split(':')[0]
 
-type Readout = { tab: string; detail: string; cents: string; hz: string; state: string } | null
+function readoutFor(inst: Instrument, t: Telemetry | null, held: number[]): Readout {
+  if (inst.kind === 'keyboard') {
+    if (!held.length) return null
+    const sorted = [...held].sort((a, b) => a - b)
+    const chord = chordName(sorted)
+    return { big: chord ?? sorted.map(noteName).join(' '), detail: chord ? sorted.map(noteName).join(' ') : '',
+             cents: '', hz: '', state: 'stable' }
+  }
+  const a = t?.audio_input
+  if (!a?.pitched || a.midi_float === null) return null
+  const midi = Math.round(a.midi_float)
+  const base = { cents: cents(a.cents_offset ?? 0), hz: `${a.freq_hz!.toFixed(1)} Hz` }
+  if (inst.kind === 'harmonica') {
+    const h = a.harmonica
+    return h ? { big: harpTab(h), detail: `${noteName(midi)}, ${describeHarp(h)}`, ...base, state: h.state }
+             : { big: noteName(midi), detail: 'not on this harp', ...base, state: 'unpitched' }
+  }
+  const off = a.cents_offset ?? 0
+  const tune = Math.abs(off) < 10 ? 'in tune' : `${Math.abs(off).toFixed(0)} cents ${off > 0 ? 'sharp' : 'flat'}`
+  return { big: noteName(midi), detail: inst.kind === 'guitar' ? describeGuitar(midi) : tune, ...base,
+           state: a.harmonica?.state ?? 'stable' }
+}
 
 export default function App() {
   const latest = useRef<Telemetry | null>(null)
@@ -23,18 +65,30 @@ export default function App() {
   // on screen for at least one frame.
   type Note = Telemetry['active_midi_notes'][number]
   const sinceLastFrame = useRef(new Map<string, Note>())
-  const scope = useRef<ScopePoint[]>([])
+  const harpScope = useRef<ScopePoint[]>([])
+  const pitchScope = useRef<PitchPoint[]>([])
+  const bars = useRef(new Map<string, NoteBar>())
   const keyboardEl = useRef<HTMLCanvasElement>(null)
   const scopeEl = useRef<HTMLCanvasElement>(null)
   const engine = useRef<ReturnType<typeof connect> | null>(null)
 
+  const [instrument, setInstrumentState] = useState<Instrument>(saved)
+  const inst = useRef(instrument)
   const [connected, setConnected] = useState(false)
   const [readout, setReadout] = useState<Readout>(null)
-  const [panel, setPanel] = useState<Pick<Telemetry, 'calibration' | 'transport_state' | 'song_time_sec' | 'stats'> | null>(null)
+  const [panel, setPanel] = useState<Panel | null>(null)
   const [result, setResult] = useState<CommandResult | null>(null)
-  const [key, setKey] = useState('C')
-  const [jam, setJam] = useState({ audio_path: '', loop_start_sec: 0, loop_end_sec: 0, bpm: 0, metronome_enabled: false })
   const [take, setTake] = useState<SessionTake | null>(null)
+
+  const send = (action: string, params?: object) => engine.current?.send(action, params)
+  const setInstrument = (i: Instrument) => {
+    inst.current = i
+    setInstrumentState(i)
+    localStorage.setItem('f0craft.instrument', JSON.stringify(i))
+    send('set_instrument', i)
+    harpScope.current = []
+    pitchScope.current = []
+  }
 
   useEffect(() => {
     engine.current = connect({
@@ -46,6 +100,7 @@ export default function App() {
       onTake: setTake,
       onStatus: (up) => {
         setConnected(up)
+        if (up) engine.current?.send('set_instrument', inst.current)  // a restarted engine follows the UI's choice
         if (up && PROBE) engine.current?.send('paint_ack', { kind: 'ready' })
       },
     })
@@ -65,25 +120,41 @@ export default function App() {
       const t = latest.current
       const a = t?.audio_input ?? null
       const sr = t?.sample_rate ?? 48000
+      const now = t ? t.sample_clock / sr : 0
+      const kind = inst.current.kind
       if (a && a.sample_index !== lastSample) {
         lastSample = a.sample_index
-        scope.current.push({ t: a.sample_index / sr, y: scopeValue(a), state: a.harmonica?.state ?? 'unpitched',
-                             hole: a.harmonica?.hole ?? null, breath: a.harmonica?.breath ?? null })
-        const cut = a.sample_index / sr - SCOPE_SECONDS
-        while (scope.current.length && scope.current[0].t < cut) scope.current.shift()
+        const at = a.sample_index / sr
+        harpScope.current.push({ t: at, y: scopeValue(a), state: a.harmonica?.state ?? 'unpitched',
+                                 hole: a.harmonica?.hole ?? null, breath: a.harmonica?.breath ?? null })
+        pitchScope.current.push({ t: at, midi: a.pitched ? a.midi_float : null, state: a.harmonica?.state ?? 'stable' })
+        const cut = at - SCOPE_SECONDS
+        while (harpScope.current.length && harpScope.current[0].t < cut) harpScope.current.shift()
+        while (pitchScope.current.length && pitchScope.current[0].t < cut) pitchScope.current.shift()
       }
-      const now = t ? t.sample_clock / sr : 0
-      if (scopeEl.current) drawScope(scopeEl.current, scope.current, now)
       for (const n of t?.active_midi_notes ?? []) sinceLastFrame.current.set(`${n.on_sample}:${n.note}`, n)
       const notes = [...sinceLastFrame.current.values()]  // still held + pressed and released since last frame
       sinceLastFrame.current.clear()
-      if (keyboardEl.current) drawKeyboard(keyboardEl.current, notes)
 
-      const h = a?.pitched ? a.harmonica : null
-      const next: Readout = h && a
-        ? { tab: tab(h), detail: describe(h), cents: `${a.cents_offset! >= 0 ? '+' : '−'}${Math.abs(a.cents_offset!).toFixed(0)} ¢`,
-            hz: `${a.freq_hz!.toFixed(1)} Hz`, state: h.state }
-        : null
+      // MIDI notes as bars on the pitch scope: open while held, closed when released.
+      const held = new Set((t?.active_midi_notes ?? []).map((n) => `${n.on_sample}:${n.note}`))
+      for (const n of notes) {
+        const id = `${n.on_sample}:${n.note}`
+        if (!bars.current.has(id)) bars.current.set(id, { note: n.note, on: n.on_sample / sr, off: null })
+      }
+      for (const [id, b] of bars.current) {
+        if (b.off === null && !held.has(id)) b.off = now
+        if (b.off !== null && b.off < now - SCOPE_SECONDS) bars.current.delete(id)
+      }
+
+      if (scopeEl.current) {
+        if (kind === 'harmonica') drawScope(scopeEl.current, harpScope.current, now)
+        else drawPitchScope(scopeEl.current, pitchScope.current, [...bars.current.values()], now)
+      }
+      const heard = kind !== 'keyboard' && a?.pitched && a.midi_float !== null ? Math.round(a.midi_float) : null
+      if (keyboardEl.current) drawKeyboard(keyboardEl.current, notes, heard)
+
+      const next = readoutFor(inst.current, t, (t?.active_midi_notes ?? []).map((n) => n.note))
       const sig = JSON.stringify(next)
       if (sig !== lastReadout) {
         lastReadout = sig
@@ -91,7 +162,8 @@ export default function App() {
       }
       if (t && performance.now() - lastPanel > 100) {
         lastPanel = performance.now()
-        setPanel({ calibration: t.calibration, transport_state: t.transport_state, song_time_sec: t.song_time_sec, stats: t.stats })
+        setPanel({ calibration: t.calibration, transport_state: t.transport_state, song_time_sec: t.song_time_sec,
+                   stats: t.stats, jam: t.jam, audio_links: t.audio_links })
       }
 
       if (PROBE && t) {
@@ -112,15 +184,16 @@ export default function App() {
     return () => cancelAnimationFrame(raf)
   }, [])
 
-  const send = (action: string, params?: object) => engine.current?.send(action, params)
   const cal = panel?.calibration
+  const prof = profile(instrument.kind)
+  const busy = !!panel && panel.transport_state !== 'stopped'
 
   // Calibration is kept per audio setup: save a fresh measurement, and reuse a saved one
   // when the engine starts uncalibrated on the same input, rate and buffer size.
   const calSynced = useRef('')
   useEffect(() => {
     if (!connected) calSynced.current = ''
-    if (!cal || !connected) return
+    if (!cal || !connected || !cal.device_name) return  // no mic connected: no device to key on
     const sig = `${cal.device_uid}:${cal.state}:${cal.round_trip_samples}`
     if (calSynced.current === sig) return
     calSynced.current = sig
@@ -135,78 +208,67 @@ export default function App() {
               () => {})  // none stored for this setup yet
   }, [cal, connected])
 
+  const links = panel?.audio_links
+  const status = !connected ? { text: 'Waiting for f0craft-rt on port 9001', warn: false }
+    : !links ? { text: 'Engine connected', warn: false }
+    : prof.input === 'audio' && !links.mic ? { text: 'No microphone connected. Check that your audio interface is plugged in.', warn: true }
+    : !links.outputs ? { text: 'No audio output connected. Check that your audio interface is plugged in.', warn: true }
+    : { text: prof.input === 'audio' ? `Listening on ${portLabel(links.mic_port)}` : `Playing to ${portLabel(links.output_port)}`, warn: false }
+
   return (
     <main>
       <header>
         <h1>F0Craft</h1>
-        <label className="key">
-          Harp key
-          <select value={key} onChange={(e) => { setKey(e.target.value); send('set_harmonica_key', { key: e.target.value }) }}>
-            {KEYS.map((k) => <option key={k}>{k}</option>)}
+        <label className="inline">
+          Instrument
+          <select value={instrument.kind} disabled={busy}
+            onChange={(e) => setInstrument({ ...instrument, kind: e.target.value as InstrumentKind })}>
+            {PROFILES.map((p) => <option key={p.kind} value={p.kind}>{p.label}</option>)}
           </select>
         </label>
-        <p className={connected ? 'status on' : 'status'}>
-          {!connected ? 'Waiting for f0craft-rt on port 9001'
-            : panel ? `Engine connected, ${panel.stats.buffer_size}-sample buffer` : 'Engine connected'}
-        </p>
+        {instrument.kind === 'harmonica' && (
+          <label className="inline">
+            Key
+            <select value={instrument.key} disabled={busy} onChange={(e) => setInstrument({ ...instrument, key: e.target.value })}>
+              {HARP_KEYS.map((k) => <option key={k}>{k}</option>)}
+            </select>
+          </label>
+        )}
+        <p className={`status${connected && !status.warn ? ' on' : ''}${status.warn ? ' warn' : ''}`} role="status">{status.text}</p>
       </header>
 
       <section className="live">
         <div className="readout" aria-live="polite">
           {readout ? (
             <>
-              <p className="tab" style={{ color: stateColor(readout.state) }}>{readout.tab}</p>
-              <p className="detail">{readout.detail}</p>
-              <p className="numbers"><span>{readout.cents}</span><span>{readout.hz}</span></p>
-              <p className="state">{readout.state.replace('_', ' ')}</p>
+              <p className="tab" style={{ color: stateColor(readout.state) }}>{readout.big}</p>
+              {readout.detail && <p className="detail">{readout.detail}</p>}
+              {readout.cents && <p className="numbers"><span>{readout.cents}</span><span>{readout.hz}</span></p>}
+              {instrument.kind === 'harmonica' && <p className="state">{readout.state.replace('_', ' ')}</p>}
             </>
           ) : (
-            <p className="idle">Play a note</p>
+            <p className="idle">{prof.hint}</p>
           )}
         </div>
-        <canvas ref={scopeEl} className="scope" aria-label="Pitch relative to the reed, last six seconds" />
+        <canvas ref={scopeEl} className="scope"
+          aria-label={instrument.kind === 'harmonica' ? 'Pitch relative to the reed, last six seconds' : 'Pitch over the last six seconds'} />
       </section>
 
-      <canvas ref={keyboardEl} className="keyboard" aria-label="MIDI keyboard" />
+      <canvas ref={keyboardEl} className="keyboard" aria-label="Keyboard: held keys, and the note being heard outlined" />
 
-      <section className="controls">
+      <Practice connected={connected} panel={panel} latest={latest} instrument={instrument} send={send} take={take}
+                result={result} />
+
+      <section className="setup">
         <div className="panel">
           <h2>Latency</h2>
           <CalibrationView cal={cal} />
-          <button onClick={() => send('start_calibration')} disabled={!connected || cal?.state === 'running'}>
-            {cal?.state === 'running' ? 'Calibrating…' : 'Calibrate'}
+          <button onClick={() => send('start_calibration')} disabled={!connected || cal?.state === 'running' || busy}>
+            {cal?.state === 'running' ? 'Calibrating…' : cal?.state === 'done' ? 'Calibrate again' : 'Calibrate'}
           </button>
-          <p className="hint">Put the mic near the speaker. The engine plays five short beeps and times how long each takes to come back.</p>
+          <p className="hint">Hold the mic near the speaker or an earcup. The engine plays five short beeps and times
+            how long each takes to come back. Timing scores need this once per audio setup.</p>
         </div>
-
-        <div className="panel">
-          <h2>Jam along</h2>
-          <label>Audio file<input value={jam.audio_path} placeholder="/home/you/music/song.flac"
-            onChange={(e) => setJam({ ...jam, audio_path: e.target.value })} /></label>
-          <div className="row">
-            <label>Loop from (s)<input type="number" min={0} step={0.1} value={jam.loop_start_sec}
-              onChange={(e) => setJam({ ...jam, loop_start_sec: +e.target.value })} /></label>
-            <label>to (s, 0 = end)<input type="number" min={0} step={0.1} value={jam.loop_end_sec}
-              onChange={(e) => setJam({ ...jam, loop_end_sec: +e.target.value })} /></label>
-            <label>BPM<input type="number" min={0} step={1} value={jam.bpm}
-              onChange={(e) => setJam({ ...jam, bpm: +e.target.value })} /></label>
-          </div>
-          <label className="check"><input type="checkbox" checked={jam.metronome_enabled}
-            onChange={(e) => setJam({ ...jam, metronome_enabled: e.target.checked })} />Click track with a one-bar count-in</label>
-          <div className="row">
-            {panel?.transport_state === 'stopped' || !panel
-              ? <button onClick={() => send('start_jam', { ...jam, harmonica_key: key })} disabled={!connected || !jam.audio_path}>Play</button>
-              : <button onClick={() => send('stop_jam')}>Stop</button>}
-            <p className="transport">
-              {panel?.transport_state === 'count_in' ? 'Counting in…'
-                : panel?.song_time_sec != null ? `${panel.song_time_sec.toFixed(1)} s` : ''}
-            </p>
-          </div>
-          {result && !result.ok && <p className="error">{result.action.replace('_', ' ')}: {result.detail}</p>}
-        </div>
-
-        <Practice take={take} harpKey={key} onSong={(song) => song && setJam((j) => ({
-          ...j, audio_path: song.audio_path ?? '', bpm: song.bpm ? Math.round(song.bpm) : j.bpm, loop_start_sec: 0, loop_end_sec: 0 }))} />
       </section>
     </main>
   )
@@ -214,7 +276,7 @@ export default function App() {
 
 function CalibrationView({ cal }: { cal?: Calibration }) {
   if (!cal || cal.state === 'uncalibrated')
-    return <p className="muted">Not calibrated yet. Timing scores need this once per audio setup.</p>
+    return <p className="muted">Not calibrated yet.</p>
   if (cal.state === 'running')
     return <p className="big muted">{cal.bursts_attempted} of 5 beeps</p>
   if (cal.state === 'failed')
@@ -224,7 +286,7 @@ function CalibrationView({ cal }: { cal?: Calibration }) {
       <p className="big">{cal.round_trip_ms.toFixed(1)} ms</p>
       <p className="muted">
         {cal.source === 'stored'
-          ? <>Round trip saved earlier for {cal.device_name}. Calibrate again if you changed the setup.</>
+          ? <>Round trip saved earlier for {cal.device_name ? portLabel(cal.device_name) : 'this setup'}.</>
           : <>Round trip, {cal.bursts_detected} of 5 beeps heard, spread {cal.spread_ms.toFixed(1)} ms.</>}{' '}
         The driver reports {cal.reported_ms.toFixed(1)} ms.
       </p>

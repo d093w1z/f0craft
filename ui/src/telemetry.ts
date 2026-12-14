@@ -35,6 +35,25 @@ export type Calibration = {
   reported_ms: number
 }
 
+export type InstrumentKind = 'keyboard' | 'guitar' | 'harmonica' | 'voice' | 'melodic'
+
+// Present while a jam runs: the region, how far in, which pass.
+export type Jam = {
+  loop: boolean
+  region_start_sec: number
+  region_end_sec: number
+  elapsed_sec: number // since the region started; negative during the count-in
+  pass: number        // 0 while counting in
+  finished: boolean   // played through (not looping); the engine stops it a moment later
+  bpm: number
+  audio_path: string  // '' for a click-only jam (drills)
+  tag: JamTag | null
+}
+
+// The UI's label for a jam, echoed back in session_take.
+export type JamTag = { kind: 'song'; song_id: string; track_id: string }
+  | { kind: 'drill'; song_id: string; track_id: string; title: string }
+
 export type Telemetry = {
   type: 'telemetry'
   sample_clock: number
@@ -42,6 +61,9 @@ export type Telemetry = {
   epoch_us: number
   song_time_sec: number | null
   transport_state: 'stopped' | 'count_in' | 'playing'
+  jam: Jam | null
+  instrument: { kind: InstrumentKind; key: string }
+  audio_links: { mic: number; outputs: number; mic_port: string; output_port: string }
   audio_input: AudioInput | null
   active_midi_notes: { note: number; velocity: number; held_ms: number; on_sample: number }[]
   calibration: Calibration
@@ -54,10 +76,14 @@ export type UmdsTrack = { notes: unknown[] } & Record<string, unknown>
 // Sent once when a jam stops: what was played, on the song's own timeline.
 export type SessionTake = {
   type: 'session_take'
-  jam: { audio_path: string; loop_start_sec: number; loop_end_sec: number; playback_rate: number; end_sec: number }
+  reason: 'stopped' | 'finished'
+  tag: JamTag | null
+  instrument: { kind: InstrumentKind; key: string }
+  passes: number
+  jam: { audio_path: string; loop_start_sec: number; loop_end_sec: number; loop: boolean; playback_rate: number; end_sec: number }
   compensation_ms: { mic: number; midi: number }
   calibrated: boolean
-  takes: { midi?: UmdsTrack; harmonica?: UmdsTrack }
+  takes: { midi?: UmdsTrack; audio?: UmdsTrack }
 }
 
 export type CommandResult = { type: 'command_result'; action: string; ok: boolean; detail: string }

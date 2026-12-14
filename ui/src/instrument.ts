@@ -1,0 +1,52 @@
+// Instrument profiles, mirroring core/instruments.py: how a note is heard and written.
+import type { Harmonica, InstrumentKind } from './telemetry'
+
+export const NOTE = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B']
+export const noteName = (midi: number) => `${NOTE[((midi % 12) + 12) % 12]}${Math.floor(midi / 12) - 1}`
+
+export const HARP_KEYS = ['G', 'Ab', 'A', 'Bb', 'B', 'C', 'Db', 'D', 'Eb', 'E', 'F', 'F#']
+const GUITAR = [64, 59, 55, 50, 45, 40] // string 1 (high E) to 6
+const GUITAR_FRETS = 19
+
+export type Profile = {
+  kind: InstrumentKind
+  label: string
+  input: 'midi' | 'audio'
+  hint: string // what to do to see the live view
+}
+
+export const PROFILES: Profile[] = [
+  { kind: 'keyboard', label: 'Piano or keyboard (MIDI)', input: 'midi', hint: 'Play a key' },
+  { kind: 'guitar', label: 'Guitar', input: 'audio', hint: 'Play a single note' },
+  { kind: 'harmonica', label: 'Harmonica', input: 'audio', hint: 'Play a note' },
+  { kind: 'voice', label: 'Voice', input: 'audio', hint: 'Sing a note' },
+  { kind: 'melodic', label: 'Other single-note instrument', input: 'audio', hint: 'Play a note' },
+]
+export const profile = (kind: InstrumentKind) => PROFILES.find((p) => p.kind === kind)!
+
+// Harmonica tab: '-' marks a draw, one apostrophe per semitone of bend (-3'' = hole 3 draw, whole-step bend).
+export const harpTab = (h: Pick<Harmonica, 'breath' | 'hole' | 'bend_semitones'>) =>
+  `${h.breath === 'draw' ? '−' : ''}${h.hole}${"'".repeat(-h.bend_semitones)}`
+
+// Guitar positions for a pitch, as string:fret, high string first.
+export const guitarPositions = (midi: number) =>
+  GUITAR.map((open, i) => [i + 1, midi - open]).filter(([, f]) => f >= 0 && f <= GUITAR_FRETS).map(([s, f]) => `${s}:${f}`)
+
+// A chord name for held MIDI notes, when they form a common triad or seventh.
+const CHORDS: [number[], string][] = [
+  [[0, 4, 7], ''], [[0, 3, 7], 'm'], [[0, 3, 6], 'dim'], [[0, 4, 8], 'aug'], [[0, 5, 7], 'sus4'], [[0, 2, 7], 'sus2'],
+  [[0, 4, 7, 10], '7'], [[0, 4, 7, 11], 'maj7'], [[0, 3, 7, 10], 'm7'], [[0, 3, 6, 10], 'm7♭5'], [[0, 3, 6, 9], 'dim7'],
+]
+export function chordName(notes: number[]): string | null {
+  const pcs = [...new Set(notes.map((n) => n % 12))].sort((a, b) => a - b)
+  if (pcs.length < 3) return null
+  for (const root of pcs) {
+    const shape = pcs.map((p) => (p - root + 12) % 12).sort((a, b) => a - b)
+    const hit = CHORDS.find(([c]) => c.length === shape.length && c.every((v, i) => v === shape[i]))
+    if (hit) {
+      const bass = Math.min(...notes) % 12
+      return `${NOTE[root]}${hit[1]}${bass !== root ? `/${NOTE[bass]}` : ''}`
+    }
+  }
+  return null
+}

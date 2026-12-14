@@ -29,6 +29,17 @@ export type Summary = {
   intonation: { steady_rms_cents: number | null; bent_rms_cents: number | null } | null
 }
 
-export type Drill = { title: string; instructions: string; tabs: string; tempo_bpm: number }
+export type ReportNote = { ref_note_id: string; pitch_midi: number; ref_start_sec: number; status: 'matched' | 'missed';
+                           timing_offset_ms?: number; cents_error?: number }
+export type Report = { summary: Summary; notes: ReportNote[]; instrument: string; mode: string }
+
+// A stored take (practice session) of a song, newest first.
+export type SessionRow = { session_id: string; reference_track_id: string; mode: string; composite_score: number;
+                           note_accuracy: number; timing_error_ms: number; created_at: string; lesson_id: string | null }
+
+export type DrillNote = { note_id: string; pitch_midi: number; start_sec: number; duration_sec: number }
+export type Drill = { title: string; instructions: string; notation: string; tempo_bpm: number;
+                      track: { track_id: string; notes: DrillNote[] } }
 export type Lesson = { lesson_id: string; feedback: string; drills: Drill[]; model: string;
-                       verification: { attempts: number; drills_rejected: number; tabs_delivered: number } }
+                       instrument: { kind: string; key: string; notation: string | null };
+                       verification: { attempts: number; drills_rejected: number; notes_delivered: number } }
