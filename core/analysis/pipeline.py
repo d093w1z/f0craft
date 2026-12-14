@@ -6,7 +6,8 @@ Stages: ffmpeg decode to mono 44.1 kHz float -> loudness, leading-silence offset
 tempo/beats (Essentia RhythmExtractor2013, cross-checked with librosa) -> key (Essentia,
 edma profile) -> chords (beat-synchronous treble/bass chroma, major/minor templates, Viterbi) ->
 metrical-level check (harmonic rhythm) -> meter and downbeats (chord-change alignment) -> sections (novelty on beat-synchronous features) ->
-notes (Basic Pitch, in its own Python 3.11 environment; skipped if that isn't installed).
+stems (Demucs htdemucs) -> notes per stem (Basic Pitch), both in a Python 3.11 environment
+(skipped if that isn't installed).
 Every estimate carries its confidence and source.
 """
 
@@ -28,7 +29,7 @@ SR = 44100
 TEMPO_AGREE = 0.02  # spec: trackers further apart than 2% flag half/double-time ambiguity
 SILENCE_DB = -50.0  # leading-silence threshold below peak
 ROOT = Path(__file__).resolve().parents[2]
-BASIC_PITCH_PYTHON = Path(os.environ.get("F0CRAFT_BASIC_PITCH_PYTHON", ROOT / ".venv-basic-pitch/bin/python"))
+ML_PYTHON = Path(os.environ.get("F0CRAFT_ML_PYTHON", ROOT / ".venv-ml/bin/python"))  # Demucs + Basic Pitch
 # Basic Pitch 0.4 reports pitch bends one contour bin (1/3 semitone) sharp: a 440 Hz sine
 # comes back as +1, a +33 c sine as +2. Measured; re-check if the model or package changes.
 BP_BEND_OFFSET_BINS = 1
@@ -214,17 +215,9 @@ def metrical_level(x: np.ndarray, tempo: dict, ticks: np.ndarray, chord_list: li
     return tempo, new_ticks, chords(x, new_ticks, tuning_hz)
 
 
-def basic_pitch_notes(path: Path) -> list[dict] | None:
-    """Note transcription by Basic Pitch (ICASSP 2022 model, pitch bends on), run in its own
-    Python 3.11 environment. None if that environment isn't installed."""
-    if not BASIC_PITCH_PYTHON.exists():
-        print(f"basic pitch: {BASIC_PITCH_PYTHON} not found, skipping note transcription", file=sys.stderr)
-        return None
-    worker = Path(__file__).with_name("basic_pitch_worker.py")
-    out = subprocess.run([str(BASIC_PITCH_PYTHON), str(worker), str(path)], check=True,
-                         capture_output=True, text=True).stdout
+def _notes_from_basic_pitch(events: list[dict]) -> list[dict]:
     notes = []
-    for n, ev in enumerate(sorted(json.loads(out), key=lambda e: (e["start"], e["pitch"]))):
+    for n, ev in enumerate(sorted(events, key=lambda e: (e["start"], e["pitch"]))):
         cents = [(b - BP_BEND_OFFSET_BINS) * 100 / 3 for b in ev["bends"]]
         offset = float(np.clip(np.median(cents), -50, 50)) if cents else 0.0
         contour = None
@@ -238,6 +231,24 @@ def basic_pitch_notes(path: Path) -> list[dict] | None:
                       "velocity": int(np.clip(round(127 * amp), 1, 127)), "confidence": amp,
                       "source": "basic_pitch_icassp_2022", "pitch_contour": contour})
     return notes
+
+
+def stem_note_tracks(path: Path) -> list[dict]:
+    """Demucs (htdemucs) stem separation, then Basic Pitch on each pitched, non-silent stem,
+    both run in the Python 3.11 model environment. One UMDS track per stem; none if that
+    environment isn't installed."""
+    if not ML_PYTHON.exists():
+        print(f"stems: {ML_PYTHON} not found, skipping stem separation and note transcription", file=sys.stderr)
+        return []
+    worker = Path(__file__).with_name("transcription_worker.py")
+    run = subprocess.run([str(ML_PYTHON), str(worker), str(path)], capture_output=True, text=True)
+    if run.returncode:
+        raise RuntimeError(f"{worker.name} failed on {path}:\n{run.stderr[-3000:]}")
+    out = run.stdout
+    return [{"track_id": f"demucs_{stem}_basic_pitch", "role": "melody", "instrument": stem,
+             "provenance": "algorithmic", "algorithm": "htdemucs+basic_pitch",
+             "notes": _notes_from_basic_pitch(r["notes"])}
+            for stem, r in json.loads(out).items() if r["notes"] is not None]
 
 
 def meter_downbeats(ticks: np.ndarray, chord_list: list[dict], beat_source: str) -> tuple[dict | None, list[dict], float]:
@@ -307,10 +318,7 @@ def analyze(path: Path) -> UMDSDocument:
                     "provenance": "algorithmic", "algorithm": "f0craft_chroma_viterbi",
                     "sections": sections(x, ticks, duration), "beats": beats, "chords": chord_list, "notes": []}],
     }
-    notes = basic_pitch_notes(path)
-    if notes is not None:
-        doc["tracks"].append({"track_id": "raw_basic_pitch", "role": "melody", "instrument": "full_mix",
-                              "provenance": "algorithmic", "algorithm": "basic_pitch", "notes": notes})
+    doc["tracks"] += stem_note_tracks(path)
     return UMDSDocument.model_validate(doc, strict=False)  # JSON-shaped input; validation still applies
 
 

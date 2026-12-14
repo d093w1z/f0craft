@@ -1,3 +1,5 @@
+# Python 3.11 environment for the model workers (run as subprocesses; see pipeline.py).
 basic-pitch==0.4.0
-numpy<2          # TensorFlow 2.14 is built against NumPy 1
+demucs==4.0.1
+numpy<2          # TensorFlow 2.15 is built against NumPy 1
 setuptools<81    # resampy imports pkg_resources

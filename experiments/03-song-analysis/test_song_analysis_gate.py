@@ -111,8 +111,9 @@ def evaluate(wav: Path, out_dir: Path) -> dict:
         "audio_offset_sec": doc.metadata.audio_offset_sec, "lead_in_true": truth["lead_in_sec"],
         "sections": len(tr.sections),
         # Reported, not gated: the spec's P3 gate has no note criterion. None without Basic Pitch.
+        # All stem tracks pooled: the truth MIDI isn't split by stem. None without the model env.
         "note_f1": note_f1(midi_onsets(wav.with_suffix(".mid")),
-                           [(n.start_sec, n.pitch_midi) for n in doc.tracks[1].notes]) if len(doc.tracks) > 1 else None,
+                           [(n.start_sec, n.pitch_midi) for t in doc.tracks[1:] for n in t.notes]) if len(doc.tracks) > 1 else None,
     }
 
 
