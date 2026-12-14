@@ -58,6 +58,33 @@ def chord_recall(truth: dict, est_chords: list) -> float:
     return float(np.mean(hits))
 
 
+def midi_onsets(mid_path: Path) -> list[tuple[float, int]]:
+    """(onset_sec, pitch) of every note-on in a MIDI file, all channels."""
+    import mido
+
+    t, out = 0.0, []
+    for msg in mido.MidiFile(mid_path):  # iteration yields delta times in seconds
+        t += msg.time
+        if msg.type == "note_on" and msg.velocity > 0:
+            out.append((t, msg.note))
+    return out
+
+
+def note_f1(truth: list[tuple[float, int]], est: list[tuple[float, int]], tol: float = 0.05) -> float:
+    """Onset-only note F1 (mir_eval's onset criterion): same MIDI pitch, onset within tol,
+    each note matched at most once."""
+    if not truth or not est:
+        return 0.0
+    used, hits = set(), 0
+    for t, p in truth:
+        cand = [(abs(e - t), i) for i, (e, q) in enumerate(est) if q == p and i not in used and abs(e - t) <= tol]
+        if cand:
+            used.add(min(cand)[1])
+            hits += 1
+    prec, rec = hits / len(est), hits / len(truth)
+    return 2 * prec * rec / (prec + rec) if hits else 0.0
+
+
 def evaluate(wav: Path, out_dir: Path) -> dict:
     truth = json.loads(wav.with_suffix(".truth.json").read_text())
     doc = pipeline.analyze(wav)
@@ -82,6 +109,9 @@ def evaluate(wav: Path, out_dir: Path) -> dict:
         "meter_true": truth["meter"], "meter_est": g.time_signature.numerator if g.time_signature else None,
         "audio_offset_sec": doc.metadata.audio_offset_sec, "lead_in_true": truth["lead_in_sec"],
         "sections": len(tr.sections),
+        # Reported, not gated: the spec's P3 gate has no note criterion. None without Basic Pitch.
+        "note_f1": note_f1(midi_onsets(wav.with_suffix(".mid")),
+                           [(n.start_sec, n.pitch_midi) for n in doc.tracks[1].notes]) if len(doc.tracks) > 1 else None,
     }
 
 
@@ -106,11 +136,12 @@ def gate(results: list[dict]) -> list[str]:
 
 
 def print_report(results: list[dict]) -> None:
-    print(f"{'song':<10} {'BPM true/est':>14} {'err':>7}  {'chords':>6}  {'key true/est':>16}  {'beats':>5}  meter  offset")
+    print(f"{'song':<10} {'BPM true/est':>14} {'err':>7}  {'chords':>6}  {'key true/est':>16}  {'beats':>5}  meter  offset  notes F1")
     for r in results:
         print(f"{r['name']:<10} {r['bpm_true']:>5}/{r['bpm_est']:>7.2f} {r['bpm_error']:>+7.1%}  {r['chord_recall']:>6.1%}  "
               f"{r['key_true']:>7}/{r['key_est']:<8}{'✓' if r['key_correct'] else '✗'}  {r['beat_recall_70ms']:>5.0%}  "
-              f"{r['meter_est']}/{r['meter_true']}    {r['audio_offset_sec']:.2f}s")
+              f"{r['meter_est']}/{r['meter_true']}    {r['audio_offset_sec']:.2f}s  "
+              + (f"{r['note_f1']:>7.1%}" if r["note_f1"] is not None else "      -"))
     print(f"\nchord accuracy (duration-weighted): {chord_accuracy(results):.1%}")
 
 
@@ -130,6 +161,13 @@ def test_majmin_mapping():
     assert majmin("A:min7") == (9, "min") and majmin("G:7") == (7, "maj") and majmin("C:maj7") == (0, "maj")
     assert majmin("Bbm") == (10, "min") and majmin("F#") == (6, "maj") and majmin("Cmaj7") == (0, "maj")
     assert majmin("N") is None and majmin(None) is None
+
+
+def test_note_f1():
+    truth = [(1.0, 60), (2.0, 64), (3.0, 67)]
+    assert note_f1(truth, truth) == 1.0
+    assert note_f1(truth, [(1.03, 60), (2.0, 65), (3.2, 67)]) == 1 / 3  # one hit; wrong pitch; late
+    assert note_f1(truth, [(1.0, 60), (1.01, 60)]) == 2 * (1 / 2 * 1 / 3) / (1 / 2 + 1 / 3)  # no double match
 
 
 if __name__ == "__main__":
