@@ -20,7 +20,7 @@ def stretch(src: Path, dst: Path, rate: float) -> None:
     """Write src played at `rate` (0.5 = half speed, twice as long) to dst as 48 kHz stereo WAV."""
     if not RATES[0] <= rate <= RATES[1]:
         raise ValueError(f"rate must be {RATES[0]} to {RATES[1]}")
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=dst.parent) as tmp:  # beside dst: the final rename can't cross devices
         wav = Path(tmp) / "in.wav"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-ar", "48000", "-ac", "2", str(wav)],
                        check=True, capture_output=True)
