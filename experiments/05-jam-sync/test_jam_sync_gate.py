@@ -107,34 +107,34 @@ async def run_probe(*args) -> list[dict]:
     return [json.loads(line) for line in out.decode().splitlines()]
 
 
-def pair_midi(sent: list[dict], acks: list[dict]) -> list[float]:
-    """Each note-on with the first paint of that note after it was sent."""
+def pair_midi(sent: list[dict], acks: list[dict]) -> list[float | None]:
+    """Each note-on with the first paint of that note after it was sent; None if never drawn."""
     lat, pool = [], [a for a in acks if a["kind"] == "midi"]
     for s in sent:
         hit = next((a for a in pool if a["note"] == s["note"] and a["painted_epoch_ms"] >= s["sent_epoch_ms"]), None)
         if hit:
             pool.remove(hit)
-            lat.append(hit["painted_epoch_ms"] - s["sent_epoch_ms"])
+        lat.append(hit["painted_epoch_ms"] - s["sent_epoch_ms"] if hit else None)
     return lat
 
 
-def pair_pitch(onsets: list[dict], acks: list[dict]) -> list[float]:
+def pair_pitch(onsets: list[dict], acks: list[dict]) -> list[float | None]:
     """Each tone with the first pitched paint after its onset (and before the next tone),
-    at the right pitch."""
+    at the right pitch; None if never drawn."""
     lat, pool = [], sorted((a for a in acks if a["kind"] == "pitch"), key=lambda a: a["painted_epoch_ms"])
     for i, o in enumerate(onsets):
         end = onsets[i + 1]["onset_epoch_ms"] if i + 1 < len(onsets) else float("inf")
         hit = next((a for a in pool if o["onset_epoch_ms"] <= a["painted_epoch_ms"] < end
                     and a["midi_float"] is not None and abs(a["midi_float"] - o["midi"]) < 0.5), None)
-        if hit:
-            lat.append(hit["painted_epoch_ms"] - o["onset_epoch_ms"])
+        lat.append(hit["painted_epoch_ms"] - o["onset_epoch_ms"] if hit else None)
     return lat
 
 
-def stats(lat: list[float], n: int) -> dict:
+def stats(per_stimulus: list[float | None]) -> dict:
+    lat = [x for x in per_stimulus if x is not None]
     a = np.array(lat) if lat else np.array([np.nan])
-    return {"n": n, "matched": len(lat), "mean_ms": float(np.mean(a)), "p95_ms": float(np.percentile(a, 95)),
-            "max_ms": float(np.max(a))}
+    return {"n": len(per_stimulus), "matched": len(lat), "mean_ms": float(np.mean(a)), "p95_ms": float(np.percentile(a, 95)),
+            "max_ms": float(np.max(a)), "missed": [i for i, x in enumerate(per_stimulus) if x is None]}
 
 
 async def measure(hardware: bool) -> dict:
@@ -161,17 +161,24 @@ async def measure(hardware: bool) -> dict:
                 proc("firefox", "--headless", "--no-remote", "--profile", profile, url,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
             async with websockets.connect(WS) as ws:
-                await asyncio.sleep(4.0)  # browser start, page load, socket open
                 acks: list = []
                 stop = asyncio.Event()
                 listener = asyncio.create_task(collect_acks(ws, stop, acks))
+                # The UI says "ready" when its socket opens; a cold browser start can take a while.
+                for _ in range(300):
+                    if any(a["kind"] == "ready" for a in acks):
+                        break
+                    await asyncio.sleep(0.1)
+                else:
+                    raise RuntimeError("the UI never connected to the engine (headless Firefox)")
+                await asyncio.sleep(0.5)  # first frames drawn
                 sent = await run_probe("midi", 60, 250)
                 onsets = await run_probe("tone", 30, 600)
                 await asyncio.sleep(0.5)
                 stop.set()
                 await listener
-        res["midi"] = stats(pair_midi(sent, acks), len(sent))
-        res["pitch"] = stats(pair_pitch(onsets, acks), len(onsets))
+        res["midi"] = stats(pair_midi(sent, acks))
+        res["pitch"] = stats(pair_pitch(onsets, acks))
 
     if hardware:  # real speaker -> air -> mic, five calibrations: they must agree within ±5 ms
         with proc(ENGINE, stderr=subprocess.DEVNULL):
@@ -207,7 +214,8 @@ def print_report(r: dict) -> None:
     for kind, bound in (("midi", MIDI_MAX_MS), ("pitch", PITCH_MAX_MS)):
         s = r[kind]
         print(f"{kind:<12} {s['matched']}/{s['n']} drawn  mean {s['mean_ms']:5.1f} ms  p95 {s['p95_ms']:5.1f} ms  "
-              f"max {s['max_ms']:5.1f} ms  (bound {bound:.0f} ms)")
+              f"max {s['max_ms']:5.1f} ms  (bound {bound:.0f} ms)"
+              + (f"  never drawn: #{s['missed']}" if s["missed"] else ""))
     if "hardware" in r:
         h = r["hardware"]
         print(f"hardware     runs {[round(x, 1) for x in h['runs_ms']]} ms, range {h['range_ms']} ms, "
@@ -239,11 +247,13 @@ def test_pairing():
     acks = [{"kind": "midi", "note": 67, "painted_epoch_ms": 1262.0}, {"kind": "midi", "note": 60, "painted_epoch_ms": 1011.0},
             {"kind": "midi", "note": 60, "painted_epoch_ms": 990.0}]  # painted before sent: a stale note, ignored
     assert pair_midi(sent, acks) == [11.0, 12.0]
+    assert pair_midi(sent + [{"note": 72, "sent_epoch_ms": 1500.0}], acks)[-1] is None
     onsets = [{"midi": 60, "onset_epoch_ms": 0.0}, {"midi": 72, "onset_epoch_ms": 600.0}]
     acks = [{"kind": "pitch", "midi_float": 72.1, "painted_epoch_ms": 50.0},   # wrong pitch for tone 1
             {"kind": "pitch", "midi_float": 60.05, "painted_epoch_ms": 70.0},
             {"kind": "pitch", "midi_float": 71.9, "painted_epoch_ms": 660.0}]
     assert pair_pitch(onsets, acks) == [70.0, 60.0]
+    assert stats([10.0, None, 20.0])["missed"] == [1]
 
 
 if __name__ == "__main__":

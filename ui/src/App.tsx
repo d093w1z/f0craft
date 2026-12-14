@@ -15,6 +15,11 @@ type Readout = { tab: string; detail: string; cents: string; hz: string; state: 
 
 export default function App() {
   const latest = useRef<Telemetry | null>(null)
+  // Every note seen since the last drawn frame. Telemetry can carry a note-on and its note-off
+  // between two animation frames (a grace note, or a busy browser); latching keeps each note
+  // on screen for at least one frame.
+  type Note = Telemetry['active_midi_notes'][number]
+  const sinceLastFrame = useRef(new Map<string, Note>())
   const scope = useRef<ScopePoint[]>([])
   const keyboardEl = useRef<HTMLCanvasElement>(null)
   const scopeEl = useRef<HTMLCanvasElement>(null)
@@ -29,9 +34,15 @@ export default function App() {
 
   useEffect(() => {
     engine.current = connect({
-      onTelemetry: (t) => (latest.current = t),
+      onTelemetry: (t) => {
+        latest.current = t
+        for (const n of t.active_midi_notes) sinceLastFrame.current.set(`${n.on_sample}:${n.note}`, n)
+      },
       onResult: setResult,
-      onStatus: setConnected,
+      onStatus: (up) => {
+        setConnected(up)
+        if (up && PROBE) engine.current?.send('paint_ack', { kind: 'ready' })
+      },
     })
     return () => engine.current?.close()
   }, [])
@@ -58,7 +69,10 @@ export default function App() {
       }
       const now = t ? t.sample_clock / sr : 0
       if (scopeEl.current) drawScope(scopeEl.current, scope.current, now)
-      if (keyboardEl.current) drawKeyboard(keyboardEl.current, t)
+      for (const n of t?.active_midi_notes ?? []) sinceLastFrame.current.set(`${n.on_sample}:${n.note}`, n)
+      const notes = [...sinceLastFrame.current.values()]  // still held + pressed and released since last frame
+      sinceLastFrame.current.clear()
+      if (keyboardEl.current) drawKeyboard(keyboardEl.current, notes)
 
       const h = a?.pitched ? a.harmonica : null
       const next: Readout = h && a
@@ -77,7 +91,7 @@ export default function App() {
 
       if (PROBE && t) {
         const painted = epochMs()
-        for (const n of t.active_midi_notes) {
+        for (const n of notes) {
           const id = `m${n.on_sample}:${n.note}`
           if (acked.has(id)) continue
           acked.add(id)

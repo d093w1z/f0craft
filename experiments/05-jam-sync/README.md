@@ -23,11 +23,19 @@ python experiments/05-jam-sync/test_jam_sync_gate.py --hardware       # + 5 cali
 | criterion | result | bound |
 |---|---|---|
 | calibration through a known 4800-sample graph delay | measured +4800 exactly, spread 0 | ±5 ms |
-| MIDI note-on → drawn (60 notes) | mean 12.2 ms, p95 17.2 ms | < 30 ms |
-| tone onset → pitch drawn (30 tones) | mean 34.4 ms, p95 43.0 ms | < 100 ms |
+| MIDI note-on → drawn (60 notes) | mean 13.4–14.4 ms, p95 18.4–20.7 ms | < 30 ms |
+| tone onset → pitch drawn (30 tones) | mean 37–42 ms, p95 41.6–51.2 ms | < 100 ms |
+| real hardware: 5 calibrations, C-Media USB headset, earcup on the mic | 35.5–36.8 ms (range 1.3 ms) | ±5 ms |
 
 Hardware calibration (`--hardware`) needs a speaker and mic set up by hand, so it isn't
-part of `pytest`.
+part of `pytest`. On the C-Media headset the measured round trip (about 36 ms) is about 20 ms
+longer than the 16 ms the driver reports. That's the USB device's own buffering, which no
+driver reports, and it's why calibration measures instead of trusting the driver.
+
+The UI latches every note-on that arrives between two animation frames, so even a note
+shorter than one frame is drawn. 100/100 15 ms notes were drawn, with p95 21.9 ms. Before
+the latch, a browser stall longer than a note could drop it from the screen: 1 of 60 notes
+was missed in one gate run.
 
 ## How the gate measures
 

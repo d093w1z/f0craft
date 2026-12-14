@@ -22,10 +22,10 @@ export function fit(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
 const LOW = 21, HIGH = 108
 const isBlack = (n: number) => [1, 3, 6, 8, 10].includes(n % 12)
 
-export function drawKeyboard(canvas: HTMLCanvasElement, t: Telemetry | null) {
+export function drawKeyboard(canvas: HTMLCanvasElement, notes: Telemetry['active_midi_notes']) {
   const ctx = fit(canvas)
   const { width: w, height: h } = canvas.getBoundingClientRect()
-  const held = new Map((t?.active_midi_notes ?? []).map((n) => [n.note, n.velocity]))
+  const held = new Map(notes.map((n) => [n.note, n.velocity]))
   const whites = Array.from({ length: HIGH - LOW + 1 }, (_, i) => LOW + i).filter((n) => !isBlack(n))
   const kw = w / whites.length
   const on = css('--stable')
