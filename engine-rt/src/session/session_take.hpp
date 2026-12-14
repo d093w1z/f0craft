@@ -22,6 +22,7 @@ struct HarpFrame {
     std::uint64_t sample;  // master clock of the frame centre
     float rms_db, freq_hz, midi_float, confidence, cents;  // cents: relative to the resolved reed position
     bool pitched, resolved, ambiguous;
+    bool guided;  // resolved to the tab position the part expects here (guided resolution)
     std::int8_t hole, bend;
     dsp::Breath breath;
     char state[12];

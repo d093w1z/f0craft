@@ -6,7 +6,7 @@ import type { Instrument, Panel, Readout, StudioPart } from './App'
 import Arrangement, { type Beat, type Loop, type PartTrack } from './Arrangement'
 import ImportDoc, { importProgress, importStatus, type Import } from './ImportDoc'
 import { stateColor } from './draw'
-import { profile } from './instrument'
+import { harpExpected, profile } from './instrument'
 import ProgressView from './Progress'
 import { partColor, partSwatch } from './theme'
 import { LessonView, marksOf, ON_TIME_MS, ReportView } from './Review'
@@ -195,10 +195,12 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const play = async () => {
     if (!song) return
     setPlayError('')
+    // Guided resolution: the engine prefers the hole the part expects when a pitch has two.
+    const expected = instrument.kind === 'harmonica' && partRef.current ? harpExpected(partRef.current.notes, instrument.key) : []
     if (target.kind === 'drill') {
       const d = target.drill
       const end = Math.max(...d.track.notes.map((n) => n.start_sec + n.duration_sec))
-      send('start_jam', { duration_sec: end + 60 / d.tempo_bpm, metronome_enabled: true, bpm: d.tempo_bpm, playback_rate: speed,
+      send('start_jam', { duration_sec: end + 60 / d.tempo_bpm, metronome_enabled: true, bpm: d.tempo_bpm, playback_rate: speed, expected,
                           tag: { kind: 'drill', song_id: song.song_id, track_id: d.track.track_id, title: d.title } })
       return
     }
@@ -238,7 +240,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     if (ac.signal.aborted) return
     send('set_mix', partPath ? mixOf(fade) : { recording: 1, part: 1 })
     send('start_jam', { audio_path: path, part_path: partPath, loop_start_sec: loop.from, loop_end_sec: loop.to, loop: repeat && loop.to > 0,
-                        playback_rate: speed, metronome_enabled: click && clickBpm > 0, count_in: countIn && clickBpm > 0, bpm: clickBpm,
+                        playback_rate: speed, metronome_enabled: click && clickBpm > 0, count_in: countIn && clickBpm > 0, bpm: clickBpm, expected,
                         tag: { kind: 'song', song_id: song.song_id, track_id: trackId } })
   }
   // Stop goes back to the start marker; with "stay where stopped" in Setup the marker moves there.

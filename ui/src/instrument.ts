@@ -58,18 +58,39 @@ export function chordName(notes: number[]): string | null {
 
 // The usual tab for a pitch on a Richter harp: an unbent reed if one sounds it (the lowest hole,
 // draw before blow within a hole), else a bend. Null if the harp can't play it without overblows.
-export function harpTabFor(midi: number, key: string): string | null {
+export type HarpSpot = { hole: number; breath: 'blow' | 'draw'; bend: number }  // bend: 0 or -1..-3
+
+// Where a pitch sits on a Richter harp: the natural reed first (draw before blow where both
+// sound it, as players do for 2 draw / 3 blow), else a bend. Null if only an overblow plays it.
+export function harpSpot(midi: number, key: string): HarpSpot | null {
   const off = harpOffset(key)
   for (let i = 0; i < 10; i++) {
-    if (HARP_DRAW[i] + off === midi) return `−${i + 1}`
-    if (HARP_BLOW[i] + off === midi) return `${i + 1}`
+    if (HARP_DRAW[i] + off === midi) return { hole: i + 1, breath: 'draw', bend: 0 }
+    if (HARP_BLOW[i] + off === midi) return { hole: i + 1, breath: 'blow', bend: 0 }
   }
   for (let i = 0; i < 10; i++) {
     const b = HARP_BLOW[i] + off, d = HARP_DRAW[i] + off
-    if (d > b && midi > b && midi < d) return `−${i + 1}${"'".repeat(d - midi)}`
-    if (b > d && midi > d && midi < b) return `${i + 1}${"'".repeat(b - midi)}`
+    if (d > b && midi > b && midi < d) return { hole: i + 1, breath: 'draw', bend: midi - d }
+    if (b > d && midi > d && midi < b) return { hole: i + 1, breath: 'blow', bend: midi - b }
   }
   return null
+}
+
+export function harpTabFor(midi: number, key: string): string | null {
+  const s = harpSpot(midi, key)
+  return s && `${s.breath === 'draw' ? '−' : ''}${s.hole}${"'".repeat(-s.bend)}`
+}
+
+// The tab positions a part expects, for the engine's guided resolution: the note's own
+// harmonica instrument_meta when it has one, else where its pitch sits on the harp.
+export function harpExpected(notes: { pitch_midi: number; start_sec: number; duration_sec: number; instrument_meta?: unknown }[],
+                             key: string) {
+  return notes.flatMap((n) => {
+    const m = n.instrument_meta as { hole?: number; breath?: string; bend_semitones?: number | null } | null | undefined
+    const s = m?.hole && (m.breath === 'blow' || m.breath === 'draw')
+      ? { hole: m.hole, breath: m.breath, bend: m.bend_semitones ?? 0 } : harpSpot(n.pitch_midi, key)
+    return s ? [{ start_sec: n.start_sec, end_sec: n.start_sec + n.duration_sec, ...s }] : []
+  })
 }
 
 // The position nearest the nut for a pitch on a standard-tuned guitar, as [string, fret].

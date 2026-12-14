@@ -37,7 +37,7 @@ const HOLD_MS = 800  // the last note stays up, dimmed, through short gaps (brea
 
 const cents = (c: number) => `${c >= 0 ? '+' : '−'}${Math.abs(c).toFixed(0)} ¢`
 const describeHarp = (h: Harmonica) =>
-  `${h.breath}${h.bend_semitones ? `, ${-h.bend_semitones} semitone bend` : ''}${h.ambiguous ? ' (or the same pitch elsewhere)' : ''}`
+  `${h.breath}${h.bend_semitones ? `, ${-h.bend_semitones} semitone bend` : ''}${h.ambiguous ? h.guided ? ' (the hole the part expects)' : ' (or the same pitch elsewhere)' : ''}`
 const describeGuitar = (midi: number) => {
   const pos = guitarPositions(midi).slice(0, 3).map((p) => {
     const [s, f] = p.split(':')

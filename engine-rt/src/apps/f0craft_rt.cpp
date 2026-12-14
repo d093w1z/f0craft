@@ -58,6 +58,16 @@ struct Shared {
     std::string instrument = "harmonica";  // keyboard | guitar | harmonica | voice | melodic
     std::string key = "C";                 // harmonica key
     bool inst_changed = false;
+    // Guided resolution (spec §3.2): the tab positions the song expects, in song seconds, and the
+    // jam's timeline so the worker maps a frame to song time without touching the engine's jam state.
+    struct Expect { double start, end; dsp::ReedPosition pos; };
+    struct Guide {
+        std::vector<Expect> notes;  // sorted by start
+        std::uint64_t start_sample = 0, loop_start = 0, len = 1;
+        bool loop = false;
+        double rate = 1.0;
+    } guide;
+    bool guide_changed = false;
 };
 
 constexpr int kBursts = 5;
@@ -112,6 +122,8 @@ public:
                     prev_hole_.reset();
                     sh_.inst_changed = false;
                 }
+                if (sh_.guide_changed) guide_ = std::move(sh_.guide), sh_.guide = {}, sh_.guide_changed = false;
+                rtt_ = sh_.cal.state == "done" ? std::uint64_t(sh_.cal.round_trip_samples) : 0;
             }
             if (!origin_) origin_ = next_ = b.first_sample;
             // Keep tracker time == master time: a dropped block (xrun, full queue) becomes
@@ -145,10 +157,12 @@ private:
         if (fr.pitched && kind_ != "harmonica") {
             o.cents = 100.0f * (fr.midi_float - std::round(fr.midi_float));
         } else if (fr.pitched) {
-            const auto res = harp_.resolve(fr.midi_float, {.prev_hole = prev_hole_,
+            const auto want = expected(o.sample);
+            const auto res = harp_.resolve(fr.midi_float, {.expected = want, .prev_hole = prev_hole_,
                                                            .bending_down = st == dsp::PitchState::Bend && classifier_.direction() < 0});
             if (res) {
                 prev_hole_ = res->pos.hole;
+                o.guided = want && want->hole == res->pos.hole && want->breath == res->pos.breath;
                 o.resolved = true, o.ambiguous = res->ambiguous;
                 o.hole = std::int8_t(res->pos.hole), o.bend = std::int8_t(res->pos.bend), o.breath = res->pos.breath;
                 o.cents = float(res->cents_offset);
@@ -159,6 +173,18 @@ private:
         }
         std::strncpy(o.state, state.c_str(), sizeof o.state - 1);
         out_.push(o);  // a full queue drops the frame: the IPC thread only shows the latest anyway
+    }
+
+    // The tab position the song expects at the frame's song time, as the player heard it
+    // (one round trip earlier, as in the IPC thread's aligned_song_time_sec).
+    std::optional<dsp::ReedPosition> expected(std::uint64_t sample) const {
+        const auto& g = guide_;
+        if (g.notes.empty() || sample < g.start_sample + rtt_) return std::nullopt;
+        const auto rel = sample - rtt_ - g.start_sample;
+        const double t = double(g.loop_start + (g.loop ? rel % g.len : std::min(rel, g.len))) / eng_.sample_rate() * g.rate;
+        auto it = std::upper_bound(g.notes.begin(), g.notes.end(), t, [](double v, const Shared::Expect& e) { return v < e.start; });
+        if (it == g.notes.begin() || t >= std::prev(it)->end) return std::nullopt;
+        return std::prev(it)->pos;
     }
 
     // Loopback calibration (spec §3.1): emit a burst at T0, find it in the mic stream at T1.
@@ -229,6 +255,8 @@ private:
     dsp::BendClassifier classifier_;
     dsp::RichterHarmonica harp_{"C"};
     std::optional<int> prev_hole_;
+    Shared::Guide guide_;
+    std::uint64_t rtt_ = 0;
     std::optional<std::uint64_t> origin_;
     std::uint64_t next_ = 0;
     // calibration
@@ -459,6 +487,21 @@ int main(int argc, char** argv) try {
                 jp.beat_offset_sec = params.value("beat_offset_sec", 0.0) / rate;
                 const double count_in = lead && jp.bpm > 0 ? 4 * 60.0 / jp.bpm : 0.0;  // one bar of clicks
                 jp.start_sample = eng->clock() + std::uint64_t((0.1 + count_in) * sr);
+                {
+                    // expected: [{start_sec, end_sec, hole, breath: "blow"|"draw", bend}] in song seconds.
+                    Shared::Guide g{.start_sample = jp.start_sample, .loop_start = jp.loop_start,
+                                    .len = jp.loop_end - jp.loop_start, .loop = jp.loop, .rate = rate};
+                    for (const auto& e : params.value("expected", json::array())) {
+                        const int hole = e.at("hole").get<int>();
+                        if (hole < 1 || hole > 10) return reply(false, "expected hole must be 1 to 10");
+                        const auto breath = e.at("breath").get<std::string>() == "draw" ? dsp::Breath::Draw : dsp::Breath::Blow;
+                        g.notes.push_back({e.at("start_sec").get<double>(), e.at("end_sec").get<double>(),
+                                           {.hole = hole, .breath = breath, .bend = e.value("bend", 0), .midi = 0}});
+                    }
+                    std::sort(g.notes.begin(), g.notes.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
+                    std::lock_guard lk(shared.mu);
+                    shared.guide = std::move(g), shared.guide_changed = true;
+                }
                 eng->stop_jam();
                 finish_recording("stopped");  // a jam restarted without stopping still hands in its take
                 rec.active = true;
@@ -500,6 +543,10 @@ int main(int argc, char** argv) try {
                 reply(true, "");
             } else if (action == "stop_jam") {
                 eng->stop_jam();
+                {
+                    std::lock_guard lk(shared.mu);
+                    shared.guide = {}, shared.guide_changed = true;
+                }
                 finish_recording("stopped");
                 reply(true, "");
             } else if (action == "set_calibration") {
@@ -634,7 +681,8 @@ int main(int argc, char** argv) try {
                   {"cents_offset", q.pitched ? json(q.cents) : json(nullptr)}, {"confidence", q.confidence},
                   {"aligned_song_time_sec", aligned >= 0 ? json(aligned) : json(nullptr)},
                   {"harmonica", q.resolved ? json{{"key", key}, {"hole", q.hole}, {"breath", dsp::to_string(q.breath)},
-                                                  {"bend_semitones", q.bend}, {"state", q.state}, {"ambiguous", q.ambiguous}}
+                                                  {"bend_semitones", q.bend}, {"state", q.state}, {"ambiguous", q.ambiguous},
+                                                  {"guided", q.guided}}
                                            : json(nullptr)}};
         }
         json frame = {

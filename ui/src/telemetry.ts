@@ -7,6 +7,7 @@ export type Harmonica = {
   bend_semitones: number
   state: string // stable | vibrato | bend | bend_hold | transition | unpitched
   ambiguous: boolean
+  guided?: boolean  // resolved to the hole the part expects here
 }
 
 export type AudioDevice = { name: string; ports: string[] }
