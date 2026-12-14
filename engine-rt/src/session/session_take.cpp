@@ -111,4 +111,74 @@ umds::Track harmonica_take(std::span<const HarpFrame> frames, const Timeline& tl
     return track;
 }
 
+umds::Track pitched_take(std::span<const HarpFrame> frames, const Timeline& tl, const std::string& instrument,
+                         std::uint32_t hop, std::size_t min_frames) {
+    umds::Track track{.track_id = "user_take", .role = "user_take", .instrument = instrument,
+                      .provenance = "live_capture", .algorithm = "aubio_yinfast"};
+    std::vector<const HarpFrame*> run;
+
+    auto flush = [&](std::size_t keep_tail) {  // keep_tail: frames already past the note, start the next run
+        std::vector<const HarpFrame*> tail(run.end() - std::ptrdiff_t(keep_tail), run.end());
+        run.resize(run.size() - keep_tail);
+        if (run.size() >= min_frames) {
+            std::vector<float> m;
+            for (auto* f : run) m.push_back(f->midi_float);
+            std::nth_element(m.begin(), m.begin() + m.size() / 2, m.end());
+            const int pitch = int(std::lround(m[m.size() / 2]));
+            std::vector<float> cents;
+            double conf = 0;
+            for (auto* f : run) {
+                cents.push_back((f->midi_float - float(pitch)) * 100.0f);
+                conf += f->confidence;
+            }
+            std::nth_element(cents.begin(), cents.begin() + cents.size() / 2, cents.end());
+            const auto* first = run.front();
+            if (const auto start = song_sec(first->sample, tl); start >= 0) {
+                umds::Note n{.pitch_midi = pitch,
+                             .cents_offset = std::clamp(double(cents[cents.size() / 2]), -50.0, 50.0),
+                             .start_sec = start,
+                             .duration_sec = double(run.back()->sample - first->sample + hop) / tl.sample_rate,
+                             .confidence = conf / double(run.size()),
+                             .source = "f0craft_rt_aubio_yinfast",
+                             .pitch_contour = std::vector<umds::ContourPoint>{},
+                             .instrument_meta = umds::InstrumentMeta{.instrument = instrument}};
+                for (std::size_t i = 0; i < run.size(); i += 4)
+                    n.pitch_contour->push_back({double(run[i]->sample - first->sample) / tl.sample_rate, run[i]->freq_hz,
+                                                (run[i]->midi_float - pitch) * 100.0});
+                track.notes.push_back(std::move(n));
+            }
+        }
+        run = std::move(tail);
+    };
+
+    float anchor = 0;     // the run's note, from its first frames
+    std::size_t away = 0;  // consecutive frames off the anchor
+    for (const auto& f : frames) {
+        if (!f.pitched) continue;
+        if (!run.empty() && f.sample - run.back()->sample > 3 * hop) flush(0), away = 0;
+        if (run.empty()) {
+            run.push_back(&f);
+            anchor = std::round(f.midi_float), away = 0;
+            continue;
+        }
+        float floor_db = f.rms_db;
+        for (std::size_t i = run.size() > 4 ? run.size() - 4 : 0; i < run.size(); ++i) floor_db = std::min(floor_db, run[i]->rms_db);
+        if (run.size() >= min_frames && f.rms_db - floor_db >= 6.0f) {  // re-attack
+            flush(0);
+            run.push_back(&f);
+            anchor = std::round(f.midi_float), away = 0;
+            continue;
+        }
+        run.push_back(&f);
+        away = std::abs(f.midi_float - anchor) > 0.7f ? away + 1 : 0;
+        if (away == 3) {
+            flush(3);
+            anchor = std::round(run.front()->midi_float), away = 0;
+        }
+    }
+    flush(0);
+    renumber(track);
+    return track;
+}
+
 }  // namespace f0craft::session

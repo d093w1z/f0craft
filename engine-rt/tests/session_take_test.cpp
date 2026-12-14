@@ -56,5 +56,25 @@ int main() {
     const auto m = session::midi_take(ev, 80'000, mt);
     assert(m.notes.size() == 1 && m.notes[0].pitch_midi == 64 && m.notes[0].velocity == 90);
     assert(std::abs(m.notes[0].start_sec - 2.25) < 1e-9 && std::abs(m.notes[0].duration_sec - 0.25) < 1e-9);
+    // Any instrument: G3 with vibrato (±40 c), A3 plucked twice (a 9 dB re-attack), a slide up to B3.
+    std::vector<HarpFrame> g;
+    auto pf = [&](std::uint64_t at, float midi, float db) {
+        HarpFrame f{};
+        f.sample = at, f.pitched = true, f.midi_float = midi, f.rms_db = db, f.confidence = 0.9f;
+        f.freq_hz = 440.0f * std::exp2((midi - 69.0f) / 12.0f);
+        return f;
+    };
+    s = 0;
+    for (int i = 0; i < 30; ++i, s += hop) g.push_back(pf(s, 55.0f + 0.4f * float(std::sin(i * 0.8)), -20));
+    for (int i = 0; i < 20; ++i, s += hop) g.push_back(pf(s, 57.05f, -20 - 0.5f * float(i)));  // decaying
+    for (int i = 0; i < 20; ++i, s += hop) g.push_back(pf(s, 57.05f, -21));                    // plucked again
+    for (int i = 0; i < 4; ++i, s += hop) g.push_back(pf(s, 57.5f + 0.4f * float(i), -21));     // slide
+    for (int i = 0; i < 20; ++i, s += hop) g.push_back(pf(s, 58.9f, -21));
+    const auto p = session::pitched_take(g, {.sample_rate = sr, .origin = 0, .loop_start = 0}, "guitar_standard", hop, 10);
+    assert(p.notes.size() == 4);
+    assert(p.notes[0].pitch_midi == 55 && p.notes[1].pitch_midi == 57 && p.notes[2].pitch_midi == 57);
+    assert(p.notes[3].pitch_midi == 59 && std::abs(p.notes[3].cents_offset + 10) < 1);
+    assert(std::abs(p.notes[2].start_sec - 50.0 * hop / sr) < 1e-9);
+    assert(p.notes[0].instrument_meta->instrument == "guitar_standard" && !p.notes[0].instrument_meta->hole);
     std::puts("session_take_test ok");
 }

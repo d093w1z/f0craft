@@ -1,10 +1,10 @@
 // f0craft-rt: live engine (spec §3.1). Three threads:
 //   1. JACK process callback (JackEngine): sample clock, mic/MIDI in, playback/click/burst out.
-//   2. DSP worker: pitch tracking + bend classification + Richter mapping on the mic stream,
-//      and the loopback latency calibrator.
+//   2. DSP worker: pitch tracking + pitch-state classification on the mic stream (+ Richter
+//      hole mapping when the instrument is a harmonica), and the loopback latency calibrator.
 //   3. IPC (main thread): WebSocket server, 60 Hz telemetry, commands, jam transport.
 //
-//   f0craft-rt [--port 9001] [--input JACK_PORT] [--no-connect] [--key C]
+//   f0craft-rt [--port 9001] [--input JACK_PORT] [--no-connect] [--instrument harmonica] [--key C]
 #include "audio/jack_engine.hpp"
 #include "audio/latency_detect.hpp"
 #include "dsp/bend_classifier.hpp"
@@ -25,6 +25,7 @@
 #include <csignal>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -54,17 +55,37 @@ struct Calibration {
 struct Shared {
     std::mutex mu;
     Calibration cal;
-    std::string key = "C";
-    bool key_changed = false;
+    std::string instrument = "harmonica";  // keyboard | guitar | harmonica | voice | melodic
+    std::string key = "C";                 // harmonica key
+    bool inst_changed = false;
 };
 
 constexpr int kBursts = 5;
+
+bool known_instrument(const std::string& k) {
+    return k == "keyboard" || k == "guitar" || k == "harmonica" || k == "voice" || k == "melodic";
+}
+
+// UMDS instrument name of a mic take (core/instruments.py Instrument.name).
+std::string instrument_name(const std::string& kind, const std::string& key) {
+    if (kind == "harmonica") return "harmonica_diatonic_" + key;
+    if (kind == "guitar") return "guitar_standard";
+    return kind;
+}
+
+// The pitch tracker's band per instrument: the harmonica's lowest reed (G harp hole 1, 196 Hz)
+// allows the spec's 180 Hz; a guitar's low E is 82 Hz, a voice can go lower still.
+dsp::PitchConfig pitch_config(const std::string& kind, std::uint32_t sr) {
+    if (kind == "harmonica") return {.sample_rate = sr};
+    const float lo = kind == "melodic" ? 50.0f : 65.0f;
+    return {.sample_rate = sr, .hpf_hz = lo * 0.8f, .band_lo_hz = lo};
+}
 constexpr double kCalWindowSec = 0.5;  // longest round trip we look for
 
 class Worker {
 public:
     Worker(audio::JackEngine& eng, Shared& sh, rt::SpscQueue<PitchOut, 1024>& out)
-        : eng_(eng), sh_(sh), out_(out), tracker_({.sample_rate = eng.sample_rate()}),
+        : eng_(eng), sh_(sh), out_(out), tracker_(std::make_unique<dsp::PitchTracker>(pitch_config("harmonica", eng.sample_rate()))),
           classifier_({.hop_sec = 256.0 / eng.sample_rate()}) {}
 
     std::atomic<bool> calibrate_request{false};
@@ -80,9 +101,13 @@ public:
             }
             {
                 std::lock_guard lk(sh_.mu);
-                if (sh_.key_changed) {
-                    harp_ = dsp::RichterHarmonica(sh_.key);
-                    sh_.key_changed = false;
+                if (sh_.inst_changed) {  // not the RT thread: building the tracker may allocate
+                    if (sh_.instrument != kind_)
+                        tracker_ = std::make_unique<dsp::PitchTracker>(pitch_config(sh_.instrument, eng_.sample_rate()));
+                    kind_ = sh_.instrument;
+                    if (kind_ == "harmonica") harp_ = dsp::RichterHarmonica(sh_.key);
+                    prev_hole_.reset();
+                    sh_.inst_changed = false;
                 }
             }
             if (!origin_) origin_ = next_ = b.first_sample;
@@ -103,7 +128,7 @@ private:
         hop.push_back(x);
         if (hop.size() < 256) return;
         dsp::PitchFrame fr;
-        if (tracker_.process(hop.data(), fr)) publish(fr);
+        if (tracker_->process(hop.data(), fr)) publish(fr);
         hop.clear();
     }
 
@@ -114,7 +139,9 @@ private:
         o.rms_db = fr.rms_db, o.freq_hz = fr.freq_hz, o.midi_float = fr.midi_float, o.confidence = fr.confidence;
         o.pitched = fr.pitched;
         std::string state = dsp::to_string(st);
-        if (fr.pitched) {
+        if (fr.pitched && kind_ != "harmonica") {
+            o.cents = 100.0f * (fr.midi_float - std::round(fr.midi_float));
+        } else if (fr.pitched) {
             const auto res = harp_.resolve(fr.midi_float, {.prev_hole = prev_hole_,
                                                            .bending_down = st == dsp::PitchState::Bend && classifier_.direction() < 0});
             if (res) {
@@ -194,7 +221,8 @@ private:
     audio::JackEngine& eng_;
     Shared& sh_;
     rt::SpscQueue<PitchOut, 1024>& out_;
-    dsp::PitchTracker tracker_;
+    std::unique_ptr<dsp::PitchTracker> tracker_;
+    std::string kind_ = "harmonica";
     dsp::BendClassifier classifier_;
     dsp::RichterHarmonica harp_{"C"};
     std::optional<int> prev_hole_;
@@ -229,6 +257,7 @@ std::vector<float> load_stereo(const std::string& path, std::uint32_t sr) {
 struct Args {
     std::uint16_t port = 9001;
     audio::JackEngine::Options eng;
+    std::string instrument = "harmonica";
     std::string key = "C";
 };
 
@@ -244,7 +273,9 @@ Args parse(int argc, char** argv) {
         else if (s == "--input") a.eng.input_port = next();
         else if (s == "--no-connect") a.eng.connect_audio = false;  // tests wire their own ports
         else if (s == "--key") a.key = next();
-        else throw std::runtime_error("usage: f0craft-rt [--port 9001] [--input JACK_PORT] [--no-connect] [--key C]");
+        else if (s == "--instrument") a.instrument = next();
+        else throw std::runtime_error(
+            "usage: f0craft-rt [--port 9001] [--input JACK_PORT] [--no-connect] [--instrument harmonica] [--key C]");
     }
     return a;
 }
@@ -260,8 +291,10 @@ int main(int argc, char** argv) try {
     auto eng = std::make_unique<audio::JackEngine>(args.eng);  // large inline queues: heap, not stack
     const double sr = eng->sample_rate();
     Shared shared;
+    if (!known_instrument(args.instrument)) throw std::runtime_error("unknown instrument " + args.instrument);
+    shared.instrument = args.instrument;
     shared.key = args.key;
-    shared.key_changed = true;
+    shared.inst_changed = true;
     auto pitch_q = std::make_unique<rt::SpscQueue<PitchOut, 1024>>();
     Worker worker(*eng, shared, *pitch_q);
     std::thread dsp([&] {
@@ -284,7 +317,11 @@ int main(int argc, char** argv) try {
         bool active = false;
         std::uint64_t start_sample = 0;
         double loop_start = 0, loop_end = 0;
-        std::string audio_path;
+        bool loop = false;
+        std::uint64_t length = 0;  // samples per pass
+        double bpm = 0;
+        std::string audio_path;    // "" for a click-only jam (drills)
+        json tag;                  // the client's label for this jam, echoed in session_take
         std::vector<audio::MidiEvent> midi;
         std::vector<PitchOut> frames;
     } rec;
@@ -296,7 +333,7 @@ int main(int argc, char** argv) try {
         return shared.cal;
     };
     // Sends the takes of the jam that just ended, on the song timeline (see session_take.hpp).
-    auto finish_recording = [&] {
+    auto finish_recording = [&](const char* reason) {
         if (!rec.active) return;
         rec.active = false;
         const auto cal = calibration();
@@ -311,21 +348,28 @@ int main(int argc, char** argv) try {
             return session::Timeline{.sample_rate = std::uint32_t(sr), .origin = std::int64_t(rec.start_sample) + comp,
                                      .loop_start = double(loop_start_samples) / sr};
         };
-        std::string key;
+        std::string kind, key;
         {
             std::lock_guard lk(shared.mu);
-            key = shared.key;
+            kind = shared.instrument, key = shared.key;
         }
         json takes = json::object();
         if (!rec.midi.empty())
             takes["midi"] = session::midi_take(rec.midi, eng->clock(), timeline(midi_comp));
-        auto harp = session::harmonica_take(rec.frames, timeline(rtt), key);
-        if (!harp.notes.empty()) takes["harmonica"] = std::move(harp);
+        auto heard = kind == "harmonica" ? session::harmonica_take(rec.frames, timeline(rtt), key)
+                                         : session::pitched_take(rec.frames, timeline(rtt), instrument_name(kind, key));
+        if (!heard.notes.empty()) takes["audio"] = std::move(heard);
+        const double played = (double(eng->clock()) - double(rec.start_sample)) / sr;  // since the region started
+        const double len = double(rec.length) / sr;
         ws.broadcast(json{{"type", "session_take"},
+                          {"reason", reason},  // stopped | finished
+                          {"tag", rec.tag},
+                          {"instrument", {{"kind", kind}, {"key", key}}},
+                          {"passes", played <= 0 ? 0 : rec.loop ? int(std::ceil(played / len)) : 1},
                           {"jam", {{"audio_path", rec.audio_path}, {"loop_start_sec", rec.loop_start},
-                                   {"loop_end_sec", rec.loop_end}, {"playback_rate", 1.0},
+                                   {"loop_end_sec", rec.loop_end}, {"loop", rec.loop}, {"playback_rate", 1.0},
                                    // continuous song time (across loop passes) when playback stopped
-                                   {"end_sec", rec.loop_start + (double(eng->clock()) - double(rec.start_sample)) / sr}}},
+                                   {"end_sec", rec.loop_start + (rec.loop ? played : std::min(played, len))}}},
                           {"compensation_ms", {{"mic", double(rtt) * 1000 / sr}, {"midi", double(midi_comp) * 1000 / sr}}},
                           {"calibrated", cal.state == "done"},
                           {"takes", takes}}
@@ -335,6 +379,8 @@ int main(int argc, char** argv) try {
     };
     auto next_tick = Clock::now();
     const auto tick = std::chrono::microseconds(16'667);
+    auto next_link_check = Clock::now();
+    auto links = eng->links();
 
     auto on_message = [&](std::string_view text) {
         json msg = json::parse(text, nullptr, false);
@@ -349,43 +395,54 @@ int main(int argc, char** argv) try {
                 if (eng->playing()) return reply(false, "stop the jam before calibrating");
                 worker.calibrate_request = true;
                 reply(true, "");
-            } else if (action == "set_harmonica_key") {
+            } else if (action == "set_instrument") {
+                const auto kind = params.value("kind", std::string("harmonica"));
+                const auto key = params.value("key", std::string("C"));
+                if (!known_instrument(kind)) return reply(false, "unknown instrument " + kind);
+                if (kind == "harmonica") dsp::RichterHarmonica check(key);  // throws on an unknown key
+                if (rec.active) return reply(false, "stop the jam before changing instrument");
                 std::lock_guard lk(shared.mu);
-                shared.key = params.at("key").get<std::string>();
-                shared.key_changed = true;
+                shared.instrument = kind, shared.key = key;
+                shared.inst_changed = true;
                 reply(true, "");
             } else if (action == "start_jam") {
                 if (params.value("playback_rate", 1.0) != 1.0)
                     return reply(false, "playback_rate other than 1.0 needs time-stretching (not built yet)");
                 audio::JamParams jp;
-                jp.stereo = load_stereo(params.at("audio_path").get<std::string>(), std::uint32_t(sr));
+                const auto path = params.value("audio_path", std::string());
+                if (!path.empty()) {
+                    jp.stereo = load_stereo(path, std::uint32_t(sr));
+                } else {  // click track only, e.g. a drill: silence of the given length
+                    const double d = params.value("duration_sec", 0.0);
+                    if (d <= 0 || d > 600) return reply(false, "give audio_path, or duration_sec up to 600");
+                    jp.stereo.assign(std::size_t(d * sr) * 2, 0.0f);
+                }
                 const auto frames = jp.stereo.size() / 2;
                 jp.loop_start = std::uint64_t(std::max(0.0, params.value("loop_start_sec", 0.0)) * sr);
                 const double le = params.value("loop_end_sec", 0.0);
                 jp.loop_end = le > 0 ? std::min<std::uint64_t>(std::uint64_t(le * sr), frames) : frames;
                 if (jp.loop_end <= jp.loop_start) return reply(false, "empty loop");
                 if (params.value("metronome_enabled", false)) jp.bpm = params.value("bpm", 0.0);
+                jp.loop = params.value("loop", false);
                 jp.beat_offset_sec = params.value("beat_offset_sec", 0.0);
                 const double count_in = jp.bpm > 0 ? 4 * 60.0 / jp.bpm : 0.0;  // one bar of clicks
                 jp.start_sample = eng->clock() + std::uint64_t((0.1 + count_in) * sr);
-                finish_recording();  // a jam restarted without stopping still hands in its take
+                eng->stop_jam();
+                finish_recording("stopped");  // a jam restarted without stopping still hands in its take
                 rec.active = true;
                 rec.start_sample = jp.start_sample;
                 rec.loop_start = double(jp.loop_start) / sr;
                 rec.loop_end = double(jp.loop_end) / sr;
-                rec.audio_path = params.at("audio_path").get<std::string>();
+                rec.loop = jp.loop;
+                rec.length = jp.loop_end - jp.loop_start;
+                rec.bpm = jp.bpm;
+                rec.audio_path = path;
+                rec.tag = params.value("tag", json(nullptr));
                 eng->start_jam(std::move(jp));
-                {
-                    std::lock_guard lk(shared.mu);
-                    if (params.contains("harmonica_key")) {
-                        shared.key = params["harmonica_key"].get<std::string>();
-                        shared.key_changed = true;
-                    }
-                }
                 reply(true, "");
             } else if (action == "stop_jam") {
                 eng->stop_jam();
-                finish_recording();
+                finish_recording("stopped");
                 reply(true, "");
             } else if (action == "set_calibration") {
                 // A round trip stored earlier for this device (f0craft-api), applied without beeping.
@@ -427,19 +484,44 @@ int main(int argc, char** argv) try {
             was_pitched = p.pitched;
             pitch = p;
         }
+        // A jam that plays once stops itself: after the region, one round trip (the mic hears
+        // the last note that late) and a moment for that note's release.
+        if (rec.active && !rec.loop) {
+            const auto c = calibration();
+            const auto tail = std::uint64_t((c.state == "done" ? c.round_trip_samples : 0) + std::int64_t(0.4 * sr));
+            if (eng->clock() >= rec.start_sample + rec.length + tail) {
+                eng->stop_jam();
+                finish_recording("finished");
+                urgent = true;
+            }
+        }
         const auto now = Clock::now();
+        if (now >= next_link_check) {  // a USB interface that dropped off and came back gets rewired
+            eng->reconnect();
+            links = eng->links();
+            next_link_check = now + std::chrono::seconds(1);
+        }
         if (!urgent && now < next_tick) continue;
         next_tick = std::max(next_tick + tick, now - tick);
         if (!ws.clients()) continue;
 
         const auto clk = eng->clock();
         const Calibration cal = calibration();
-        std::string key;
+        std::string kind, key;
         {
             std::lock_guard lk(shared.mu);
-            key = shared.key;
+            kind = shared.instrument, key = shared.key;
         }
         const double st = eng->song_time(clk);
+        json jam = nullptr;
+        if (rec.active) {
+            const double rel = (double(clk) - double(rec.start_sample)) / sr;  // < 0 while counting in
+            const double len = double(rec.length) / sr;
+            jam = {{"loop", rec.loop}, {"region_start_sec", rec.loop_start}, {"region_end_sec", rec.loop_end},
+                   {"elapsed_sec", rel}, {"pass", rel < 0 ? 0 : rec.loop ? int(rel / len) + 1 : 1},
+                   {"finished", !rec.loop && rel >= len}, {"bpm", rec.bpm}, {"audio_path", rec.audio_path},
+                   {"tag", rec.tag}};
+        }
         const std::string device = eng->input_device();
         json notes = json::array();
         for (int n = 0; n < 128; ++n)
@@ -469,6 +551,10 @@ int main(int argc, char** argv) try {
             {"epoch_us", eng->sample_to_epoch_us(clk)},
             {"song_time_sec", st >= 0 ? json(st) : json(nullptr)},
             {"transport_state", !eng->playing() ? "stopped" : st < 0 ? "count_in" : "playing"},
+            {"jam", jam},
+            {"instrument", {{"kind", kind}, {"key", key}}},
+            {"audio_links", {{"mic", links.mic}, {"outputs", links.outputs}, {"mic_port", links.mic_port},
+                             {"output_port", links.output_port}}},
             {"audio_input", in},
             {"active_midi_notes", notes},
             {"calibration", {{"state", cal.state}, {"source", cal.source}, {"round_trip_samples", cal.round_trip_samples},

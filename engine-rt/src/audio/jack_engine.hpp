@@ -38,6 +38,7 @@ struct JamParams {
     std::vector<float> stereo;        // interleaved L/R at the engine rate
     std::uint64_t start_sample = 0;   // master clock where song time == loop_start
     std::uint64_t loop_start = 0, loop_end = 0;  // song frames; loop_end > loop_start
+    bool loop = false;                // repeat the region; otherwise play it once, then silence
     double bpm = 0;                   // metronome; 0 = off
     double beat_offset_sec = 0;       // song time of a beat (first downbeat)
     float gain = 0.8f;
@@ -74,6 +75,16 @@ public:
     std::string input_device() const;
     std::uint32_t reported_playback_latency() const;
 
+    // What the audio ports are wired to now. A USB device that drops off the bus takes its links
+    // with it; reconnect() (non-RT, call about once a second) wires the hardware again the way
+    // the constructor did, once it is back.
+    struct Links {
+        int mic = 0, outputs = 0;      // connections of the mic port and of out_L
+        std::string mic_port, output_port;
+    };
+    Links links() const;
+    void reconnect();
+
     // Calibration burst (1 kHz, Hann-windowed) starting at master sample `at`.
     void schedule_burst(std::uint64_t at) noexcept { burst_at_.store(at, std::memory_order_release); }
     static constexpr std::uint32_t kBurstLen = 480;  // 10 ms at 48 kHz
@@ -83,7 +94,8 @@ public:
     void start_jam(JamParams p);
     void stop_jam();
     bool playing() const noexcept { return playing_.load(std::memory_order_acquire); }
-    // Song position (seconds) at master sample s, or -1 if stopped or still counting in.
+    // Song position (seconds) at master sample s, or -1 if stopped or still counting in. A jam
+    // that doesn't loop stays at the region's end once it has played through.
     double song_time(std::uint64_t s) const noexcept;
 
     rt::SpscQueue<InputBlock, 256> input;  // ~1.4 s at 256-sample periods
@@ -94,6 +106,7 @@ private:
     int process(jack_nframes_t n) noexcept;
     void render_jam(std::uint64_t t0, float* l, float* r, jack_nframes_t n) noexcept;
 
+    Options opt_;
     jack_client_t* client_ = nullptr;
     jack_port_t *mic_ = nullptr, *out_l_ = nullptr, *out_r_ = nullptr, *midi_in_ = nullptr;
     std::uint32_t sample_rate_ = 0, buffer_size_ = 0;

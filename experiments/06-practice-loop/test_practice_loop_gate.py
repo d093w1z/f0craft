@@ -161,7 +161,8 @@ async def jam_once(wav: Path, duration: float) -> tuple[dict, dict]:
                 await next_msg(ws, lambda m: m["type"] == "telemetry" and m["calibration"]["state"] == "running")
                 cal = (await next_msg(ws, lambda m: m["type"] == "telemetry"
                                       and m["calibration"]["state"] in ("done", "failed")))["calibration"]
-                await command(ws, "start_jam", audio_path=str(wav), harmonica_key="C")
+                await command(ws, "set_instrument", kind="harmonica", key="C")
+                await command(ws, "start_jam", audio_path=str(wav))
                 stop_at = duration - TAIL_SEC / 2
                 await next_msg(ws, lambda m: m["type"] == "telemetry" and (m["song_time_sec"] or 0) >= stop_at,
                                timeout=duration + 10)
@@ -207,7 +208,7 @@ def measure(n_lessons: int, model: str | None) -> dict:
 
             cal, take = asyncio.run(jam_once(wav, duration))
             res["calibration"] = {k: cal[k] for k in ("state", "round_trip_ms", "device_uid", "source")}
-            harp = take["takes"].get("harmonica")
+            harp = take["takes"].get("audio")
             res["take"] = {"notes": len(harp["notes"]) if harp else 0, "calibrated": take["calibrated"],
                            "compensation_ms": take["compensation_ms"]}
             if not harp:

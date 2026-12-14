@@ -41,4 +41,12 @@ umds::Track midi_take(std::span<const audio::MidiEvent> events, std::uint64_t en
 umds::Track harmonica_take(std::span<const HarpFrame> frames, const Timeline& tl, const std::string& key,
                            std::uint32_t hop = 256, std::size_t min_frames = 10);
 
+// Any single-note instrument heard by the mic (guitar lines, voice, violin, ...). A note is a
+// run of pitched frames near one semitone; a new note starts when the pitch stays more than
+// 0.7 semitone away for 3 frames (a vibrato or a scoop doesn't split it), when the level jumps
+// 6 dB within 4 frames (a re-attack of the same note), or after a gap. Pitch is the run's median
+// semitone; cents_offset the median offset from it, within ±50.
+umds::Track pitched_take(std::span<const HarpFrame> frames, const Timeline& tl, const std::string& instrument,
+                         std::uint32_t hop = 256, std::size_t min_frames = 10);
+
 }  // namespace f0craft::session

@@ -33,7 +33,7 @@ std::int64_t realtime_us() {
 
 }  // namespace
 
-JackEngine::JackEngine(Options opt) {
+JackEngine::JackEngine(Options opt) : opt_(opt) {
     // Ask PipeWire for a 256-sample quantum (5.33 ms) unless the user already chose one. The
     // graph runs at the smallest latency any node requests, within the server's min/max.
     setenv("PIPEWIRE_LATENCY", "256/48000", 0);
@@ -57,21 +57,41 @@ JackEngine::JackEngine(Options opt) {
     jack_set_process_callback(client_, &JackEngine::process_cb, this);
     if (jack_activate(client_)) throw std::runtime_error("cannot activate JACK client");
 
+    if (!opt.input_port.empty() && jack_connect(client_, opt.input_port.c_str(), jack_port_name(mic_)))
+        throw std::runtime_error("cannot connect " + opt.input_port + " to the mic input");
+    reconnect();
+}
+
+void JackEngine::reconnect() {
     const char* mic[] = {jack_port_name(mic_)};
     const char* outs[] = {jack_port_name(out_l_), jack_port_name(out_r_)};
-    if (!opt.input_port.empty()) {
-        if (jack_connect(client_, opt.input_port.c_str(), mic[0]))
-            throw std::runtime_error("cannot connect " + opt.input_port + " to the mic input");
-    } else if (opt.connect_audio) {
-        connect_first(client_, JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 1, mic);
+    if (!jack_port_connected(mic_)) {
+        if (!opt_.input_port.empty()) jack_connect(client_, opt_.input_port.c_str(), mic[0]);
+        else if (opt_.connect_audio) connect_first(client_, JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 1, mic);
     }
-    if (opt.connect_audio) connect_first(client_, JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 2, outs);
-    if (opt.connect_midi) {
+    if (opt_.connect_audio && !jack_port_connected(out_l_) && !jack_port_connected(out_r_))
+        connect_first(client_, JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 2, outs);
+    if (opt_.connect_midi) {  // every physical MIDI source, including ones plugged in later
         if (const char** ports = jack_get_ports(client_, nullptr, JACK_DEFAULT_MIDI_TYPE, JackPortIsOutput | JackPortIsPhysical)) {
-            for (int i = 0; ports[i]; ++i) jack_connect(client_, ports[i], jack_port_name(midi_in_));
+            for (int i = 0; ports[i]; ++i)
+                if (!jack_port_connected_to(midi_in_, ports[i])) jack_connect(client_, ports[i], jack_port_name(midi_in_));
             jack_free(ports);
         }
     }
+}
+
+JackEngine::Links JackEngine::links() const {
+    Links l;
+    l.mic = jack_port_connected(mic_), l.outputs = jack_port_connected(out_l_);
+    auto first = [](jack_port_t* p) {
+        const char** c = jack_port_get_connections(p);
+        if (!c) return std::string{};
+        std::string name = c[0];
+        jack_free(c);
+        return name;
+    };
+    l.mic_port = first(mic_), l.output_port = first(out_l_);
+    return l;
 }
 
 JackEngine::~JackEngine() {
@@ -125,7 +145,8 @@ void JackEngine::stop_jam() {
 double JackEngine::song_time(std::uint64_t s) const noexcept {
     if (!playing() || s < jam_.start_sample) return -1;
     const auto len = jam_.loop_end - jam_.loop_start;
-    return double(jam_.loop_start + (s - jam_.start_sample) % len) / sample_rate_;
+    const auto rel = s - jam_.start_sample;
+    return double(jam_.loop_start + (jam_.loop ? rel % len : std::min(rel, len))) / sample_rate_;
 }
 
 int JackEngine::process(jack_nframes_t n) noexcept {
@@ -191,6 +212,7 @@ void JackEngine::render_jam(std::uint64_t t0, float* l, float* r, jack_nframes_t
         const auto t = t0 + i;
         // Before start_sample: count-in (clicks only, aligned to the loop's beat grid).
         const std::int64_t rel = std::int64_t(t) - std::int64_t(j.start_sample);
+        if (!j.loop && rel >= std::int64_t(len)) continue;  // played through: silence until stopped
         const std::uint64_t pos = rel >= 0 ? j.loop_start + std::uint64_t(rel) % len : 0;
         if (rel >= 0 && pos < frames) {
             l[i] += j.gain * j.stereo[2 * pos];
