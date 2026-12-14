@@ -71,6 +71,9 @@ def score(truth: dict, est: dict) -> dict:
     pitched = [r for r in voiced if r["pitched"]]
     octave = [abs(r["err_cents"]) >= 600 for r in pitched]
     report["octave_errors"] = {"frames": len(pitched), "rate": frac(octave), "gate_max": OCTAVE_MAX}
+    # Release tails are where real reeds fool YIN (even harmonics dominate); not a spec gate,
+    # but the octave guard must keep it near zero.
+    report["release_octave_errors"] = frac([abs(r["err_cents"]) >= 600 for r in pitched if r["label"] == "release"])
     silence = [r for r in rows if r["label"] == "silence"]
     report["silence_false_pitched"] = frac([r["pitched"] for r in silence])
 
@@ -147,6 +150,7 @@ def test_scorer_passes_a_perfect_estimate(tmp_path):
 def test_phase2_gate(report):
     print(json.dumps(report, indent=2))
     assert not gate(report), gate(report)
+    assert report["release_octave_errors"] < 0.01, "octave guard is not folding release tails"
 
 
 if __name__ == "__main__":

@@ -151,13 +151,22 @@ def render(seed: int = 7, events=None, key="C", tuning_cents=0.0, gap_sec=0.08):
         weak[i0:i1] = s["weak_fundamental"]
 
     voiced = ~np.isnan(midi)
-    # Per-note amplitude envelope: 15 ms attack, 25 ms release.
+    # Per-note amplitude envelope: 15 ms attack, then a release decaying linearly in dB
+    # (0 to -40 dB over 150 ms, like a real reed). Measured on a real C harp, a note's tail is
+    # dominated by its even harmonics (H2 17-23 dB above H1, H3 down), so it is nearly periodic
+    # at half the period and YIN reads it an octave up 18-21 dB below the note's peak. Here the
+    # odd harmonics fade between -12 and -24 dB of the release.
     env = voiced.astype(float)
+    odd = np.ones(n)  # extra release fade for odd harmonics
+    release = np.zeros(n, bool)
     d = np.diff(voiced.astype(int), prepend=0, append=0)
     for a, b in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)):
-        wa, wr = min(int(0.015 * SR), b - a), min(int(0.025 * SR), b - a)
+        wa, wr = min(int(0.015 * SR), b - a), min(int(0.150 * SR), b - a)
         env[a:a + wa] *= np.linspace(0, 1, wa)
-        env[b - wr:b] *= np.linspace(1, 0, wr)
+        rel_db = np.linspace(0, -40, wr)
+        env[b - wr:b] *= 10 ** (rel_db / 20)
+        odd[b - wr:b] = np.clip((rel_db + 24) / 12, 0, 1) ** 2
+        release[b - wr:b] = True
     env *= gain
 
     f0 = np.where(voiced, A4 * 2 ** ((np.nan_to_num(midi, nan=69.0) - 69) / 12), 0.0)
@@ -166,9 +175,11 @@ def render(seed: int = 7, events=None, key="C", tuning_cents=0.0, gap_sec=0.08):
     for k in range(1, 21):
         amp = 1.0 / k ** 1.1
         if k == 1:
-            amp = np.where(weak, 0.55, 1.0)       # 2nd harmonic louder than the fundamental
+            amp = np.where(weak, 0.55, 1.0)  # 2nd harmonic louder than the fundamental on low draws
         elif k == 2:
             amp = np.where(weak, 1.0, 0.5)
+        if k % 2:
+            amp = amp * odd
         alias = (k * f0 < 16000).astype(float)
         tone += amp * alias * np.sin(k * phase + rng.uniform(0, 2 * np.pi))
     tone /= np.abs(tone).max()
@@ -187,7 +198,7 @@ def render(seed: int = 7, events=None, key="C", tuning_cents=0.0, gap_sec=0.08):
         s = segs[min(si, len(segs) - 1)]
         frames["t"].append(c / SR)
         frames["midi"].append(None if np.isnan(midi[c]) else float(midi[c]))
-        frames["label"].append(s["label"])
+        frames["label"].append("release" if release[c] and s["label"] != "silence" else s["label"])
         frames["hole"].append(s.get("hole"))
         frames["breath"].append(s.get("breath"))
         frames["bend"].append(s.get("bend"))

@@ -54,6 +54,9 @@ struct PitchTracker::Impl {
     std::uint64_t samples = 0;
     std::array<Raw, 3> raw{};
     std::size_t n_raw = 0;
+    // Octave guard state for the current note (reset by an unpitched frame).
+    bool in_note = false;
+    float note_peak_db = 0, last_midi = 0;
 
     ~Impl() {
         if (pitch) del_aubio_pitch(pitch);
@@ -113,6 +116,24 @@ bool PitchTracker::process(const float* hop, PitchFrame& frame) noexcept {
         float v[3] = {m.raw[0].midi, c.midi, m.raw[2].midi};
         std::sort(v, v + 3);
         midi = v[1];
+    }
+
+    // Octave guard: a note's release tail is dominated by H2 (measured on a real harp:
+    // 17-23 dB above H1), so YIN reads it an octave up. Within a note, a jump of a whole
+    // number of octaves while the level is well below the note's peak is folded back; a
+    // deliberate octave leap at playing level passes.
+    if (!c.pitched) {
+        m.in_note = false;
+    } else if (!m.in_note) {
+        m.in_note = true;
+        m.note_peak_db = c.rms_db;
+        m.last_midi = midi;
+    } else {
+        m.note_peak_db = std::max(m.note_peak_db, c.rms_db);
+        const float d = midi - m.last_midi, octaves = std::round(d / 12.0f);
+        if (octaves != 0.0f && std::abs(d - 12.0f * octaves) <= 0.5f && c.rms_db < m.note_peak_db - cfg_.octave_guard_db)
+            midi -= 12.0f * octaves;
+        m.last_midi = midi;
     }
     frame = {c.centre, c.rms_db, c.pitched, c.pitched ? cfg_.tuning_a4_hz * std::exp2((midi - 69.0f) / 12.0f) : 0.0f,
              c.pitched ? midi : 0.0f, c.confidence};

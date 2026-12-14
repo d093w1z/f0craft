@@ -1,6 +1,6 @@
 // Monophonic f0 tracker for harmonica (spec §3.2 signal chain):
 // 80 Hz high-pass -> 180-3800 Hz Butterworth band-pass -> RMS gate -> aubio
-// YIN (2048 frame / 256 hop) -> confidence threshold -> 3-frame median.
+// YIN (2048 frame / 256 hop) -> confidence threshold -> 3-frame median -> octave guard.
 //
 // The spec names yinfft, but aubio 0.4.9's yinfft reports confidence 0 for every
 // f0 below ~1.3 kHz (and reads a 262 Hz sine ~12 cents sharp), which is most of a
@@ -25,6 +25,7 @@ struct PitchConfig {
     float gate_dbfs = -45.0f;      // calibrate to the room/mic noise floor
     float min_confidence = 0.75f;  // periodicity below this = unpitched
     float tuning_a4_hz = 440.0f;
+    float octave_guard_db = 12.0f; // fold octave jumps this far below the note's peak
     const char* method = "yinfast";  // any aubio pitch method: yinfast, yin, yinfft, ...
 };
 
