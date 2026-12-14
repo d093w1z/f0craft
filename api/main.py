@@ -108,6 +108,7 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         if ext not in AUDIO | MIDI | UMDS:
             raise HTTPException(415, f"unsupported file type {ext or '(none)'}: use audio, MIDI or .f0c")
         stored = files / f"{uuid.uuid4().hex}{ext}"  # never the client's name: no path tricks
+        title = title or Path(file.filename or "").stem or None  # the client's name is only ever a title
         with stored.open("wb") as out:
             shutil.copyfileobj(file.file, out)
 

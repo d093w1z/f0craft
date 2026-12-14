@@ -23,6 +23,9 @@ export type AudioInput = {
 
 export type Calibration = {
   state: 'uncalibrated' | 'running' | 'done' | 'failed'
+  source: '' | 'measured' | 'stored'
+  device_uid: string // input@rate/buffer: a stored calibration only applies to the same setup
+  device_name: string
   round_trip_samples: number
   round_trip_ms: number
   spread_ms: number
@@ -45,6 +48,18 @@ export type Telemetry = {
   stats: { buffer_size: number; input_drops: number; midi_drops: number }
 }
 
+// A UMDS track as the engine builds it; the API validates it.
+export type UmdsTrack = { notes: unknown[] } & Record<string, unknown>
+
+// Sent once when a jam stops: what was played, on the song's own timeline.
+export type SessionTake = {
+  type: 'session_take'
+  jam: { audio_path: string; loop_start_sec: number; loop_end_sec: number; playback_rate: number; end_sec: number }
+  compensation_ms: { mic: number; midi: number }
+  calibrated: boolean
+  takes: { midi?: UmdsTrack; harmonica?: UmdsTrack }
+}
+
 export type CommandResult = { type: 'command_result'; action: string; ok: boolean; detail: string }
 
 export const ENGINE_URL = new URLSearchParams(location.search).get('engine') ?? 'ws://127.0.0.1:9001/stream'
@@ -53,6 +68,7 @@ export const ENGINE_URL = new URLSearchParams(location.search).get('engine') ?? 
 export function connect(handlers: {
   onTelemetry: (t: Telemetry) => void
   onResult: (r: CommandResult) => void
+  onTake: (t: SessionTake) => void
   onStatus: (connected: boolean) => void
 }): { send: (action: string, params?: object) => void; close: () => void } {
   let ws: WebSocket | null = null
@@ -70,6 +86,7 @@ export function connect(handlers: {
       const msg = JSON.parse(ev.data)
       if (msg.type === 'telemetry') handlers.onTelemetry(msg)
       else if (msg.type === 'command_result') handlers.onResult(msg)
+      else if (msg.type === 'session_take') handlers.onTake(msg)
     }
   }
   open()

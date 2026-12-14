@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { drawKeyboard, drawScope, scopeValue, stateColor, type ScopePoint, SCOPE_SECONDS } from './draw'
-import { connect, epochMs, type Calibration, type CommandResult, type Harmonica, type Telemetry } from './telemetry'
+import { api } from './api'
+import Practice from './Practice'
+import { connect, epochMs, type Calibration, type CommandResult, type Harmonica, type SessionTake,
+         type Telemetry } from './telemetry'
 
 // ?probe=1: report when each MIDI note-on and pitch onset is drawn, for the latency gate.
 const PROBE = new URLSearchParams(location.search).has('probe')
@@ -31,6 +34,7 @@ export default function App() {
   const [result, setResult] = useState<CommandResult | null>(null)
   const [key, setKey] = useState('C')
   const [jam, setJam] = useState({ audio_path: '', loop_start_sec: 0, loop_end_sec: 0, bpm: 0, metronome_enabled: false })
+  const [take, setTake] = useState<SessionTake | null>(null)
 
   useEffect(() => {
     engine.current = connect({
@@ -39,6 +43,7 @@ export default function App() {
         for (const n of t.active_midi_notes) sinceLastFrame.current.set(`${n.on_sample}:${n.note}`, n)
       },
       onResult: setResult,
+      onTake: setTake,
       onStatus: (up) => {
         setConnected(up)
         if (up && PROBE) engine.current?.send('paint_ack', { kind: 'ready' })
@@ -110,6 +115,26 @@ export default function App() {
   const send = (action: string, params?: object) => engine.current?.send(action, params)
   const cal = panel?.calibration
 
+  // Calibration is kept per audio setup: save a fresh measurement, and reuse a saved one
+  // when the engine starts uncalibrated on the same input, rate and buffer size.
+  const calSynced = useRef('')
+  useEffect(() => {
+    if (!connected) calSynced.current = ''
+    if (!cal || !connected) return
+    const sig = `${cal.device_uid}:${cal.state}:${cal.round_trip_samples}`
+    if (calSynced.current === sig) return
+    calSynced.current = sig
+    const sr = latest.current?.sample_rate ?? 48000
+    if (cal.state === 'done' && cal.source === 'measured')
+      api('/hardware/calibration', { method: 'PUT', json: {
+        device_uid: cal.device_uid, device_name: cal.device_name, sample_rate: sr,
+        buffer_size: panel!.stats.buffer_size, input_latency_offset_ms: cal.round_trip_ms } }).catch(() => {})
+    else if (cal.state === 'uncalibrated')
+      api<{ input_latency_offset_ms: number }>(`/hardware/calibration?device_uid=${encodeURIComponent(cal.device_uid)}`)
+        .then((p) => send('set_calibration', { round_trip_samples: Math.round(p.input_latency_offset_ms * sr / 1000) }),
+              () => {})  // none stored for this setup yet
+  }, [cal, connected])
+
   return (
     <main>
       <header>
@@ -179,6 +204,9 @@ export default function App() {
           </div>
           {result && !result.ok && <p className="error">{result.action.replace('_', ' ')}: {result.detail}</p>}
         </div>
+
+        <Practice take={take} harpKey={key} onSong={(song) => song && setJam((j) => ({
+          ...j, audio_path: song.audio_path ?? '', bpm: song.bpm ? Math.round(song.bpm) : j.bpm, loop_start_sec: 0, loop_end_sec: 0 }))} />
       </section>
     </main>
   )
@@ -195,7 +223,9 @@ function CalibrationView({ cal }: { cal?: Calibration }) {
     <>
       <p className="big">{cal.round_trip_ms.toFixed(1)} ms</p>
       <p className="muted">
-        Round trip, {cal.bursts_detected} of 5 beeps heard, spread {cal.spread_ms.toFixed(1)} ms.
+        {cal.source === 'stored'
+          ? <>Round trip saved earlier for {cal.device_name}. Calibrate again if you changed the setup.</>
+          : <>Round trip, {cal.bursts_detected} of 5 beeps heard, spread {cal.spread_ms.toFixed(1)} ms.</>}{' '}
         The driver reports {cal.reported_ms.toFixed(1)} ms.
       </p>
     </>

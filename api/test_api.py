@@ -144,3 +144,12 @@ def test_cors_only_for_localhost(client):
     assert ok.headers.get("access-control-allow-origin") == "http://localhost:5173"
     bad = api.options("/api/v1/songs", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"})
     assert "access-control-allow-origin" not in bad.headers
+
+
+def test_title_defaults_to_the_uploaded_name(client):
+    api, tmp = client
+    mid = tmp / "x.mid"
+    write_midi(mid, MELODY)
+    with mid.open("rb") as f:
+        song_id = api.post("/api/v1/songs/import", files={"file": ("Blues in A.mid", f)}).json()["song_id"]
+    assert api.get(f"/api/v1/songs/{song_id}").json()["metadata"]["title"] == "Blues in A"
