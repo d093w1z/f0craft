@@ -269,7 +269,7 @@ canvas { display: block; }
 .browser { background: var(--surface-panel); border-right: 1px solid var(--border-subtle); overflow-y: auto; display: grid; gap: 12px;
            align-content: start; padding-bottom: 14px; min-height: 0; }
 .pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px 0 14px; }
-.browser-closed .pane-head { padding: 8px 6px; }
+.browser-closed .pane-head { padding: 8px 6px; flex-direction: column; }
 .browser-closed .pane-head h2 { display: none; }
 .songs { list-style: none; margin: 0; padding: 0 6px; display: grid; gap: 1px; }
 .song { display: grid; gap: 1px; width: 100%; text-align: left; padding: 6px 10px; border-radius: 4px; }
@@ -277,9 +277,10 @@ canvas { display: block; }
 .song.on { background: var(--surface-raised); box-shadow: inset 3px 0 0 var(--accent-select); }
 .song-title { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .song .muted { font-size: 0.92rem; }
-.import { margin: 0 14px; display: block; position: relative; border: 1px dashed var(--control-border); border-radius: 4px; padding: 7px 12px;
-          color: var(--text-primary); text-align: center; cursor: pointer; }
-.import:hover { background: oklch(from var(--surface-panel) calc(l + 0.04) c h); }
+.pane-head .import { margin-left: auto; position: relative; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; }
+.pane-head .import > span { font-weight: 700; }
+.browser-closed .pane-head .import { margin-left: 0; order: 2; padding-inline: 10px; }
+.import.disabled { opacity: 0.5; pointer-events: none; }
 .import:focus-within { outline: 2px solid var(--accent-select); }
 .import input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
 

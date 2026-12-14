@@ -397,6 +397,7 @@ int main(int argc, char** argv) try {
     const auto tick = std::chrono::microseconds(16'667);
     auto next_link_check = Clock::now();
     auto links = eng->links();
+    json devices = {{"inputs", json::array()}, {"outputs", json::array()}};  // refreshed with the links
 
     auto on_message = [&](std::string_view text) {
         json msg = json::parse(text, nullptr, false);
@@ -467,6 +468,26 @@ int main(int argc, char** argv) try {
                 rec.tag = params.value("tag", json(nullptr));
                 eng->start_jam(std::move(jp));
                 reply(true, "");
+            } else if (action == "set_audio_devices") {
+                // The mic's capture port and the playback device; "" = the first physical one.
+                const auto in = params.value("input", std::string()), out = params.value("output", std::string());
+                auto has = [&](bool capture, auto match) {
+                    for (const auto& d : eng->devices(capture)) if (match(d)) return true;
+                    return false;
+                };
+                if (!in.empty() && !has(true, [&](const auto& d) { return std::find(d.ports.begin(), d.ports.end(), in) != d.ports.end(); }))
+                    return reply(false, "no input called " + in);
+                if (!out.empty() && !has(false, [&](const auto& d) { return d.name == out; }))
+                    return reply(false, "no output called " + out);
+                if (calibration().state == "running") return reply(false, "wait for the calibration to finish");
+                const bool new_mic = in != eng->options().input_port;
+                eng->use_audio(in, out);
+                links = eng->links();
+                if (new_mic) {  // another device has another round trip: the UI loads the one stored for it
+                    std::lock_guard lk(shared.mu);
+                    shared.cal = {};
+                }
+                reply(true, "");
             } else if (action == "set_mix") {
                 const float a = params.value("recording", 1.0f), b = params.value("part", 1.0f);
                 if (!(a >= 0 && a <= 1 && b >= 0 && b <= 1)) return reply(false, "recording and part are 0 to 1");
@@ -531,6 +552,9 @@ int main(int argc, char** argv) try {
         if (now >= next_link_check) {  // a USB interface that dropped off and came back gets rewired
             eng->reconnect();
             links = eng->links();
+            devices = {{"inputs", json::array()}, {"outputs", json::array()}};
+            for (const auto& d : eng->devices(true)) devices["inputs"].push_back({{"name", d.name}, {"ports", d.ports}});
+            for (const auto& d : eng->devices(false)) devices["outputs"].push_back({{"name", d.name}, {"ports", d.ports}});
             next_link_check = now + std::chrono::seconds(1);
         }
         if (!urgent && now < next_tick) continue;
@@ -592,7 +616,9 @@ int main(int argc, char** argv) try {
             {"jam", jam},
             {"instrument", {{"kind", kind}, {"key", key}}},
             {"audio_links", {{"mic", links.mic}, {"outputs", links.outputs}, {"mic_port", links.mic_port},
-                             {"output_port", links.output_port}}},
+                             {"output_port", links.output_port}, {"input_choice", eng->options().input_port},
+                             {"output_choice", eng->options().output_device}}},
+            {"audio_devices", devices},
             {"audio_input", in},
             {"active_midi_notes", notes},
             {"calibration", {{"state", cal.state}, {"source", cal.source}, {"round_trip_samples", cal.round_trip_samples},

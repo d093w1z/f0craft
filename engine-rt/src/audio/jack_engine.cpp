@@ -70,8 +70,15 @@ void JackEngine::reconnect() {
         if (!opt_.input_port.empty()) jack_connect(client_, opt_.input_port.c_str(), mic[0]);
         else if (opt_.connect_audio) connect_first(client_, JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 1, mic);
     }
-    if (opt_.connect_audio && !jack_port_connected(out_l_) && !jack_port_connected(out_r_))
-        connect_first(client_, JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 2, outs);
+    if (opt_.connect_audio && !jack_port_connected(out_l_) && !jack_port_connected(out_r_)) {
+        if (opt_.output_device.empty()) connect_first(client_, JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 2, outs);
+        else
+            for (const auto& d : devices(false))
+                if (d.name == opt_.output_device && !d.ports.empty()) {  // a mono device gets both sides
+                    jack_connect(client_, outs[0], d.ports[0].c_str());
+                    jack_connect(client_, outs[1], d.ports[d.ports.size() > 1 ? 1 : 0].c_str());
+                }
+    }
     if (opt_.connect_midi) {  // every physical MIDI source, including ones plugged in later
         if (const char** ports = jack_get_ports(client_, nullptr, JACK_DEFAULT_MIDI_TYPE, JackPortIsOutput | JackPortIsPhysical)) {
             for (int i = 0; ports[i]; ++i)
@@ -79,6 +86,27 @@ void JackEngine::reconnect() {
             jack_free(ports);
         }
     }
+}
+
+std::vector<JackEngine::Device> JackEngine::devices(bool capture) const {
+    std::vector<Device> out;
+    const char** ports = jack_get_ports(client_, nullptr, JACK_DEFAULT_AUDIO_TYPE,
+                                        (capture ? JackPortIsOutput : JackPortIsInput) | JackPortIsPhysical);
+    if (!ports) return out;
+    for (int i = 0; ports[i]; ++i) {
+        const std::string port = ports[i], name = port.substr(0, port.find(':'));
+        if (out.empty() || out.back().name != name) out.push_back({name, {}});
+        out.back().ports.push_back(port);
+    }
+    jack_free(ports);
+    return out;
+}
+
+void JackEngine::use_audio(const std::string& input_port, const std::string& output_device) {
+    if (input_port != opt_.input_port) jack_port_disconnect(client_, mic_);
+    if (output_device != opt_.output_device) jack_port_disconnect(client_, out_l_), jack_port_disconnect(client_, out_r_);
+    opt_.input_port = input_port, opt_.output_device = output_device;
+    reconnect();
 }
 
 JackEngine::Links JackEngine::links() const {

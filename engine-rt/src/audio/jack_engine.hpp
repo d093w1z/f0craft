@@ -55,6 +55,7 @@ public:
     struct Options {
         std::string name = "f0craft-rt";
         std::string input_port;      // connect mic from this port; empty = first physical capture
+        std::string output_device;   // play to this device's first two ports; empty = first physical playback
         bool connect_audio = true;   // auto-wire mic and outputs to the hardware (input_port still applies)
         bool connect_midi = true;    // every physical MIDI capture port
     };
@@ -95,6 +96,14 @@ public:
     };
     Links links() const;
     void reconnect();
+
+    // Physical audio devices (JACK clients) and their ports: capture ports feed the mic input,
+    // playback devices take out_L/out_R. Non-RT.
+    struct Device { std::string name; std::vector<std::string> ports; };
+    std::vector<Device> devices(bool capture) const;
+    // Rewire to a capture port and a playback device ("" = the first physical one, as at start). Non-RT.
+    void use_audio(const std::string& input_port, const std::string& output_device);
+    const Options& options() const noexcept { return opt_; }
 
     // Calibration burst (1 kHz, Hann-windowed) starting at master sample `at`.
     void schedule_burst(std::uint64_t at) noexcept { burst_at_.store(at, std::memory_order_release); }

@@ -9,6 +9,8 @@ export type Harmonica = {
   ambiguous: boolean
 }
 
+export type AudioDevice = { name: string; ports: string[] }
+
 export type AudioInput = {
   sample_index: number
   rms_db: number
@@ -72,7 +74,9 @@ export type Telemetry = {
   transport_state: 'stopped' | 'count_in' | 'playing'
   jam: Jam | null
   instrument: { kind: InstrumentKind; key: string }
-  audio_links: { mic: number; outputs: number; mic_port: string; output_port: string }
+  audio_links: { mic: number; outputs: number; mic_port: string; output_port: string
+                 input_choice?: string; output_choice?: string }  // chosen in Setup; '' = the first one found
+  audio_devices?: { inputs: AudioDevice[]; outputs: AudioDevice[] }  // physical devices and their JACK ports
   audio_input: AudioInput | null
   active_midi_notes: { note: number; velocity: number; held_ms: number; on_sample: number; song_time_sec: number | null }[]
   calibration: Calibration

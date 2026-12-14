@@ -7,7 +7,7 @@ import { Palette, toast, Toasts, useCommands } from './commands'
 import { Value } from './Value'
 import Studio from './Studio'
 import { currentTheme, setTheme, setUiScale, THEMES, uiScale, type ThemeName } from './theme'
-import { connect, epochMs, jamSongTime, type Calibration, type CommandResult, type Harmonica, type InstrumentKind,
+import { connect, epochMs, jamSongTime, type AudioDevice, type Calibration, type CommandResult, type Harmonica, type InstrumentKind,
          type SessionTake, type Telemetry } from './telemetry'
 
 export type StudioPart = { track_id: string; notes: { pitch_midi: number; start_sec: number; duration_sec: number }[] } | null
@@ -22,7 +22,7 @@ const MAP_LABEL: Partial<Record<InstrumentKind, string>> = {
 }
 
 export type Instrument = { kind: InstrumentKind; key: string }
-export type Panel = Pick<Telemetry, 'calibration' | 'transport_state' | 'song_time_sec' | 'stats' | 'jam' | 'audio_links' | 'sample_rate'>
+export type Panel = Pick<Telemetry, 'calibration' | 'transport_state' | 'song_time_sec' | 'stats' | 'jam' | 'audio_links' | 'audio_devices' | 'sample_rate'>
 
 const saved = (): Instrument => {
   try {
@@ -46,6 +46,17 @@ const describeGuitar = (midi: number) => {
   return pos.length ? pos.join(', or ') : 'below the low E string'
 }
 const portLabel = (port: string) => port.split(':')[0]
+// A capture port as a person would name it: the device, and the channel when it has several.
+const CHANNEL: Record<string, string> = { FL: 'left', FR: 'right', MONO: 'mono' }
+const inputLabel = (port: string, devices: AudioDevice[]) => {
+  const [dev, p = ''] = port.split(':')
+  const ch = p.replace(/^capture_/, '')
+  return (devices.find((d) => d.name === dev)?.ports.length ?? 2) > 1 ? `${dev}, ${CHANNEL[ch] ?? ch.replace(/^AUX(\d+)$/, (_, n) => `channel ${+n + 1}`)}` : dev
+}
+type AudioChoice = { input: string; output: string }
+const savedAudio = (): AudioChoice => {
+  try { return { input: '', output: '', ...JSON.parse(localStorage.getItem('f0craft.audio') ?? '{}') } } catch { return { input: '', output: '' } }
+}
 
 function readoutFor(inst: Instrument, t: Telemetry | null, held: number[]): Readout {
   if (inst.kind === 'keyboard') {
@@ -119,6 +130,8 @@ export default function App() {
       onStatus: (up) => {
         setConnected(up)
         if (up) engine.current?.send('set_instrument', inst.current)  // a restarted engine follows the UI's choice
+        const audio = savedAudio()
+        if (up && (audio.input || audio.output)) engine.current?.send('set_audio_devices', audio)  // and the devices chosen in Setup
         if (up && PROBE) engine.current?.send('paint_ack', { kind: 'ready' })
       },
     })
@@ -192,7 +205,7 @@ export default function App() {
       if (t && performance.now() - lastPanel > 100) {
         lastPanel = performance.now()
         setPanel({ calibration: t.calibration, transport_state: t.transport_state, song_time_sec: t.song_time_sec,
-                   stats: t.stats, jam: t.jam, audio_links: t.audio_links, sample_rate: t.sample_rate })
+                   stats: t.stats, jam: t.jam, audio_links: t.audio_links, audio_devices: t.audio_devices, sample_rate: t.sample_rate })
       }
 
       if (PROBE && t) {
@@ -244,6 +257,16 @@ export default function App() {
     if (lastOutput.current && output && output !== lastOutput.current) toast(`Now playing to ${portLabel(output)}`)
     lastOutput.current = output || lastOutput.current
   }, [output])
+
+  useEffect(() => {
+    if (result?.action === 'set_audio_devices' && !result.ok) toast(`Could not switch the audio device: ${result.detail}`)
+  }, [result])
+  const chooseAudio = (change: Partial<AudioChoice>) => {
+    const next = { input: links?.input_choice ?? '', output: links?.output_choice ?? '', ...change }
+    localStorage.setItem('f0craft.audio', JSON.stringify(next))
+    send('set_audio_devices', next)
+  }
+  const inputs = panel?.audio_devices?.inputs ?? [], outputs = panel?.audio_devices?.outputs ?? []
 
   const muted = !!panel?.stats.output_muted
   useEffect(() => {
@@ -344,8 +367,24 @@ export default function App() {
           <h2>Audio and MIDI</h2>
           <dl className="facts">
             <div><dt>Engine</dt><dd>{connected ? 'f0craft-rt connected' : 'Waiting for f0craft-rt on port 9001'}</dd></div>
-            {links && <div><dt>Microphone</dt><dd>{links.mic ? portLabel(links.mic_port) : <span className="error">not connected</span>}</dd></div>}
-            {links && <div><dt>Output</dt><dd>{links.outputs ? portLabel(links.output_port) : <span className="error">not connected</span>}</dd></div>}
+            {links && <div><dt>Microphone</dt><dd>
+              <select value={links.input_choice ?? ''} disabled={busy || cal?.state === 'running'} aria-label="Microphone"
+                onChange={(e) => chooseAudio({ input: e.target.value })}>
+                <option value="">Automatic{links.mic && !links.input_choice ? `: ${inputLabel(links.mic_port, inputs)}` : ''}</option>
+                {inputs.flatMap((d) => d.ports.map((p) => <option key={p} value={p}>{inputLabel(p, inputs)}</option>))}
+                {links.input_choice && !inputs.some((d) => d.ports.includes(links.input_choice!)) &&
+                  <option value={links.input_choice}>{inputLabel(links.input_choice, inputs)} (unplugged)</option>}
+              </select>
+              {!links.mic && <span className="error"> not connected</span>}</dd></div>}
+            {links && <div><dt>Output</dt><dd>
+              <select value={links.output_choice ?? ''} disabled={busy} aria-label="Output"
+                onChange={(e) => chooseAudio({ output: e.target.value })}>
+                <option value="">Automatic{links.outputs && !links.output_choice ? `: ${portLabel(links.output_port)}` : ''}</option>
+                {outputs.map((d) => <option key={d.name} value={d.name}>{d.name}</option>)}
+                {links.output_choice && !outputs.some((d) => d.name === links.output_choice) &&
+                  <option value={links.output_choice}>{links.output_choice} (unplugged)</option>}
+              </select>
+              {!links.outputs && <span className="error"> not connected</span>}</dd></div>}
             {panel && <div><dt>Buffer</dt><dd>{panel.stats.buffer_size} samples, {(panel.stats.buffer_size / panel.sample_rate * 1000).toFixed(1)} ms</dd></div>}
             {panel?.stats.limited_periods !== undefined && <div><dt>Output guard</dt><dd>
               {muted ? <span className="error">muted: the mix went invalid</span>
