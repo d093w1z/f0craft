@@ -1,0 +1,100 @@
+{
+  "schema_version": "1.0.0",
+  "generator": "f0craft-core",
+  "song_id": "6f1c2a3e-8b4d-4c5e-9f7a-1b2c3d4e5f60",
+  "metadata": {
+    "title": "Autumn Leaves",
+    "artist": "Joseph Kosma",
+    "duration_sec": 180.5,
+    "source_type": "audio_file",
+    "source_uri": "/library/audio/autumn_leaves.flac",
+    "sample_rate": 48000,
+    "audio_offset_sec": 0.042,
+    "tuning_a4_hz": 440.0
+  },
+  "global_analysis": {
+    "tempo": {
+      "bpm": 120.0,
+      "confidence": 0.94,
+      "source": "essentia_rhythm_extractor_2013"
+    },
+    "key": {
+      "root": "G",
+      "mode": "minor",
+      "confidence": 0.89,
+      "source": "essentia_key_edma"
+    },
+    "time_signature": {
+      "numerator": 4,
+      "denominator": 4,
+      "confidence": 0.98,
+      "source": "manual_override"
+    }
+  },
+  "tracks": [
+    {
+      "track_id": "track_melody_01",
+      "role": "melody",
+      "instrument": "harmonica_diatonic_C",
+      "provenance": "human_verified",
+      "sections": [
+        {
+          "section_id": "sec_01",
+          "label": "intro",
+          "start_sec": 0.0,
+          "end_sec": 15.2,
+          "confidence": 0.82,
+          "source": "essentia_scluster"
+        }
+      ],
+      "beats": [
+        {
+          "time_sec": 0.5,
+          "beat_number": 1,
+          "is_downbeat": true,
+          "confidence": 0.96,
+          "source": "librosa_beat_track"
+        }
+      ],
+      "chords": [
+        {
+          "chord_id": "ch_01",
+          "symbol": "Cm7",
+          "root": "C",
+          "quality": "min7",
+          "bass": "C",
+          "start_sec": 15.2,
+          "end_sec": 17.2,
+          "confidence": 0.88,
+          "source": "chordino_nnls",
+          "alternatives": [
+            { "symbol": "Eb6", "confidence": 0.61, "source": "chordino_nnls" }
+          ]
+        }
+      ],
+      "notes": [
+        {
+          "note_id": "n_0001",
+          "pitch_midi": 69,
+          "cents_offset": -18.5,
+          "start_sec": 15.25,
+          "duration_sec": 0.65,
+          "velocity": 84,
+          "confidence": 0.91,
+          "source": "mic_yinfft",
+          "pitch_contour": [
+            { "t_offset_sec": 0.0, "freq_hz": 440.0, "cents": 0.0 },
+            { "t_offset_sec": 0.3, "freq_hz": 415.3, "cents": -100.0 }
+          ],
+          "instrument_meta": {
+            "instrument": "harmonica_diatonic_C",
+            "hole": 3,
+            "breath": "draw",
+            "bend_semitones": -1,
+            "articulation": "smooth_bend"
+          }
+        }
+      ]
+    }
+  ]
+}
