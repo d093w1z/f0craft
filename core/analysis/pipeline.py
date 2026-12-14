@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -311,23 +312,34 @@ def _notes_from_basic_pitch(events: list[dict]) -> list[dict]:
     return notes
 
 
-def stem_note_tracks(path: Path, stem_dir: Path | None = None) -> list[dict]:
+def stem_note_tracks(path: Path, stem_dir: Path | None = None,
+                     report: Callable[[str, float], None] = lambda stage, f: None) -> list[dict]:
     """Demucs (htdemucs) stem separation, then Basic Pitch on each pitched, non-silent stem,
     both run in the Python 3.11 model environment. One UMDS track per stem; none if that
-    environment isn't installed. With stem_dir, the stems' audio is left there as STEM.wav."""
+    environment isn't installed. With stem_dir, the stems' audio is left there as STEM.wav.
+    The worker's progress lines are passed to report(stage, fraction of that stage)."""
     if not ML_PYTHON.exists():
         print(f"stems: {ML_PYTHON} not found, skipping stem separation and note transcription", file=sys.stderr)
         return []
     worker = Path(__file__).with_name("transcription_worker.py")
-    run = subprocess.run([str(ML_PYTHON), str(worker), str(path), *([str(stem_dir)] if stem_dir else [])],
-                         capture_output=True, text=True)
-    if run.returncode:
-        raise RuntimeError(f"{worker.name} failed on {path}:\n{run.stderr[-3000:]}")
-    out = run.stdout
+    with tempfile.TemporaryFile("w+") as out:  # a file, not a pipe: stderr is read while it runs
+        run = subprocess.Popen([str(ML_PYTHON), str(worker), str(path), *([str(stem_dir)] if stem_dir else [])],
+                               stdout=out, stderr=subprocess.PIPE, text=True)
+        log = []
+        for line in run.stderr:
+            if line.startswith("@progress "):
+                _, stage, f = line.split()
+                report(stage, float(f))
+            else:
+                log.append(line)
+        if run.wait():
+            raise RuntimeError(f"{worker.name} failed on {path}:\n{''.join(log)[-3000:]}")
+        out.seek(0)
+        result = json.load(out)
     return [{"track_id": f"demucs_{stem}_basic_pitch", "role": "melody", "instrument": stem,
              "provenance": "algorithmic", "algorithm": "htdemucs+basic_pitch",
              "notes": _notes_from_basic_pitch(r["notes"])}
-            for stem, r in json.loads(out).items() if r["notes"] is not None]
+            for stem, r in result.items() if r["notes"] is not None]
 
 
 def harmonic_stems(stem_dir: Path) -> np.ndarray | None:
@@ -391,14 +403,30 @@ def sections(x: np.ndarray, ticks: np.ndarray, duration: float) -> list[dict]:
             for i, (a, b, c) in enumerate(zip(bounds[:-1], bounds[1:], conf))]
 
 
-def analyze(path: Path) -> UMDSDocument:
+# Where each stage starts in an import's overall progress, 0..1; separation is most of the time.
+STAGES = {"reading": 0.0, "tempo": 0.04, "separating": 0.08, "transcribing_bass": 0.62, "transcribing_other": 0.7,
+          "transcribing_vocals": 0.8, "chords": 0.9, "done": 1.0}
+
+
+def analyze(path: Path, report: Callable[[str, float], None] = lambda stage, f: None) -> UMDSDocument:
+    """The song's UMDS document. report(stage, overall fraction 0..1) is called as it goes."""
+    names = list(STAGES)
+
+    def at(stage: str, f: float = 0.0) -> None:
+        a = STAGES[stage]
+        b = STAGES[names[names.index(stage) + 1]] if stage != "done" else 1.0
+        report(stage, round(a + (b - a) * f, 3))
+
+    at("reading")
     x, info = decode(path)
     duration = len(x) / SR
     lufs, offset, tuning_hz = loudness_offset_tuning(x)
+    at("tempo")
     tempo, ticks = tempo_beats(x)
     with tempfile.TemporaryDirectory() as stem_dir:
-        stem_tracks = stem_note_tracks(path, Path(stem_dir))
+        stem_tracks = stem_note_tracks(path, Path(stem_dir), lambda stage, f: at(stage, f) if stage in STAGES else None)
         harmonic = harmonic_stems(Path(stem_dir))
+    at("chords")
     h = x if harmonic is None else harmonic[:len(x)]
     tempo, ticks = metrical_level(h, tempo, ticks, tuning_hz)
     chord_list = find_chords(h, ticks, tuning_hz)
@@ -417,6 +445,7 @@ def analyze(path: Path) -> UMDSDocument:
                     "sections": sections(x, ticks, duration), "beats": beats, "chords": chord_list, "notes": []}],
     }
     doc["tracks"] += stem_tracks
+    at("done")
     return UMDSDocument.model_validate(doc, strict=False)  # JSON-shaped input; validation still applies
 
 

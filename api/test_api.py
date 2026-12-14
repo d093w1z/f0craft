@@ -127,20 +127,50 @@ def test_rejects_bad_uploads(client):
 
 
 def test_audio_import_runs_as_a_job(client, monkeypatch):
-    api, _ = client
+    import threading
+
+    api, tmp = client
     from core.schema.umds import load
     import core.analysis.pipeline as pipeline
 
-    monkeypatch.setattr(pipeline, "analyze", lambda path: load(SPEC_EXAMPLE))
+    go = threading.Event()
+
+    def analyze(path, report):
+        report("separating", 0.3)
+        go.wait(5)
+        return load(SPEC_EXAMPLE)
+
+    monkeypatch.setattr(pipeline, "analyze", analyze)
     r = api.post("/api/v1/songs/import", files={"file": ("song.wav", b"RIFF....")}, data={"title": "Renamed"})
     assert r.status_code == 202
+    job_id = r.json()["job_id"]
+    for _ in range(50):  # while it runs: its stage and progress, and it is listed as active
+        job = api.get(f"/api/v1/jobs/{job_id}").json()
+        if job["progress"] is not None:
+            break
+        time.sleep(0.05)
+    assert (job["state"], job["stage"], job["progress"], job["filename"]) == ("running", "separating", 0.3, "song.wav")
+    assert [j["job_id"] for j in api.get("/api/v1/jobs").json()] == [job_id]
+
+    go.set()
     for _ in range(50):
-        job = api.get(f"/api/v1/jobs/{r.json()['job_id']}").json()
+        job = api.get(f"/api/v1/jobs/{job_id}").json()
         if job["state"] in ("done", "failed"):
             break
         time.sleep(0.05)
     assert job["state"] == "done", job
     assert api.get(f"/api/v1/songs/{job['song_id']}").json()["metadata"]["title"] == "Renamed"
+    assert api.get("/api/v1/jobs").json() == []
+
+
+def test_a_restart_fails_unfinished_imports(client):
+    api, tmp = client
+    with sqlite3.connect(tmp / "f0craft.sqlite") as c:
+        c.execute("INSERT INTO import_jobs (job_id, filename, state, created_at) VALUES ('j', 'a.mp3', 'running', 'x')")
+    assert [j["job_id"] for j in api.get("/api/v1/jobs").json()] == ["j"]
+    restarted = TestClient(create_app(tmp, tutor=fake_tutor))
+    assert restarted.get("/api/v1/jobs/j").json()["error"].startswith("Interrupted")
+    assert restarted.get("/api/v1/jobs").json() == []
 
 
 def test_calibration_store(client):

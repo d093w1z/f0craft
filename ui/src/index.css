@@ -279,3 +279,23 @@ li.take { grid-template-columns: 1fr; }
   .arrangement { min-height: 70vh; }
 }
 @media (prefers-reduced-motion: reduce) { .tab, .heard-note, .drill-sheet span { transition: none; } }
+
+/* --- a song being imported, as its own document ------------------------------------------- */
+.import-doc { margin: 48px auto; width: min(560px, 90%); display: grid; gap: 14px; align-content: start; }
+.import-doc h2 { font-size: 1.6rem; margin: 0; overflow-wrap: anywhere; }
+.import-doc p { margin: 0; }
+.import-doc button { justify-self: start; }
+.import-bar, .mini-bar { display: block; height: 8px; border-radius: 4px; background: var(--deep); overflow: hidden; }
+.import-bar span, .mini-bar span { display: block; height: 100%; background: var(--stable); transition: width 0.6s ease-out; }
+.mini-bar { height: 3px; margin-top: 4px; }
+.import-stages { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 8px; color: var(--muted); }
+.import-stages li { display: flex; align-items: center; gap: 10px; }
+.import-stages li::before { content: ''; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--lane); flex: none; }
+.import-stages li.done { color: var(--ink); }
+.import-stages li.done::before { background: var(--stable); border-color: var(--stable); }
+.import-stages li.now { color: var(--ink); font-weight: 700; }
+.import-stages li.now::before { border-color: var(--stable); animation: pulse 1.2s ease-in-out infinite; }
+.import-stages li.failed { color: var(--bend); }
+.import-stages li.failed::before { border-color: var(--bend); background: var(--bend); }
+@keyframes pulse { 50% { background: var(--stable); } }
+@media (prefers-reduced-motion: reduce) { .import-stages li.now::before { animation: none; background: var(--stable); } .import-bar span { transition: none; } }

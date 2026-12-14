@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS import_jobs (
     job_id TEXT PRIMARY KEY,
     filename TEXT NOT NULL,
     state TEXT NOT NULL,          -- queued | running | done | failed
+    stage TEXT,                   -- while running: the analysis stage (core.analysis.pipeline.STAGES)
+    progress REAL,                -- while running: 0..1 overall
     song_id TEXT,
     error TEXT,
     created_at TEXT NOT NULL,
@@ -106,6 +108,10 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.executescript(SCHEMA)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(import_jobs)")}
+    for col in ("stage TEXT", "progress REAL"):  # libraries made before import progress existed
+        if col.split()[0] not in have:
+            conn.execute(f"ALTER TABLE import_jobs ADD COLUMN {col}")
     return conn
 
 

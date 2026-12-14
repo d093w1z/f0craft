@@ -12,6 +12,8 @@ GATE_DB under its own usual level are dropped. A voice sings one note at a time,
 vocal stem a note mostly covered by a stronger one (a harmonic, a backing double) is dropped. Each note: start/end seconds, MIDI pitch, mean frame activation
 (0..1) and per-frame pitch bends in 1/3-semitone bins. With STEM_DIR, each stem is also written
 there as STEM.wav (44.1 kHz stereo, 16-bit), for chord recognition on the harmonic parts.
+Progress goes to stderr as lines "@progress STAGE FRACTION" (separating 0..1, then
+transcribing STEM), among the model libraries' own output.
 Standard library + the model packages only: this file must not import project code.
 """
 
@@ -41,10 +43,28 @@ def decode_stereo(path: str) -> np.ndarray:
     return np.frombuffer(raw, dtype=np.float32).reshape(-1, 2).T.copy()
 
 
+def report(stage: str, fraction: float) -> None:
+    print(f"@progress {stage} {fraction:.3f}", file=sys.__stderr__, flush=True)
+
+
+class _Steps:
+    """Stands in for the tqdm module inside demucs.apply: demucs 4.0.1 has no progress callback,
+    only a tqdm bar over its segments; this reports the same steps instead of drawing a bar."""
+    @staticmethod
+    def tqdm(items, **_):
+        items = list(items)
+        for i, item in enumerate(items):
+            yield item
+            report("separating", (i + 1) / len(items))
+
+
 def separate(x: np.ndarray) -> dict[str, np.ndarray]:
+    import demucs.apply
     import torch
     from demucs.apply import apply_model
     from demucs.pretrained import get_model
+
+    demucs.apply.tqdm = _Steps  # ponytail: tied to demucs 4.0.1's internals; use its callback once released
 
     model = get_model("htdemucs").eval()
     wav = torch.from_numpy(x)
@@ -52,12 +72,12 @@ def separate(x: np.ndarray) -> dict[str, np.ndarray]:
     wav = (wav - ref.mean()) / (ref.std() + 1e-8)  # demucs' own normalisation, undone below
     with torch.no_grad():
         try:
-            out = apply_model(model, wav[None], device="cuda" if torch.cuda.is_available() else "cpu", progress=False)
+            out = apply_model(model, wav[None], device="cuda" if torch.cuda.is_available() else "cpu", progress=True)
         except RuntimeError as e:  # CUDA out of memory (the GPU is shared): same model on the CPU, ~10x slower
             print(f"demucs: GPU failed ({type(e).__name__}), separating on CPU", file=sys.stderr)
             model.cpu()
             torch.cuda.empty_cache()
-            out = apply_model(model, wav[None], device="cpu", progress=False)
+            out = apply_model(model, wav[None], device="cpu", progress=True)
     out = out[0] * (ref.std() + 1e-8) + ref.mean()
     return {name: out[i].cpu().numpy() for i, name in enumerate(model.sources)}
 
@@ -97,6 +117,7 @@ def one_at_a_time(events: list) -> list:
 
 def main() -> None:
     x = decode_stereo(sys.argv[1])
+    report("separating", 0.0)
     with contextlib.redirect_stdout(sys.stderr):  # model libraries print progress; stdout carries the JSON
         stems = separate(x)
         if len(sys.argv) > 2:
@@ -112,6 +133,7 @@ def main() -> None:
                 level = rms_db(audio) - mix_db
                 notes = None
                 if name in PITCHED and level > SILENT_STEM_DB:
+                    report(f"transcribing_{name}", 0.0)
                     wav = Path(tmp) / f"{name}.wav"
                     sf.write(wav, audio.T, SR, subtype="FLOAT")
                     _, _, events = predict(wav, model)

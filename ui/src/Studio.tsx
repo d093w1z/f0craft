@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { api, type Drill, type Job, type Lesson, type Report, type SessionRow, type Song } from './api'
 import type { Instrument, Panel, Readout, StudioPart } from './App'
 import Arrangement, { type Beat, type Loop, type PartTrack } from './Arrangement'
+import ImportDoc, { importProgress, importStatus, type Import } from './ImportDoc'
 import { stateColor } from './draw'
 import { profile } from './instrument'
 import ProgressView from './Progress'
@@ -62,7 +63,9 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const [part, setPart] = useState<PartTrack | null>(null)
   const [partVersion, setPartVersion] = useState(0)  // bumped after an edit is saved
   const [audioPath, setAudioPath] = useState('')
-  const [importing, setImporting] = useState('')
+  const [imports, setImports] = useState<Import[]>([])
+  const [openImport, setOpenImport] = useState('')  // the key of the import shown instead of a song
+  const [now, setNow] = useState(() => Date.now())  // for the imports' elapsed time
   const [target, setTarget] = useState<Target>({ kind: 'song' })
   const [history, setHistory] = useState<SessionRow[]>([])
   const [pending, setPending] = useState<Pending[]>([])
@@ -76,7 +79,8 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const [dockOpen, setDockOpen] = useState(true)
   const [browserOpen, setBrowserOpen] = useState(true)
 
-  const song = songs?.find((s) => s.song_id === songId) ?? null
+  const song = openImport ? null : songs?.find((s) => s.song_id === songId) ?? null
+  const shownImport = imports.find((i) => i.key === openImport) ?? null
   const parts = song?.tracks.filter((t) => t.role !== 'user_take' && !isDrill(t.track_id) && t.notes > 0) ?? []
   const prof = profile(instrument.kind)
   const playing = !!panel && panel.transport_state !== 'stopped'
@@ -249,27 +253,58 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     return () => window.removeEventListener('keydown', onKey)
   }, [hidden])
 
+  // --- imports: each opens as its own document, with the analysis' progress, until it's a song --
+  const editImport = (key: string, change: Partial<Import>) =>
+    setImports((list) => list.map((i) => (i.key === key ? { ...i, ...change } : i)))
+  const openSong = (id: string) => { setOpenImport(''); setSongId(id) }
+
+  useEffect(() => {  // imports still running in the API, e.g. after a reload
+    api<Job[]>('/jobs').then((jobs) => setImports((list) => [...list, ...jobs.filter((j) => !list.some((i) => i.key === j.job_id))
+      .map((j) => ({ key: j.job_id, filename: j.filename, job: j, error: '', started: Date.parse(j.created_at) }))]), () => {})
+  }, [])
+
+  const running = imports.filter((i) => i.job && (i.job.state === 'queued' || i.job.state === 'running'))
+  useEffect(() => {
+    if (!running.length) return
+    const t = setInterval(async () => {
+      setNow(Date.now())
+      for (const i of running) {
+        const job = await api<Job>(`/jobs/${i.job!.job_id}`).catch(() => null)
+        if (!job) continue
+        if (job.state === 'done') {
+          setImports((list) => list.filter((x) => x.key !== i.key))
+          await load()
+          setOpenImport((open) => {
+            if (open === i.key) setSongId(job.song_id!)
+            return open === i.key ? '' : open
+          })
+        } else editImport(i.key, { job, error: job.state === 'failed' ? job.error ?? 'The analysis failed.' : '' })
+      }
+    }, 1000)
+    return () => clearInterval(t)
+  }, [running.map((i) => i.key).join()])
+
   const upload = async (file: File) => {
     const form = new FormData()
     form.append('file', file)
-    if (song && /\.(mid|midi)$/i.test(file.name)) form.append('song_id', song.song_id)  // add parts to this song
-    setImporting(`Importing ${file.name}…`)
+    const attach = song && /\.(mid|midi)$/i.test(file.name)  // a MIDI file adds parts to the open song
+    if (attach) form.append('song_id', song.song_id)
+    const key = `upload-${Date.now()}`
+    if (!attach) {
+      setImports((list) => [...list, { key, filename: file.name, job: null, error: '', started: Date.now() }])
+      setOpenImport(key)
+      setNow(Date.now())
+    }
     try {
       const r = await api<{ song_id?: string; job_id?: string }>('/songs/import', { method: 'POST', body: form })
-      let id = r.song_id
-      if (r.job_id) {
-        setImporting(`Analysing ${file.name}: separating instruments, finding chords and transcribing. A few minutes.`)
-        for (;;) {
-          await new Promise((ok) => setTimeout(ok, 2000))
-          const job = await api<Job>(`/jobs/${r.job_id}`)
-          if (job.state === 'failed') throw new Error(job.error ?? 'analysis failed')
-          if (job.state === 'done') { id = job.song_id!; break }
-        }
-      }
-      setImporting('')
-      await load(id)
+      if (r.job_id) return editImport(key, { job: { job_id: r.job_id, filename: file.name, state: 'queued', song_id: null,
+                                                  error: null, stage: null, progress: 0, created_at: new Date().toISOString() } })
+      setImports((list) => list.filter((x) => x.key !== key))
+      await load()
+      openSong(r.song_id!)
     } catch (e) {
-      setImporting(`Import failed: ${(e as Error).message}`)
+      if (attach) setPlayError(`Could not add ${file.name}: ${(e as Error).message}`)
+      else editImport(key, { error: (e as Error).message })
     }
   }
 
@@ -318,10 +353,20 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
           {browserOpen && <>
             {apiError ? <p className="error pad">{apiError}</p> : (
               <ul className="songs">
+                {imports.map((i) => (
+                  <li key={i.key}>
+                    <button className={`song importing${i.key === openImport ? ' on' : ''}`} aria-current={i.key === openImport}
+                      disabled={playing} onClick={() => setOpenImport(i.key)}>
+                      <span className="song-title">{i.filename}</span>
+                      <span className={i.error ? 'error' : 'muted'}>{importStatus(i)}</span>
+                      {!i.error && <span className="mini-bar"><span style={{ width: `${importProgress(i) * 100}%` }} /></span>}
+                    </button>
+                  </li>
+                ))}
                 {songs?.map((s) => (
                   <li key={s.song_id}>
-                    <button className={`song${s.song_id === songId ? ' on' : ''}`} aria-current={s.song_id === songId}
-                      disabled={playing} onClick={() => setSongId(s.song_id)}>
+                    <button className={`song${song?.song_id === s.song_id ? ' on' : ''}`} aria-current={song?.song_id === s.song_id}
+                      disabled={playing} onClick={() => openSong(s.song_id)}>
                       <span className="song-title">{s.title}</span>
                       <span className="muted">{[s.musical_key, s.bpm ? `${Math.round(s.bpm)} BPM` : null,
                         s.audio_path ? 'recording' : 'MIDI'].filter(Boolean).join(', ')}</span>
@@ -333,7 +378,6 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
             )}
             <label className="import">Import a song<input type="file" accept="audio/*,.mid,.midi,.f0c,.json" disabled={playing}
               onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) upload(f) }} /></label>
-            {importing && <p className={`pad ${importing.startsWith('Import failed') ? 'error' : 'muted'}`} role="status">{importing}</p>}
             {song && doc && <SongFacts doc={doc} lanes={lanes} />}
             {song && !song.audio_path && !drill && (
               <label className="pad">No recording: Play plays the part with a simple synth. A backing track to use instead (optional)
@@ -344,7 +388,12 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
         </aside>
 
         <div className="center">
-          {song && shown ? (
+          {shownImport ? (
+            <ImportDoc imp={shownImport} now={now} onClose={() => {
+              setImports((list) => list.filter((x) => x.key !== shownImport.key))
+              setOpenImport('')
+            }} />
+          ) : song && shown ? (
             <Arrangement songId={song.song_id} part={shown} readOnly={!!drill} partLabel={drill ? drill.title : partName(shown)}
               bpm={drill ? drill.tempo_bpm : song.bpm} beats={drill ? [] : lanes?.beats ?? []}
               duration={drill ? 0 : doc?.metadata.duration_sec ?? 0} instrument={instrument} hasAudio={!drill && !!song.audio_path}
@@ -369,7 +418,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
         </div>
       </div>
 
-      <section className="dock" aria-label="Takes, coach and progress">
+      <section className="dock" aria-label="Takes, coach and progress" hidden={!!shownImport}>
         <div className="tabs" role="tablist">
           {([['takes', `Takes${history.length ? ` (${history.length})` : ''}`], ['coach', 'Coach'], ['progress', 'Progress']] as const).map(([k, name]) => (
             <button key={k} role="tab" aria-selected={dock === k} className={`tab${dock === k ? ' on' : ''}`}

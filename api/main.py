@@ -3,7 +3,8 @@
     python -m api.main            # http://127.0.0.1:8000, data in $F0CRAFT_DATA (~/.local/share/f0craft)
 
 Additions to the spec's endpoint table, needed by the practice loop:
-GET /api/v1/songs (library), GET /api/v1/jobs/{id} (audio analysis progress),
+GET /api/v1/songs (library), GET /api/v1/jobs (imports being analysed),
+GET /api/v1/jobs/{id} (audio analysis progress),
 GET /api/v1/lessons/{id}, GET /api/v1/hardware/calibration?device_uid=..., and import with
 a song_id form field to attach a MIDI file's tracks to an existing song (e.g. a melody
 reference for an analysed recording).
@@ -17,6 +18,7 @@ import os
 import shutil
 import subprocess
 import uuid
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
@@ -75,7 +77,9 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
     files = data / "files"
     files.mkdir(parents=True, exist_ok=True)
     db_path = data / "f0craft.sqlite"
-    db.connect(db_path).close()
+    with closing(db.connect(db_path)) as c:  # an analysis cut off by a restart won't finish
+        c.execute("UPDATE import_jobs SET state='failed', error='Interrupted: f0craft-api was restarted. Import the file again.',"
+                  " finished_at=? WHERE state IN ('queued', 'running')", (db.now(),))
     jobs = ThreadPoolExecutor(max_workers=1)  # analysis is GPU/CPU heavy: one at a time
     if tutor is None:
         from core.tutor.lesson import make_lesson as tutor
@@ -97,15 +101,18 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         c = db.connect(db_path)
         try:
             c.execute("UPDATE import_jobs SET state='running' WHERE job_id=?", (job_id,))
-            doc = analyze(path)
+            doc = analyze(path, lambda stage, f: c.execute(
+                "UPDATE import_jobs SET stage=?, progress=? WHERE job_id=?", (stage, f, job_id)))
             if title:
                 doc = doc.model_copy(update={"metadata": doc.metadata.model_copy(update={"title": title})})
             song_id = db.put_document(c, doc, str(path))
             c.execute("UPDATE import_jobs SET state='done', song_id=?, finished_at=? WHERE job_id=?",
                       (song_id, db.now(), job_id))
         except Exception as e:  # reported through GET /jobs/{id}
+            error = ("ffmpeg could not read this file as audio." if isinstance(e, subprocess.CalledProcessError)
+                     and Path(str(e.cmd[0])).name in ("ffmpeg", "ffprobe") else f"{type(e).__name__}: {e}")
             c.execute("UPDATE import_jobs SET state='failed', error=?, finished_at=? WHERE job_id=?",
-                      (f"{type(e).__name__}: {e}"[:2000], db.now(), job_id))
+                      (error[:2000], db.now(), job_id))
         finally:
             c.close()
 
@@ -147,6 +154,12 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         jobs.submit(run_import, job_id, stored, title)
         response.status_code = 202
         return {"job_id": job_id, "state": "queued"}
+
+    @app.get("/api/v1/jobs")
+    def active_jobs(c=Depends(conn)):
+        """Imports still being analysed, oldest first: the UI shows them after a reload."""
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM import_jobs WHERE state IN ('queued', 'running') ORDER BY created_at")]
 
     @app.get("/api/v1/jobs/{job_id}")
     def get_job(job_id: str, c=Depends(conn)):
