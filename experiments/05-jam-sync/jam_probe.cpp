@@ -46,6 +46,10 @@ std::string rt(const char* port) {
     return std::string(name && *name ? name : "f0craft-rt") + ":" + port;
 }
 
+// One of this client's own ports, under the name JACK actually gave it (a second probe
+// running at the same time gets a suffixed name).
+std::string own(jack_client_t* c, const char* port) { return std::string(jack_get_client_name(c)) + ":" + port; }
+
 void must_connect(jack_client_t* c, const std::string& from, const std::string& to) {
     if (int e = jack_connect(c, from.c_str(), to.c_str()); e && e != EEXIST)
         throw std::runtime_error("cannot connect " + from + " -> " + to);
@@ -78,8 +82,8 @@ void run_delay(std::size_t d) {
     s.out = jack_port_register(s.c, "out", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
     jack_set_process_callback(s.c, delay_cb, &s);
     jack_activate(s.c);
-    must_connect(s.c, rt("out_L"), "f0craft-delay:in");
-    must_connect(s.c, "f0craft-delay:out", rt("mic"));
+    must_connect(s.c, rt("out_L"), own(s.c, "in"));
+    must_connect(s.c, own(s.c, "out"), rt("mic"));
     std::printf("{\"kind\":\"delay\",\"samples\":%zu}\n", d);
     std::fflush(stdout);
     while (!g_stop) std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -189,7 +193,7 @@ void run_tone(int count, int interval_ms) {
     s->out = jack_port_register(s->c, "out", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
     jack_set_process_callback(s->c, tone_cb, s.get());
     jack_activate(s->c);
-    must_connect(s->c, "f0craft-tone:out", rt("mic"));
+    must_connect(s->c, own(s->c, "out"), rt("mic"));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));  // let the graph settle
     s->armed = true;
     while (!s->done && !g_stop) std::this_thread::sleep_for(std::chrono::milliseconds(20));
