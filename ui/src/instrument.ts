@@ -55,3 +55,38 @@ export function chordName(notes: number[]): string | null {
   }
   return null
 }
+
+// The usual tab for a pitch on a Richter harp: an unbent reed if one sounds it (the lowest hole,
+// draw before blow within a hole), else a bend. Null if the harp can't play it without overblows.
+export function harpTabFor(midi: number, key: string): string | null {
+  const off = harpOffset(key)
+  for (let i = 0; i < 10; i++) {
+    if (HARP_DRAW[i] + off === midi) return `−${i + 1}`
+    if (HARP_BLOW[i] + off === midi) return `${i + 1}`
+  }
+  for (let i = 0; i < 10; i++) {
+    const b = HARP_BLOW[i] + off, d = HARP_DRAW[i] + off
+    if (d > b && midi > b && midi < d) return `−${i + 1}${"'".repeat(d - midi)}`
+    if (b > d && midi > d && midi < b) return `${i + 1}${"'".repeat(b - midi)}`
+  }
+  return null
+}
+
+// The position nearest the nut for a pitch on a standard-tuned guitar, as [string, fret].
+export function guitarSpot(midi: number): [number, number] | null {
+  let best: [number, number] | null = null
+  GUITAR.forEach((open, i) => {
+    const f = midi - open
+    if (f >= 0 && f <= GUITAR_FRETS && (!best || f < best[1])) best = [i + 1, f]
+  })
+  return best
+}
+
+// A chord symbol as UMDS wants it: "Am7/G" -> root A, quality min7, bass G. Null if unreadable.
+export function parseChord(symbol: string): { root: string; quality: string; bass: string | null } | null {
+  const m = symbol.trim().match(/^([A-G][#b]?)([^/]*)(?:\/([A-G][#b]?))?$/)
+  if (!m) return null
+  const rest = m[2]
+  const quality = rest === '' ? 'maj' : rest === 'm' ? 'min' : /^m(?!aj)/.test(rest) ? `min${rest.slice(1)}` : rest
+  return { root: m[1], quality, bass: m[3] ?? null }
+}

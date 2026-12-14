@@ -131,3 +131,9 @@ li.take { grid-template-columns: 1fr; }
   .scope { min-height: 240px; }
 }
 @media (prefers-reduced-motion: reduce) { .tab { transition: none; } }
+
+.editor { display: grid; gap: 8px; }
+.editor .row { align-items: center; }
+.timeline { overflow-x: auto; background: var(--bg); border-radius: 4px; }
+.timeline:focus-visible { outline: 2px solid var(--vibrato); }
+.timeline canvas { display: block; touch-action: none; }

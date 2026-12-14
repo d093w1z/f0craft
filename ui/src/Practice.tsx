@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { api, type Drill, type DrillNote, type Job, type Lesson, type Report, type SessionRow, type Song, type Summary } from './api'
 import type { Instrument, Panel } from './App'
+import Editor, { type PartTrack } from './Editor'
 import { noteName, profile } from './instrument'
 import type { CommandResult, JamTag, SessionTake, Telemetry } from './telemetry'
 
@@ -33,7 +34,10 @@ export default function Practice({ connected, panel, latest, instrument, send, t
   const [section, setSection] = useState({ from: 0, to: 0, repeat: false, click: false, bpm: 0 })
   const [speed, setSpeed] = useState(1)  // playback rate, pitch kept: 0.5 = half speed
   const [preparing, setPreparing] = useState('')
-  const [partNotes, setPartNotes] = useState<DrillNote[]>([])  // the part played along with, for live timing
+  const [part, setPart] = useState<PartTrack | null>(null)  // the part played along with, in full
+  const [duration, setDuration] = useState(0)
+  const [editing, setEditing] = useState(false)
+  const [partVersion, setPartVersion] = useState(0)  // bumped after an edit is saved
   const [audioPath, setAudioPath] = useState('')
   const [importing, setImporting] = useState('')
   const [target, setTarget] = useState<Target>({ kind: 'song' })
@@ -73,14 +77,15 @@ export default function Practice({ connected, panel, latest, instrument, send, t
     setTarget({ kind: 'song' })
     setSelected('')
     loadHistory(song.song_id)
-  }, [songId, songs])
+  }, [songId, !!songs])  // a new song, or the first list: not every reload (saving an edit reloads it)
 
   useEffect(() => {
-    setPartNotes([])
-    if (!songId || !trackId) return
-    api<{ tracks: { track_id: string; notes: DrillNote[] }[] }>(`/songs/${songId}`)
-      .then((d) => setPartNotes(d.tracks.find((t) => t.track_id === trackId)?.notes ?? []), () => {})
-  }, [songId, trackId])
+    if (!songId || !trackId) return setPart(null)
+    api<{ metadata: { duration_sec: number }; tracks: PartTrack[] }>(`/songs/${songId}`).then((d) => {
+      setPart(d.tracks.find((t) => t.track_id === trackId) ?? null)
+      setDuration(d.metadata.duration_sec)
+    }, () => setPart(null))
+  }, [songId, trackId, partVersion])
 
   // --- each take: score it as soon as the engine hands it in ---------------------------------
   const lastTake = useRef<SessionTake | null>(null)
@@ -244,9 +249,17 @@ export default function Practice({ connected, panel, latest, instrument, send, t
       {song && (
         <Transport target={target} song={song} panel={panel} latest={latest} section={section} setSection={setSection}
           audioPath={audioPath} setAudioPath={setAudioPath} blocked={preparing || blocked} playError={playError} play={play}
-          speed={speed} setSpeed={setSpeed} expected={target.kind === 'drill' ? target.drill.track.notes : partNotes}
+          speed={speed} setSpeed={setSpeed} expected={target.kind === 'drill' ? target.drill.track.notes : part?.notes ?? []}
           stop={() => send('stop_jam')} back={() => setTarget({ kind: 'song' })} result={result} instrument={instrument} />
       )}
+
+      {song && part && target.kind === 'song' && (editing
+        ? <>
+            <Editor songId={song.song_id} part={part} bpm={song.bpm} duration={duration} instrument={instrument}
+              onSaved={() => { setPartVersion((v) => v + 1); load(song.song_id) }} />
+            <button className="quiet" onClick={() => setEditing(false)}>Close the editor</button>
+          </>
+        : <button className="quiet" onClick={() => setEditing(true)} disabled={playing}>Edit this part</button>)}
 
       {song && (
         <div className="results">
