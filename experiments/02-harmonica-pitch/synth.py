@@ -7,56 +7,24 @@ fundamental (octave-jump bait).
 
     python experiments/02-harmonica-pitch/synth.py OUT_DIR    # writes harp_c.wav + harp_c.truth.json
 
-Also hosts the Richter layout and harmonica tab parsing shared with score_recordings.py.
+The Richter layout and tab parsing live in core/harmonica.py (re-exported here).
 """
 
 from __future__ import annotations
 
 import json
-import re
 import sys
 import wave
 from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core.harmonica import BLOW, DRAW, KEY_OFFSET, max_bend, parse_tab, reed_midi  # noqa: E402,F401
+
 SR = 48000
 HOP = 256
 A4 = 440.0
-
-# C harp (C4 = 60); other keys transpose (G..B below C, Db..F# above), as RichterHarmonica.
-BLOW = [60, 64, 67, 72, 76, 79, 84, 88, 91, 96]
-DRAW = [62, 67, 71, 74, 77, 81, 83, 86, 89, 93]
-KEY_OFFSET = {"G": -5, "Ab": -4, "G#": -4, "A": -3, "Bb": -2, "A#": -2, "B": -1, "C": 0, "Db": 1, "C#": 1,
-              "D": 2, "Eb": 3, "D#": 3, "E": 4, "F": 5, "F#": 6, "Gb": 6}
-
-
-def reed_midi(hole: int, breath: str, bend: int = 0, key: str = "C") -> int:
-    return (BLOW if breath == "blow" else DRAW)[hole - 1] + bend + KEY_OFFSET[key]
-
-
-def max_bend(hole: int, breath: str) -> int:
-    """Depth the reed can bend down (0 if it is the lower reed of its hole)."""
-    blow, draw = BLOW[hole - 1], DRAW[hole - 1]
-    higher = "draw" if draw > blow else "blow"
-    return abs(draw - blow) - 1 if breath == higher else 0
-
-
-_TAB = re.compile(r"^(-?)(10|[1-9])('*)(~?)$")
-
-
-def parse_tab(token: str) -> dict:
-    """Standard harmonica tab: 4 = 4 blow, -4 = 4 draw, -3'' = 3 draw whole-step bend,
-    8' = 8 blow half-step bend, ~ suffix = vibrato."""
-    m = _TAB.match(token)
-    if not m:
-        raise ValueError(f"bad tab token {token!r} (examples: 4  -4  -3''  8'  -4~)")
-    breath, hole, bend = ("draw" if m[1] else "blow"), int(m[2]), -len(m[3])
-    if -bend > max_bend(hole, breath):
-        raise ValueError(f"{token!r}: hole {hole} {breath} cannot bend {-bend} semitone(s)")
-    if bend and m[4]:
-        raise ValueError(f"{token!r}: vibrato on a held bend is not supported")
-    return {"token": token, "hole": hole, "breath": breath, "bend": bend, "vibrato": bool(m[4])}
 
 
 def events_from_tab(tab: str) -> list[dict]:
