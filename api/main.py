@@ -1,0 +1,269 @@
+"""f0craft-api (spec §4.2): library, sessions, scoring, tutor, calibration over f0craft.sqlite.
+
+    python -m api.main            # http://127.0.0.1:8000, data in $F0CRAFT_DATA (~/.local/share/f0craft)
+
+Additions to the spec's endpoint table, needed by the practice loop:
+GET /api/v1/songs (library), GET /api/v1/jobs/{id} (audio analysis progress),
+GET /api/v1/lessons/{id}, GET /api/v1/hardware/calibration?device_uid=..., and import with
+a song_id form field to attach a MIDI file's tracks to an existing song (e.g. a melody
+reference for an analysed recording).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Literal
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, ValidationError
+
+from api import db
+from core.midi_file import document_from_midi, tracks_from_midi
+from core.schema.umds import Track, UMDSDocument
+from core.scoring.scorer import score
+
+AUDIO = {".wav", ".flac", ".mp3", ".ogg", ".m4a", ".aac", ".opus"}
+MIDI = {".mid", ".midi"}
+UMDS = {".f0c", ".json"}
+
+
+class SessionIn(BaseModel):
+    song_id: str
+    reference_track_id: str
+    mode: Literal["jam_sync", "dtw_practice"] = "jam_sync"
+    instrument: Literal["midi", "harmonica"] = "midi"
+    user_take: dict  # UMDS Track, as f0craft-rt's session_take sends it
+    loop_start_sec: float | None = None
+    loop_end_sec: float | None = None
+    end_sec: float | None = None  # continuous song time when the jam stopped
+    playback_rate: float = 1.0
+    telemetry: dict | None = None  # engine-side context (latency compensation etc.), kept with the report
+
+
+class LessonIn(BaseModel):
+    session_id: str
+    harmonica_key: str = "C"
+    difficulty_level: int = Field(2, ge=1, le=5)
+
+
+class CalibrationIn(BaseModel):
+    device_uid: str
+    device_name: str
+    sample_rate: int = Field(gt=0)
+    buffer_size: int = Field(gt=0)
+    input_latency_offset_ms: float = Field(gt=0)  # the calibrated round trip
+
+
+def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
+    data = Path(data_dir or os.environ.get("F0CRAFT_DATA", "~/.local/share/f0craft")).expanduser()
+    files = data / "files"
+    files.mkdir(parents=True, exist_ok=True)
+    db_path = data / "f0craft.sqlite"
+    db.connect(db_path).close()
+    jobs = ThreadPoolExecutor(max_workers=1)  # analysis is GPU/CPU heavy: one at a time
+    if tutor is None:
+        from core.tutor.lesson import make_lesson as tutor
+
+    app = FastAPI(title="f0craft-api")
+    app.add_middleware(CORSMiddleware, allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+                       allow_methods=["*"], allow_headers=["*"])
+
+    def conn():
+        c = db.connect(db_path)
+        try:
+            yield c
+        finally:
+            c.close()
+
+    def run_import(job_id: str, path: Path, title: str | None) -> None:
+        from core.analysis.pipeline import analyze
+
+        c = db.connect(db_path)
+        try:
+            c.execute("UPDATE import_jobs SET state='running' WHERE job_id=?", (job_id,))
+            doc = analyze(path)
+            if title:
+                doc = doc.model_copy(update={"metadata": doc.metadata.model_copy(update={"title": title})})
+            song_id = db.put_document(c, doc, str(path))
+            c.execute("UPDATE import_jobs SET state='done', song_id=?, finished_at=? WHERE job_id=?",
+                      (song_id, db.now(), job_id))
+        except Exception as e:  # reported through GET /jobs/{id}
+            c.execute("UPDATE import_jobs SET state='failed', error=?, finished_at=? WHERE job_id=?",
+                      (f"{type(e).__name__}: {e}"[:2000], db.now(), job_id))
+        finally:
+            c.close()
+
+    @app.post("/api/v1/songs/import", status_code=201)
+    def import_song(response: Response, file: UploadFile = File(...), title: str | None = Form(None),
+                    song_id: str | None = Form(None), c=Depends(conn)):
+        ext = Path(file.filename or "").suffix.lower()
+        if ext in {".musicxml", ".mxl", ".xml"}:
+            raise HTTPException(415, "MusicXML import isn't supported yet; export the score as MIDI")
+        if ext not in AUDIO | MIDI | UMDS:
+            raise HTTPException(415, f"unsupported file type {ext or '(none)'}: use audio, MIDI or .f0c")
+        stored = files / f"{uuid.uuid4().hex}{ext}"  # never the client's name: no path tricks
+        with stored.open("wb") as out:
+            shutil.copyfileobj(file.file, out)
+
+        if song_id:
+            if ext not in MIDI:
+                raise HTTPException(400, "only a MIDI file can be attached to an existing song")
+            if not c.execute("SELECT 1 FROM songs WHERE song_id=?", (song_id,)).fetchone():
+                raise HTTPException(404, "song not found")
+            tracks, _ = tracks_from_midi(stored, prefix=f"midi_{stored.stem[:6]}")
+            for t in tracks:
+                db.put_track(c, song_id, t)
+            return {"song_id": song_id, "track_ids": [t.track_id for t in tracks]}
+        try:
+            if ext in UMDS:
+                doc = UMDSDocument.model_validate_json(stored.read_bytes())
+                return {"song_id": db.put_document(c, doc, None)}
+            if ext in MIDI:
+                return {"song_id": db.put_document(c, document_from_midi(stored, title), None)}
+        except ValidationError as e:
+            raise HTTPException(422, f"not a valid UMDS document: {e.errors()[:3]}")
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        job_id = str(uuid.uuid4())
+        c.execute("INSERT INTO import_jobs (job_id, filename, state, created_at) VALUES (?,?,?,?)",
+                  (job_id, file.filename or stored.name, "queued", db.now()))
+        jobs.submit(run_import, job_id, stored, title)
+        response.status_code = 202
+        return {"job_id": job_id, "state": "queued"}
+
+    @app.get("/api/v1/jobs/{job_id}")
+    def get_job(job_id: str, c=Depends(conn)):
+        row = c.execute("SELECT * FROM import_jobs WHERE job_id=?", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "job not found")
+        return dict(row)
+
+    @app.get("/api/v1/songs")
+    def list_songs(c=Depends(conn)):
+        rows = c.execute("SELECT song_id, title, artist, duration_sec, source_type, audio_path, bpm, musical_key,"
+                         " time_signature, created_at FROM songs ORDER BY created_at DESC").fetchall()
+        out = []
+        for r in rows:
+            tracks = c.execute("SELECT track_id, role, instrument, provenance, algorithm,"
+                               " json_array_length(umds_payload, '$.notes') AS notes FROM tracks WHERE song_id=?"
+                               " ORDER BY track_id", (r["song_id"],)).fetchall()
+            out.append(dict(r) | {"tracks": [dict(t) for t in tracks]})
+        return out
+
+    @app.get("/api/v1/songs/{song_id}")
+    def get_song(song_id: str, c=Depends(conn)):
+        doc = db.get_document(c, song_id)
+        if not doc:
+            raise HTTPException(404, "song not found")
+        return json.loads(doc.model_dump_json())
+
+    @app.patch("/api/v1/songs/{song_id}/tracks/{track_id}")
+    def patch_track(song_id: str, track_id: str, body: dict, c=Depends(conn)):
+        row = c.execute("SELECT umds_payload FROM tracks WHERE song_id=? AND track_id=?", (song_id, track_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "track not found")
+        editable = {"notes", "chords", "sections", "beats"}
+        if extra := set(body) - editable:
+            raise HTTPException(422, f"only {sorted(editable)} can be corrected, not {sorted(extra)}")
+        try:
+            track = Track.model_validate(json.loads(row["umds_payload"]) | body | {"provenance": "human_verified"},
+                                         strict=False)
+        except ValidationError as e:
+            raise HTTPException(422, json.loads(e.json())[:5])
+        db.put_track(c, song_id, track)
+        return json.loads(track.model_dump_json())
+
+    @app.post("/api/v1/sessions", status_code=201)
+    def create_session(s: SessionIn, c=Depends(conn)):
+        ref_row = c.execute("SELECT umds_payload FROM tracks WHERE song_id=? AND track_id=?",
+                            (s.song_id, s.reference_track_id)).fetchone()
+        if not ref_row:
+            raise HTTPException(404, "reference track not found")
+        session_id = str(uuid.uuid4())
+        try:
+            take = Track.model_validate(s.user_take | {"track_id": f"take_{session_id[:8]}", "role": "user_take"},
+                                        strict=False)
+        except ValidationError as e:
+            raise HTTPException(422, json.loads(e.json())[:5])
+        loop = (s.loop_start_sec, s.loop_end_sec) if s.loop_start_sec is not None and s.loop_end_sec else None
+        report = score(Track.model_validate_json(ref_row["umds_payload"]), take, s.mode, s.instrument, loop,
+                       end_sec=s.end_sec)
+        report["telemetry"] = s.telemetry
+        summ = report["summary"]
+        into = summ["intonation"]
+        cents = None
+        if into:
+            vals = [v for v in (into["steady_rms_cents"], into["bent_rms_cents"]) if v is not None]
+            cents = max(vals) if vals else None
+        c.execute("BEGIN")
+        try:
+            db.put_track(c, s.song_id, take)
+            c.execute("INSERT INTO practice_sessions (session_id, song_id, reference_track_id, user_track_id, mode,"
+                      " playback_rate, composite_score, note_accuracy, timing_error_ms, intonation_error_cents,"
+                      " report_payload, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (session_id, s.song_id, s.reference_track_id, take.track_id, s.mode, s.playback_rate,
+                       summ["composite_score"], summ["note_accuracy"], summ["timing_ms"]["mean_abs"] or 0.0, cents,
+                       json.dumps(report), db.now()))
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+        return {"session_id": session_id, "user_track_id": take.track_id, "summary": summ}
+
+    @app.get("/api/v1/sessions/{session_id}/report")
+    def get_report(session_id: str, c=Depends(conn)):
+        row = c.execute("SELECT * FROM practice_sessions WHERE session_id=?", (session_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "session not found")
+        return {k: row[k] for k in row.keys() if k != "report_payload"} | {"report": json.loads(row["report_payload"])}
+
+    @app.post("/api/v1/tutor/lesson", status_code=201)
+    def create_lesson(body: LessonIn, c=Depends(conn)):
+        row = c.execute("SELECT * FROM practice_sessions WHERE session_id=?", (body.session_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "session not found")
+        doc = db.get_document(c, row["song_id"])
+        lesson = tutor(doc, doc.track(row["reference_track_id"]), json.loads(row["report_payload"]),
+                       key=body.harmonica_key, difficulty=body.difficulty_level)
+        lesson_id = str(uuid.uuid4())
+        c.execute("INSERT INTO lessons (lesson_id, song_id, session_id, target_instrument, difficulty_level,"
+                  " lesson_payload, created_at) VALUES (?,?,?,?,?,?,?)",
+                  (lesson_id, row["song_id"], body.session_id, f"harmonica_diatonic_{body.harmonica_key}",
+                   body.difficulty_level, json.dumps(lesson), db.now()))
+        return {"lesson_id": lesson_id} | lesson
+
+    @app.get("/api/v1/lessons/{lesson_id}")
+    def get_lesson(lesson_id: str, c=Depends(conn)):
+        row = c.execute("SELECT * FROM lessons WHERE lesson_id=?", (lesson_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "lesson not found")
+        return {"lesson_id": lesson_id, "session_id": row["session_id"]} | json.loads(row["lesson_payload"])
+
+    @app.put("/api/v1/hardware/calibration")
+    def put_calibration(cal: CalibrationIn, c=Depends(conn)):
+        c.execute("INSERT INTO hardware_profiles VALUES (?,?,?,?,?,?) ON CONFLICT (device_uid) DO UPDATE SET"
+                  " device_name=excluded.device_name, sample_rate=excluded.sample_rate, buffer_size=excluded.buffer_size,"
+                  " input_latency_offset_ms=excluded.input_latency_offset_ms, calibrated_at=excluded.calibrated_at",
+                  (cal.device_uid, cal.device_name, cal.sample_rate, cal.buffer_size, cal.input_latency_offset_ms, db.now()))
+        return cal.model_dump() | {"calibrated_at": db.now()}
+
+    @app.get("/api/v1/hardware/calibration")
+    def get_calibration(device_uid: str, c=Depends(conn)):
+        row = c.execute("SELECT * FROM hardware_profiles WHERE device_uid=?", (device_uid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "no calibration stored for this device")
+        return dict(row)
+
+    return app
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(create_app(), host="127.0.0.1", port=int(os.environ.get("F0CRAFT_API_PORT", "8000")))

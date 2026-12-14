@@ -76,12 +76,17 @@ def _align(ref: list[Note], take: list[Note]) -> dict[int, int]:
 
 
 def score(ref: Track, take: Track, mode: str = "jam_sync", instrument: str = "midi",
-          loop: tuple[float, float] | None = None, tolerance_ms: float | None = None) -> dict:
+          loop: tuple[float, float] | None = None, tolerance_ms: float | None = None,
+          end_sec: float | None = None) -> dict:
+    """end_sec: continuous song time when the jam stopped; reference notes before it are
+    expected. Without it, the take's last note marks the end (a player who stops early in a
+    phrase isn't charged for the rest)."""
     if mode not in ("jam_sync", "dtw_practice") or instrument not in TOLERANCE_MS:
         raise ValueError(f"unknown mode {mode!r} or instrument {instrument!r}")
     tol = tolerance_ms or TOLERANCE_MS[instrument]
     take_notes = sorted(take.notes, key=lambda n: n.start_sec)
-    take_end = max((n.start_sec + n.duration_sec for n in take_notes), default=0.0) + tol / 1000
+    take_end = end_sec if end_sec is not None else \
+        max((n.start_sec + n.duration_sec for n in take_notes), default=0.0) + tol / 1000
     if mode == "dtw_practice":
         loop, take_end = None, math.inf  # self-paced: the whole reference, no timeline
     ref_notes = _expand(ref, loop, take_end)

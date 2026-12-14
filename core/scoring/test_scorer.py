@@ -71,3 +71,10 @@ def test_velocity_counts_only_against_played_references():
     assert score(played, soft)["summary"]["velocity_scored"]
     assert score(played, soft)["summary"]["composite_score"] < 100
     assert score(track(MELODY), soft)["summary"]["composite_score"] == pytest.approx(100)
+
+
+def test_end_sec_counts_unplayed_notes():
+    r = score(track(MELODY), track(MELODY[:4], "user_take"))
+    assert r["summary"]["missed"] == 0  # stopped early: the rest isn't expected
+    r = score(track(MELODY), track(MELODY[:4], "user_take"), end_sec=4.0)
+    assert r["summary"]["missed"] == 2  # the jam ran on past 3.0 and 3.5

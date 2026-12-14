@@ -323,7 +323,9 @@ int main(int argc, char** argv) try {
         if (!harp.notes.empty()) takes["harmonica"] = std::move(harp);
         ws.broadcast(json{{"type", "session_take"},
                           {"jam", {{"audio_path", rec.audio_path}, {"loop_start_sec", rec.loop_start},
-                                   {"loop_end_sec", rec.loop_end}, {"playback_rate", 1.0}}},
+                                   {"loop_end_sec", rec.loop_end}, {"playback_rate", 1.0},
+                                   // continuous song time (across loop passes) when playback stopped
+                                   {"end_sec", rec.loop_start + (double(eng->clock()) - double(rec.start_sample)) / sr}}},
                           {"compensation_ms", {{"mic", double(rtt) * 1000 / sr}, {"midi", double(midi_comp) * 1000 / sr}}},
                           {"calibrated", cal.state == "done"},
                           {"takes", takes}}

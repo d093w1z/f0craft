@@ -1,0 +1,146 @@
+"""API round trips on a temporary database. Audio analysis and the tutor are stubbed here (the
+real ones have their own gates): these tests cover storage, validation and the session flow."""
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+import mido
+import pytest
+from fastapi.testclient import TestClient
+
+from api.main import create_app
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC_EXAMPLE = ROOT / "test-data/umds/spec_example.f0c"
+
+
+def fake_tutor(doc, reference, report, key, difficulty):
+    return {"feedback": f"{len(report['notes'])} notes", "drills": [], "verification": {"all_verified": True}}
+
+
+@pytest.fixture
+def client(tmp_path):
+    return TestClient(create_app(tmp_path, tutor=fake_tutor)), tmp_path
+
+
+def write_midi(path: Path, notes: list[tuple[int, float]], bpm: float = 120):
+    mid = mido.MidiFile(ticks_per_beat=480)
+    tr = mido.MidiTrack()
+    mid.tracks.append(tr)
+    tr.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm)))
+    events = sorted([(t, "on", p) for p, t in notes] + [(t + 0.4, "off", p) for p, t in notes])
+    last = 0
+    for t, kind, p in events:
+        tick = round(t * bpm / 60 * 480)
+        tr.append(mido.Message("note_on", note=p, velocity=90 if kind == "on" else 0, time=tick - last))
+        last = tick
+    mid.save(path)
+
+
+MELODY = [(60, 0.5), (62, 1.0), (64, 1.5), (65, 2.0), (67, 2.5)]
+
+
+def take(notes):
+    return {"track_id": "user_take", "role": "user_take", "instrument": "midi_keyboard", "provenance": "live_capture",
+            "algorithm": "usb_midi",
+            "notes": [{"note_id": f"n{i}", "pitch_midi": p, "cents_offset": 0, "start_sec": t, "duration_sec": 0.4,
+                       "velocity": 90, "confidence": 1, "source": "usb_midi"} for i, (p, t) in enumerate(notes)]}
+
+
+def test_practice_loop_is_saved(client):
+    api, tmp = client
+    mid = tmp / "tune.mid"
+    write_midi(mid, MELODY)
+    with mid.open("rb") as f:
+        r = api.post("/api/v1/songs/import", files={"file": ("tune.mid", f)}, data={"title": "Tune"})
+    assert r.status_code == 201, r.text
+    song_id = r.json()["song_id"]
+    doc = api.get(f"/api/v1/songs/{song_id}").json()
+    assert doc["metadata"]["title"] == "Tune" and doc["global_analysis"]["tempo"]["bpm"] == pytest.approx(120)
+    ref = doc["tracks"][0]
+    assert ref["track_id"] == "midi_ch1" and len(ref["notes"]) == 5 and ref["provenance"] == "human_verified"
+
+    played = [(p, t + 0.02) for p, t in MELODY[:4]]  # 20 ms late, last note missed
+    r = api.post("/api/v1/sessions", json={"song_id": song_id, "reference_track_id": "midi_ch1", "user_take": take(played),
+                                           "loop_start_sec": 0, "loop_end_sec": 3.0, "end_sec": 3.0})
+    assert r.status_code == 201, r.text
+    sess = r.json()
+    assert sess["summary"]["matched"] == 4 and sess["summary"]["missed"] == 1
+    rep = api.get(f"/api/v1/sessions/{sess['session_id']}/report").json()
+    assert rep["report"]["summary"]["timing_ms"]["mean"] == pytest.approx(20, abs=0.5)
+
+    r = api.post("/api/v1/tutor/lesson", json={"session_id": sess["session_id"]})
+    assert r.status_code == 201 and r.json()["feedback"] == "5 notes"
+    assert api.get(f"/api/v1/lessons/{r.json()['lesson_id']}").json()["session_id"] == sess["session_id"]
+
+    c = sqlite3.connect(tmp / "f0craft.sqlite")
+    assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    counts = {t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("songs", "tracks", "practice_sessions", "lessons")}
+    assert counts == {"songs": 1, "tracks": 2, "practice_sessions": 1, "lessons": 1}  # reference + the take
+
+
+def test_umds_import_patch_and_attach_midi(client):
+    api, tmp = client
+    with SPEC_EXAMPLE.open("rb") as f:
+        song_id = api.post("/api/v1/songs/import", files={"file": ("x.f0c", f)}).json()["song_id"]
+    doc = api.get(f"/api/v1/songs/{song_id}").json()
+    tid = doc["tracks"][0]["track_id"]
+    notes = doc["tracks"][0]["notes"]
+    fixed = [notes[0] | {"pitch_midi": notes[0]["pitch_midi"] + 1}] + notes[1:]
+    r = api.patch(f"/api/v1/songs/{song_id}/tracks/{tid}", json={"notes": fixed})
+    assert r.status_code == 200 and r.json()["provenance"] == "human_verified"
+    assert api.patch(f"/api/v1/songs/{song_id}/tracks/{tid}", json={"role": "chords"}).status_code == 422
+    bad = [notes[0] | {"pitch_midi": 200}]
+    assert api.patch(f"/api/v1/songs/{song_id}/tracks/{tid}", json={"notes": bad}).status_code == 422
+
+    mid = tmp / "melody.mid"
+    write_midi(mid, MELODY)
+    with mid.open("rb") as f:
+        r = api.post("/api/v1/songs/import", files={"file": ("melody.mid", f)}, data={"song_id": song_id})
+    assert r.status_code == 201 and len(r.json()["track_ids"]) == 1
+    assert len(api.get(f"/api/v1/songs/{song_id}").json()["tracks"]) == len(doc["tracks"]) + 1
+
+
+def test_rejects_bad_uploads(client):
+    api, _ = client
+    assert api.post("/api/v1/songs/import", files={"file": ("a.musicxml", b"<x/>")}).status_code == 415
+    assert api.post("/api/v1/songs/import", files={"file": ("a.exe", b"MZ")}).status_code == 415
+    assert api.post("/api/v1/songs/import", files={"file": ("a.f0c", b"{}")}).status_code == 422
+
+
+def test_audio_import_runs_as_a_job(client, monkeypatch):
+    api, _ = client
+    from core.schema.umds import load
+    import core.analysis.pipeline as pipeline
+
+    monkeypatch.setattr(pipeline, "analyze", lambda path: load(SPEC_EXAMPLE))
+    r = api.post("/api/v1/songs/import", files={"file": ("song.wav", b"RIFF....")}, data={"title": "Renamed"})
+    assert r.status_code == 202
+    for _ in range(50):
+        job = api.get(f"/api/v1/jobs/{r.json()['job_id']}").json()
+        if job["state"] in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    assert job["state"] == "done", job
+    assert api.get(f"/api/v1/songs/{job['song_id']}").json()["metadata"]["title"] == "Renamed"
+
+
+def test_calibration_store(client):
+    api, _ = client
+    body = {"device_uid": "Headset mic (USB):capture_MONO@48000/256", "device_name": "Headset mic (USB):capture_MONO",
+            "sample_rate": 48000, "buffer_size": 256, "input_latency_offset_ms": 36.1}
+    assert api.put("/api/v1/hardware/calibration", json=body).status_code == 200
+    assert api.put("/api/v1/hardware/calibration", json=body | {"input_latency_offset_ms": 35.9}).status_code == 200
+    got = api.get("/api/v1/hardware/calibration", params={"device_uid": body["device_uid"]}).json()
+    assert got["input_latency_offset_ms"] == 35.9
+    assert api.get("/api/v1/hardware/calibration", params={"device_uid": "nope"}).status_code == 404
+
+
+def test_cors_only_for_localhost(client):
+    api, _ = client
+    ok = api.options("/api/v1/songs", headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"})
+    assert ok.headers.get("access-control-allow-origin") == "http://localhost:5173"
+    bad = api.options("/api/v1/songs", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"})
+    assert "access-control-allow-origin" not in bad.headers
