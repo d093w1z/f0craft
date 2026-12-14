@@ -433,3 +433,24 @@ li.take { grid-template-columns: 1fr; }
   .import-stages li.now::before { animation: none; background: var(--text-primary); }
   .import-bar span { transition: none; }
 }
+
+/* Command palette (Ctrl+K), toasts, and the drop target over the Studio. */
+.palette { width: min(560px, 90vw); margin: 12vh auto auto; padding: 0; border: 1px solid var(--border-strong); border-radius: 6px;
+           background: var(--surface-raised); color: var(--text-primary); }
+.palette::backdrop { background: oklch(0 0 0 / 0.5); }
+.palette input { width: 100%; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--border-subtle); border-radius: 0;
+                 background: transparent; font-size: 1.17rem; }
+.palette input:focus-visible { outline: none; }
+.palette ul { margin: 0; padding: 4px; list-style: none; max-height: 50vh; overflow-y: auto; }
+.palette li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 10px; border-radius: 4px; cursor: pointer; }
+.palette li.on { background: var(--accent-select-soft); box-shadow: inset 2px 0 0 var(--accent-select); }
+.toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 20; pointer-events: none; }
+.toast { margin: 0; padding: 8px 14px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface-raised);
+         color: var(--text-primary); box-shadow: 0 4px 16px oklch(0 0 0 / 0.4); }
+.studio { position: relative; }
+.drop-here { position: absolute; inset: 0; z-index: 10; display: grid; place-items: center; pointer-events: none;
+             background: oklch(from var(--surface-app) l c h / 0.85); outline: 2px dashed var(--accent-select); outline-offset: -8px; }
+.drop-here p { font-size: 1.5rem; font-weight: 700; }
+.chip kbd { margin-left: 4px; }
+.empty-songs { display: grid; gap: 8px; justify-items: start; }
+.shortcuts dt { min-width: 13em; }

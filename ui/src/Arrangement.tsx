@@ -5,6 +5,7 @@
 // touched keeps its confidence and source; anything edited becomes "human_edit" at confidence 1.
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { api } from './api'
+import { useCommands } from './commands'
 import type { Instrument } from './App'
 import { guitarSpot, harpTabFor, noteName, parseChord } from './instrument'
 import { jamSongTime, type Telemetry } from './telemetry'
@@ -709,6 +710,17 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
   }
 
   const edits = undo.length
+  useCommands('arrangement', () => [
+    { label: 'Fit the whole song', keys: 'Z', run: fit },
+    { label: 'Zoom in', keys: '+', run: () => zoomAt(1.5) },
+    { label: 'Zoom out', keys: '−', run: () => zoomAt(1 / 1.5) },
+    { label: follow ? 'Stop following the playhead' : 'Follow the playhead', run: () => { setFollow(!follow); setFollowLost(false) } },
+    { label: `Undo${undo.length ? `: ${undo[undo.length - 1].what}` : ''}`, keys: 'Ctrl+Z', run: back, off: readOnly || !undo.length },
+    { label: `Redo${redo.length ? `: ${redo[redo.length - 1].what}` : ''}`, keys: 'Ctrl+Shift+Z', run: fwd, off: readOnly || !redo.length },
+    { label: 'Save changes', run: save, off: readOnly || !undo.length },
+    { label: 'Discard changes', run: () => { setDraft(pick(part)); setUndo([]); setRedo([]); choose([]) }, off: readOnly || !undo.length },
+    ...['Auto', 'Beat', '1/8', '1/16', 'Off'].map((k) => ({ label: `Snap: ${k}`, run: () => setSnapName(k), off: snapName === k })),
+  ])
   const checked = part.provenance === 'human_verified'
   const selected = sel?.kind === 'note' ? draft.notes.find((n) => n.note_id === sel.id)
     : sel?.kind === 'chord' ? draft.chords.find((c) => c.chord_id === sel.id)

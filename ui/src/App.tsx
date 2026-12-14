@@ -3,6 +3,7 @@ import { api } from './api'
 import { drawFretboard, drawHarp, drawKeyboard, expectedAt, drawPitchScope, drawScope, scopeValue, stateColor, type NoteBar, type PitchPoint,
          type ScopePoint, SCOPE_SECONDS } from './draw'
 import { chordName, guitarPositions, HARP_KEYS, harpTab, noteName, profile, PROFILES } from './instrument'
+import { Palette, toast, Toasts, useCommands } from './commands'
 import Studio from './Studio'
 import { currentTheme, setTheme, THEMES, type ThemeName } from './theme'
 import { connect, epochMs, jamSongTime, type Calibration, type CommandResult, type Harmonica, type InstrumentKind,
@@ -236,6 +237,28 @@ export default function App() {
   }, [cal, connected])
 
   const links = panel?.audio_links
+  const output = links?.outputs ? links.output_port : ''
+  const lastOutput = useRef(output)
+  useEffect(() => {  // the engine moved to another output (a headset plugged in, say)
+    if (lastOutput.current && output && output !== lastOutput.current) toast(`Now playing to ${portLabel(output)}`)
+    lastOutput.current = output || lastOutput.current
+  }, [output])
+
+  useCommands('app', () => [
+    ...VIEWS.map(([v, name]) => ({ label: `Go to ${name}`, keys: `Alt+${VIEWS.findIndex(([x]) => x === v) + 1}`, run: () => setView(v) })),
+    ...THEMES.map(([k, name]) => ({ label: `Theme: ${name}`, run: () => setTheme(k), off: currentTheme() === k })),
+    { label: 'Calibrate latency', run: () => { setView('setup'); send('start_calibration') }, off: !connected || busy },
+    ...PROFILES.map((p) => ({ label: `Instrument: ${p.label}`, run: () => setInstrument({ ...instrument, kind: p.kind }),
+                              off: busy || p.kind === instrument.kind })),
+  ])
+  useEffect(() => {  // Alt+1, 2, 3: the views
+    const onKey = (e: KeyboardEvent) => {
+      const i = e.altKey && !e.ctrlKey && !e.metaKey ? ['Digit1', 'Digit2', 'Digit3'].indexOf(e.code) : -1
+      if (i >= 0) { e.preventDefault(); setView(VIEWS[i][0]) }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
   const status = !connected ? { text: 'Waiting for f0craft-rt on port 9001', warn: false }
     : !links ? { text: 'Engine connected', warn: false }
     : prof.input === 'audio' && !links.mic ? { text: 'No microphone connected. Check that your audio interface is plugged in.', warn: true }
@@ -247,9 +270,9 @@ export default function App() {
       <header className="topbar">
         <span className="brand">F0Craft</span>
         <nav className="views" aria-label="Views">
-          {VIEWS.map(([v, name]) => (
+          {VIEWS.map(([v, name], i) => (
             <button key={v} className={`view-tab${view === v ? ' on' : ''}`} aria-current={view === v ? 'page' : undefined}
-              onClick={() => setView(v)}>{name}</button>
+              onClick={() => setView(v)} title={`${name} (Alt+${i + 1})`}>{name}</button>
           ))}
         </nav>
         <label className="inline">
@@ -268,6 +291,8 @@ export default function App() {
           </label>
         )}
         <span className="spacer" />
+        <button className="chip" onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))}
+          title="Every command, by name (Ctrl+K)">Commands <kbd>Ctrl K</kbd></button>
         <button className={`chip${cal?.state === 'done' ? '' : ' warn'}`} onClick={() => setView('setup')}
           title="Round-trip latency: timing scores are corrected by it">
           {cal?.state === 'done' ? `Latency ${cal.round_trip_ms.toFixed(0)} ms` : connected ? 'Not calibrated' : 'Latency'}</button>
@@ -324,7 +349,29 @@ export default function App() {
             <code> uv run python -m api.main</code>. The instrument above sets how the engine listens.</p>
         </div>
         <Appearance />
+        <Shortcuts />
       </section>
+      <Palette />
+      <Toasts />
+    </div>
+  )
+}
+
+const SHORTCUTS: [string, string][] = [
+  ['Ctrl K', 'every command, by name'], ['Space', 'play or stop'], ['L', 'loop on or off'], ['Alt 1, 2, 3', 'Live, Studio, Setup'],
+  ['Z', 'fit the song'], ['+ −, Ctrl wheel', 'zoom'], ['Shift wheel', 'scroll along the song'], ['Ctrl Z, Ctrl Shift Z', 'undo, redo'],
+  ['Delete', 'remove the selection'], ['Arrows', 'nudge notes; Shift for an octave'], ['Shift click, drag a box', 'select several notes'],
+  ['Alt drag', 'copy notes, or place without snapping'], ['Double-click a lane', 'add a note, chord or section'],
+  ['Double-click a number', 'reset it'], ['Esc', 'clear the selection'],
+]
+
+function Shortcuts() {
+  return (
+    <div className="setup-col">
+      <h2>Keyboard shortcuts</h2>
+      <dl className="facts shortcuts">
+        {SHORTCUTS.map(([k, what]) => <div key={k}><dt><kbd>{k}</kbd></dt><dd>{what}</dd></div>)}
+      </dl>
     </div>
   )
 }

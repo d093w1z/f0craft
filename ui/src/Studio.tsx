@@ -11,6 +11,7 @@ import ProgressView from './Progress'
 import { partColor, partSwatch } from './theme'
 import { LessonView, marksOf, ON_TIME_MS, ReportView } from './Review'
 import { Value } from './Value'
+import { toast, useCommands } from './commands'
 import { jamSongTime, type CommandResult, type JamTag, type SessionTake, type Telemetry } from './telemetry'
 
 const clock = (sec: number) => `${Math.floor(Math.max(0, sec) / 60)}:${String(Math.floor(Math.max(0, sec) % 60)).padStart(2, '0')}`
@@ -82,6 +83,8 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const [dock, setDock] = useState<DockTab>('takes')
   const [dockOpen, setDockOpen] = useState(true)
   const [browserOpen, setBrowserOpen] = useState(true)
+  const [dropping, setDropping] = useState(false)  // a file is dragged over the studio
+  const fileInput = useRef<HTMLInputElement>(null)
 
   const song = openImport ? null : songs?.find((s) => s.song_id === songId) ?? null
   const shownImport = imports.find((i) => i.key === openImport) ?? null
@@ -283,6 +286,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
         if (!job) continue
         if (job.state === 'done') {
           setImports((list) => list.filter((x) => x.key !== i.key))
+          toast(`${i.filename} is ready to study`)
           await load()
           setOpenImport((open) => {
             if (open === i.key) setSongId(job.song_id!)
@@ -294,10 +298,10 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     return () => clearInterval(t)
   }, [running.map((i) => i.key).join()])
 
-  const upload = async (file: File) => {
+  const upload = async (file: File, asSong = false) => {
     const form = new FormData()
     form.append('file', file)
-    const attach = song && /\.(mid|midi)$/i.test(file.name)  // a MIDI file adds parts to the open song
+    const attach = !asSong && song && /\.(mid|midi)$/i.test(file.name)  // a MIDI file adds parts to the open song
     if (attach) form.append('song_id', song.song_id)
     const key = `upload-${Date.now()}`
     if (!attach) {
@@ -312,11 +316,20 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
       setImports((list) => list.filter((x) => x.key !== key))
       await load()
       openSong(r.song_id!)
+      if (attach) toast(`Added the parts from ${file.name}`)
     } catch (e) {
       if (attach) setPlayError(`Could not add ${file.name}: ${(e as Error).message}`)
       else editImport(key, { error: (e as Error).message })
     }
   }
+
+  const demo = async () => {
+    const r = await fetch(`${import.meta.env.BASE_URL}demo.mid`)
+    upload(new File([await r.blob()], 'Demo - First steps.mid', { type: 'audio/midi' }), true)
+  }
+  const exported = (what: string) => toast(`${what} exported as MIDI to your downloads`)
+  const exportUrl = (tracks?: string) => `${API_URL}/songs/${song?.song_id}/export.mid${tracks ? `?tracks=${encodeURIComponent(tracks)}` : ''}`
+  const download = (url: string, what: string) => { const a = document.createElement('a'); a.href = url; a.download = ''; a.click(); exported(what) }
 
   // Take labels: song takes numbered in the order they were played; drill takes by drill title.
   const numbered = useMemo(() => {
@@ -340,8 +353,29 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const marks = report && row && shown && row.reference_track_id === shown.track_id ? marksOf(report) : null
   const message = playError || (result && !result.ok && result.action !== 'set_instrument' ? `${result.action.replace('_', ' ')}: ${result.detail}` : '')
 
+  useCommands('studio', () => hidden ? [] : [
+    { label: playing ? 'Stop' : 'Play', keys: 'Space', run: () => (playing ? stop() : play()), off: !playing && !!blocked },
+    { label: repeat ? 'Loop off' : 'Loop on', keys: 'L', run: () => setRepeat(!repeat), off: playing || !loop.to || !!drill },
+    { label: click ? 'Click off' : 'Click on', run: () => setClick(!click), off: playing || !clickBpm || !!drill },
+    { label: countIn ? 'Count-in off' : 'Count-in on', run: () => setCountIn(!countIn), off: playing || !clickBpm || !!drill },
+    { label: 'Clear the loop', run: () => setLoop({ from: 0, to: 0 }), off: playing || (!loop.from && !loop.to) },
+    { label: 'Import a song…', run: () => fileInput.current?.click(), off: playing },
+    { label: 'Add the demo song', run: demo, off: playing },
+    { label: 'Export all parts as MIDI', run: () => download(exportUrl(), 'All parts'), off: !song || !parts.length },
+    { label: 'Export this part as MIDI', run: () => download(exportUrl(trackId), 'This part'), off: !song || !trackId },
+    { label: browserOpen ? 'Hide the song list' : 'Show the song list', run: () => setBrowserOpen(!browserOpen) },
+    { label: dockOpen ? 'Hide takes, coach and progress' : 'Show takes, coach and progress', run: () => setDockOpen(!dockOpen) },
+    ...(songs ?? []).filter((x) => x.song_id !== song?.song_id).map((x) => ({ label: `Open ${x.title}`, run: () => openSong(x.song_id), off: playing })),
+    ...parts.filter((t) => t.track_id !== trackId).map((t) => ({ label: `Show part: ${partName(t)}`, run: () => setTrackId(t.track_id), off: playing })),
+  ])
+
   return (
-    <section className={`studio${dockOpen ? '' : ' dock-closed'}`} hidden={hidden} aria-label="Studio">
+    <section className={`studio${dockOpen ? '' : ' dock-closed'}`} hidden={hidden} aria-label="Studio"
+      onDragOver={(e) => { if (!playing && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true) } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropping(false) }}
+      onDrop={(e) => { e.preventDefault(); setDropping(false); if (!playing) [...e.dataTransfer.files].forEach((f) => upload(f)) }}>
+      {dropping && <div className="drop-here" aria-hidden="true">
+        <p>Drop to import{song ? '. A MIDI file adds its parts to the open song.' : ''}</p></div>}
       <Transport playing={playing} blocked={blocked} play={play} stop={stop} latest={latest} readout={readout}
         fade={song?.audio_path && !drill ? fade : null}
         setFade={(f) => { setFade(f); localStorage.setItem('f0craft.fade', String(f)); if (playing) send('set_mix', mixOf(f)) }}
@@ -384,17 +418,19 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
                     </button>
                   </li>
                 ))}
-                {songs && !songs.length && <li className="muted pad">No songs yet. Import a recording or a MIDI file.</li>}
+                {songs && !songs.length && !imports.length && <li className="pad empty-songs">
+                  <p className="muted">No songs yet. Drop a recording or a MIDI file anywhere here, or start with a short tune.</p>
+                  <button className="primary small" onClick={demo}>Add the demo song</button></li>}
               </ul>
             )}
-            <label className="import">Import a song<input type="file" accept="audio/*,.mid,.midi,.f0c,.json" disabled={playing}
+            <label className="import" title="Or drop files anywhere in the Studio">Import a song<input ref={fileInput} type="file" accept="audio/*,.mid,.midi,.f0c,.json" disabled={playing}
               onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) upload(f) }} /></label>
             {song && doc && <SongFacts doc={doc} lanes={lanes} />}
             {song && parts.length > 0 && (
               <div className="export pad" title="A MIDI file of the notes, tempo, meter, sections and chord symbols, for a DAW or notation program">
                 <span className="muted">Export as MIDI</span>
-                <a className="tool" href={`${API_URL}/songs/${song.song_id}/export.mid`} download>All parts</a>
-                {trackId && <a className="tool" href={`${API_URL}/songs/${song.song_id}/export.mid?tracks=${encodeURIComponent(trackId)}`} download>This part</a>}
+                <a className="tool" href={exportUrl()} download onClick={() => exported('All parts')}>All parts</a>
+                {trackId && <a className="tool" href={exportUrl(trackId)} download onClick={() => exported('This part')}>This part</a>}
               </div>
             )}
             {song && !song.audio_path && !drill && (
@@ -430,7 +466,10 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
               {song ? <p>This song has no part with notes to study.</p> : <>
                 <h2>Choose a song to study and play along with</h2>
                 <p className="muted">Import a recording and it is separated into parts, transcribed, and given chords,
-                  sections and a tempo. MIDI and .f0c files are read as they are.</p>
+                  sections and a tempo. MIDI and .f0c files are read as they are. Drop files anywhere here.</p>
+                {songs && !songs.length && <p><button className="primary" onClick={demo}>Add the demo song</button>
+                  <span className="muted"> An eight-bar tune with a melody and a bass line.</span></p>}
+                <p className="muted">Press <kbd>Ctrl</kbd> <kbd>K</kbd> for every command.</p>
               </>}
             </div>
           )}
