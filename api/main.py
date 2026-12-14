@@ -4,7 +4,7 @@
 
 Additions to the spec's endpoint table, needed by the practice loop:
 GET /api/v1/songs (library), GET /api/v1/jobs (imports being analysed),
-GET /api/v1/jobs/{id} (audio analysis progress), GET /api/v1/songs/{id}/export.mid,
+GET /api/v1/jobs/{id} (audio analysis progress), POST /api/v1/jobs/{id}/cancel, GET /api/v1/songs/{id}/export.mid,
 GET /api/v1/lessons/{id}, GET /api/v1/hardware/calibration?device_uid=..., and import with
 a song_id form field to attach a MIDI file's tracks to an existing song (e.g. a melody
 reference for an analysed recording).
@@ -97,25 +97,40 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         finally:
             c.close()
 
+    cancelled: set[str] = set()  # jobs asked to stop: the next progress report raises Cancelled
+
+    class Cancelled(Exception):
+        pass
+
     def run_import(job_id: str, path: Path, title: str | None) -> None:
         from core.analysis.pipeline import analyze
 
+        def report(stage: str, f: float) -> None:
+            if job_id in cancelled:
+                raise Cancelled
+            c.execute("UPDATE import_jobs SET stage=?, progress=? WHERE job_id=?", (stage, f, job_id))
+
         c = db.connect(db_path)
         try:
+            if job_id in cancelled:
+                raise Cancelled
             c.execute("UPDATE import_jobs SET state='running' WHERE job_id=?", (job_id,))
-            doc = analyze(path, lambda stage, f: c.execute(
-                "UPDATE import_jobs SET stage=?, progress=? WHERE job_id=?", (stage, f, job_id)))
+            doc = analyze(path, report)
             if title:
                 doc = doc.model_copy(update={"metadata": doc.metadata.model_copy(update={"title": title})})
             song_id = db.put_document(c, doc, str(path))
             c.execute("UPDATE import_jobs SET state='done', song_id=?, finished_at=? WHERE job_id=?",
                       (song_id, db.now(), job_id))
+        except Cancelled:  # the worker subprocess was killed on the way out (pipeline.stem_note_tracks)
+            c.execute("UPDATE import_jobs SET state='cancelled', finished_at=? WHERE job_id=?", (db.now(), job_id))
+            path.unlink(missing_ok=True)  # no song refers to it
         except Exception as e:  # reported through GET /jobs/{id}
             error = ("ffmpeg could not read this file as audio." if isinstance(e, subprocess.CalledProcessError)
                      and Path(str(e.cmd[0])).name in ("ffmpeg", "ffprobe") else f"{type(e).__name__}: {e}")
             c.execute("UPDATE import_jobs SET state='failed', error=?, finished_at=? WHERE job_id=?",
                       (error[:2000], db.now(), job_id))
         finally:
+            cancelled.discard(job_id)
             c.close()
 
     @app.post("/api/v1/songs/import", status_code=201)
@@ -162,6 +177,16 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         """Imports still being analysed, oldest first: the UI shows them after a reload."""
         return [dict(r) for r in c.execute(
             "SELECT * FROM import_jobs WHERE state IN ('queued', 'running') ORDER BY created_at")]
+
+    @app.post("/api/v1/jobs/{job_id}/cancel", status_code=202)
+    def cancel_job(job_id: str, c=Depends(conn)):
+        row = c.execute("SELECT state FROM import_jobs WHERE job_id=?", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "job not found")
+        if row["state"] not in ("queued", "running"):
+            raise HTTPException(409, f"the import is {row['state']}")
+        cancelled.add(job_id)
+        return {"job_id": job_id, "state": "cancelling"}
 
     @app.get("/api/v1/jobs/{job_id}")
     def get_job(job_id: str, c=Depends(conn)):

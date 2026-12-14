@@ -16,7 +16,7 @@ export async function api<T>(path: string, init?: RequestInit & { json?: unknown
 export type TrackInfo = { track_id: string; role: string; instrument: string; provenance: string; algorithm: string | null; notes: number }
 export type Song = { song_id: string; title: string; artist: string | null; audio_path: string | null; bpm: number | null;
                      musical_key: string | null; tracks: TrackInfo[] }
-export type Job = { job_id: string; filename: string; state: 'queued' | 'running' | 'done' | 'failed'; song_id: string | null
+export type Job = { job_id: string; filename: string; state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled'; song_id: string | null
                     error: string | null; stage: string | null; progress: number | null; created_at: string }
 
 export type Summary = {

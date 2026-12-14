@@ -331,12 +331,17 @@ def stem_note_tracks(path: Path, stem_dir: Path | None = None,
         run = subprocess.Popen([str(ML_PYTHON), str(worker), str(path), *([str(stem_dir)] if stem_dir else [])],
                                stdout=out, stderr=subprocess.PIPE, text=True)
         log = []
-        for line in run.stderr:
-            if line.startswith("@progress "):
-                _, stage, f = line.split()
-                report(stage, float(f))
-            else:
-                log.append(line)
+        try:
+            for line in run.stderr:
+                if line.startswith("@progress "):
+                    _, stage, f = line.split()
+                    report(stage, float(f))  # may raise: the import was cancelled
+                else:
+                    log.append(line)
+        except BaseException:
+            run.kill()
+            run.wait()
+            raise
         if run.wait():
             raise RuntimeError(f"{worker.name} failed on {path}:\n{''.join(log)[-3000:]}")
         out.seek(0)

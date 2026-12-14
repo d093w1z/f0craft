@@ -76,7 +76,8 @@ export type Telemetry = {
   audio_input: AudioInput | null
   active_midi_notes: { note: number; velocity: number; held_ms: number; on_sample: number; song_time_sec: number | null }[]
   calibration: Calibration
-  stats: { buffer_size: number; input_drops: number; midi_drops: number }
+  stats: { buffer_size: number; input_drops: number; midi_drops: number
+           limited_periods?: number; output_muted?: boolean }  // the engine's output guard
 }
 
 // A UMDS track as the engine builds it; the API validates it.

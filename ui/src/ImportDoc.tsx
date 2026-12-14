@@ -3,7 +3,7 @@
 import type { Job } from './api'
 
 // An import from file choice to song: job is null while the file uploads.
-export type Import = { key: string; filename: string; job: Job | null; error: string; started: number }
+export type Import = { key: string; filename: string; job: Job | null; error: string; started: number; cancelling?: boolean }
 
 // The analysis stages, in order, as core.analysis.pipeline.STAGES names them.
 const STAGES: [string, string][] = [
@@ -25,7 +25,7 @@ export function importStatus(i: Import): string {
 
 const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
 
-export default function ImportDoc({ imp, now, onClose }: { imp: Import; now: number; onClose: () => void }) {
+export default function ImportDoc({ imp, now, onClose, onCancel }: { imp: Import; now: number; onClose: () => void; onCancel: () => void }) {
   const at = STAGES.findIndex(([k]) => k === imp.job?.stage)
   const p = importProgress(imp)
   return (
@@ -42,6 +42,8 @@ export default function ImportDoc({ imp, now, onClose }: { imp: Import; now: num
           return <li key={k} className={state}>{label}</li>
         })}
       </ol>
+      {!imp.error && imp.job && <button className="tool" onClick={onCancel} disabled={imp.cancelling}>
+        {imp.cancelling ? 'Cancelling…' : 'Cancel the import'}</button>}
       {imp.error && <>
         <p className="error">{imp.error}</p>
         <button className="tool" onClick={onClose}>Close</button>

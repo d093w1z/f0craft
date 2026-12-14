@@ -32,8 +32,17 @@ export function setTheme(name: ThemeName) {
 }
 
 // Before the first render: the saved theme, else dark.
+// Interface size, 80% to 150%: every size in the CSS scales with --ui-scale.
+export const uiScale = () => Math.min(1.5, Math.max(0.8, Number(localStorage.getItem('f0craft.scale')) || 1))
+export function setUiScale(v: number) {
+  localStorage.setItem('f0craft.scale', String(v))
+  document.documentElement.style.setProperty('--ui-scale', String(v))
+  window.dispatchEvent(new Event('themechange'))  // canvases measure again
+}
+
 export function initTheme() {
   document.documentElement.dataset.theme = localStorage.getItem('f0craft.theme') === 'high-contrast' ? 'high-contrast' : 'dark'
+  document.documentElement.style.setProperty('--ui-scale', String(uiScale()))
   loadTheme()
 }
 

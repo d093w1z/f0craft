@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS hardware_profiles (
 CREATE TABLE IF NOT EXISTS import_jobs (
     job_id TEXT PRIMARY KEY,
     filename TEXT NOT NULL,
-    state TEXT NOT NULL,          -- queued | running | done | failed
+    state TEXT NOT NULL,          -- queued | running | done | failed | cancelled
     stage TEXT,                   -- while running: the analysis stage (core.analysis.pipeline.STAGES)
     progress REAL,                -- while running: 0..1 overall
     song_id TEXT,

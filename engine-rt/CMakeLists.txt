@@ -35,6 +35,11 @@ foreach(t richter_test bend_classifier_test)
   add_test(NAME ${t} COMMAND ${t})
 endforeach()
 
+add_executable(output_guard_test tests/output_guard_test.cpp)  # header-only, no JACK needed
+target_include_directories(output_guard_test PRIVATE src)
+target_compile_options(output_guard_test PRIVATE -UNDEBUG -Wall -Wextra)
+add_test(NAME output_guard_test COMMAND output_guard_test)
+
 pkg_check_modules(AUBIO IMPORTED_TARGET aubio)
 if(AUBIO_FOUND)
   add_library(f0craft_pitch src/dsp/pitch_tracker.cpp)

@@ -266,3 +266,34 @@ def test_peaks_follow_the_recording(client):
     assert max(p["peaks"][:45]) < 0.01 and min(p["peaks"][55:]) > 0.9
     assert c.get(f"/api/v1/songs/{song}/peaks").json() == p  # from the cache
     assert c.get("/api/v1/songs/nope/peaks").status_code == 404
+
+
+def test_cancel_an_import(client, monkeypatch):
+    import threading
+
+    api, tmp = client
+    import core.analysis.pipeline as pipeline
+
+    started, stop = threading.Event(), threading.Event()
+
+    def analyze(path, report):
+        report("separating", 0.1)
+        started.set()
+        stop.wait(5)
+        report("separating", 0.2)  # raises once cancelled
+        raise AssertionError("not cancelled")
+
+    monkeypatch.setattr(pipeline, "analyze", analyze)
+    job_id = api.post("/api/v1/songs/import", files={"file": ("song.wav", b"RIFF....")}).json()["job_id"]
+    assert started.wait(5)
+    assert api.post(f"/api/v1/jobs/{job_id}/cancel").status_code == 202
+    stop.set()
+    for _ in range(50):
+        job = api.get(f"/api/v1/jobs/{job_id}").json()
+        if job["state"] not in ("queued", "running"):
+            break
+        time.sleep(0.05)
+    assert job["state"] == "cancelled" and job["song_id"] is None
+    assert api.get("/api/v1/jobs").json() == []
+    assert api.post(f"/api/v1/jobs/{job_id}/cancel").status_code == 409
+    assert api.post("/api/v1/jobs/nope/cancel").status_code == 404

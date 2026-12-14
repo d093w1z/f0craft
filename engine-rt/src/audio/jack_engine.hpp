@@ -7,6 +7,7 @@
 // calibration burst. It never allocates, locks, logs or makes syscalls.
 #pragma once
 
+#include "audio/output_guard.hpp"
 #include "rt/spsc_queue.hpp"
 
 #include <jack/jack.h>
@@ -69,6 +70,10 @@ public:
     float take_input_peak() noexcept { return input_peak_.exchange(0.0f, std::memory_order_relaxed); }
     std::uint64_t input_drops() const noexcept { return input_drops_.load(std::memory_order_relaxed); }
     std::uint64_t midi_drops() const noexcept { return midi_drops_.load(std::memory_order_relaxed); }
+    // The output guard: periods the limiter held down, and whether the output is muted (NaN or a
+    // runaway level reached it; cleared by the next start_jam).
+    std::uint64_t limited_periods() const noexcept { return limited_.load(std::memory_order_relaxed); }
+    bool output_muted() const noexcept { return out_muted_.load(std::memory_order_relaxed); }
 
     // CLOCK_REALTIME microseconds at which master sample `s` passed the engine's ports.
     // Non-RT. Lets external tools line engine samples up with their own wall-clock logs.
@@ -135,7 +140,10 @@ private:
     std::atomic<std::uint64_t> input_drops_{0}, midi_drops_{0};
     std::atomic<bool> playing_{false};
     std::atomic<float> mix_stereo_{1.0f}, mix_part_{1.0f};
-    std::atomic<float> input_peak_{0.0f};  // largest |mic sample| since the last take_input_peak()
+    std::atomic<float> input_peak_{0.0f};
+    OutputGuard guard_{48000};           // audio thread only; rebuilt at the real rate before activation
+    std::atomic<bool> out_muted_{false}, unmute_{false};
+    std::atomic<std::uint64_t> limited_{0};  // largest |mic sample| since the last take_input_peak()
     static_assert(std::atomic<float>::is_always_lock_free);
     float cur_stereo_ = 1.0f, cur_part_ = 1.0f;  // callback-private: the volumes last rendered
     JamParams jam_;

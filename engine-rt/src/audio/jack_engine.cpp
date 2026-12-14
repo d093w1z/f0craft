@@ -41,6 +41,7 @@ JackEngine::JackEngine(Options opt) : opt_(opt) {
     client_ = jack_client_open(opt.name.c_str(), JackNoStartServer, &status);
     if (!client_) throw std::runtime_error("cannot connect to JACK/PipeWire (status " + std::to_string(status) + ")");
     sample_rate_ = jack_get_sample_rate(client_);
+    guard_ = OutputGuard(sample_rate_);
     buffer_size_ = jack_get_buffer_size(client_);
     if (buffer_size_ > kMaxBlock) throw std::runtime_error("JACK period larger than kMaxBlock");
 
@@ -132,6 +133,7 @@ std::uint32_t JackEngine::reported_playback_latency() const {
 void JackEngine::start_jam(JamParams p) {
     stop_jam();
     jam_ = std::move(p);
+    unmute_.store(true, std::memory_order_release);  // a new jam gets a fresh output guard
     playing_.store(true, std::memory_order_release);
 }
 
@@ -200,6 +202,14 @@ int JackEngine::process(jack_nframes_t n) noexcept {
             }
         }
     }
+
+    if (unmute_.exchange(false, std::memory_order_acq_rel)) guard_.reset();
+    switch (guard_.process(l, r, n)) {
+        case OutputGuard::Result::limited: limited_.fetch_add(1, std::memory_order_relaxed); break;
+        case OutputGuard::Result::muted: out_muted_.store(true, std::memory_order_relaxed); break;
+        case OutputGuard::Result::clean: break;
+    }
+    if (!guard_.muted()) out_muted_.store(false, std::memory_order_relaxed);
 
     clock_.store(t0 + n, std::memory_order_release);
     return 0;

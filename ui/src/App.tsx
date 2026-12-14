@@ -4,8 +4,9 @@ import { drawFretboard, drawHarp, drawKeyboard, expectedAt, drawPitchScope, draw
          type ScopePoint, SCOPE_SECONDS } from './draw'
 import { chordName, guitarPositions, HARP_KEYS, harpTab, noteName, profile, PROFILES } from './instrument'
 import { Palette, toast, Toasts, useCommands } from './commands'
+import { Value } from './Value'
 import Studio from './Studio'
-import { currentTheme, setTheme, THEMES, type ThemeName } from './theme'
+import { currentTheme, setTheme, setUiScale, THEMES, uiScale, type ThemeName } from './theme'
 import { connect, epochMs, jamSongTime, type Calibration, type CommandResult, type Harmonica, type InstrumentKind,
          type SessionTake, type Telemetry } from './telemetry'
 
@@ -244,6 +245,11 @@ export default function App() {
     lastOutput.current = output || lastOutput.current
   }, [output])
 
+  const muted = !!panel?.stats.output_muted
+  useEffect(() => {
+    if (muted) toast('The engine muted its output: the mix went invalid or ran away. Play again to unmute; restart f0craft-rt if it repeats.')
+  }, [muted])
+
   useCommands('app', () => [
     ...VIEWS.map(([v, name]) => ({ label: `Go to ${name}`, keys: `Alt+${VIEWS.findIndex(([x]) => x === v) + 1}`, run: () => setView(v) })),
     ...THEMES.map(([k, name]) => ({ label: `Theme: ${name}`, run: () => setTheme(k), off: currentTheme() === k })),
@@ -341,6 +347,9 @@ export default function App() {
             {links && <div><dt>Microphone</dt><dd>{links.mic ? portLabel(links.mic_port) : <span className="error">not connected</span>}</dd></div>}
             {links && <div><dt>Output</dt><dd>{links.outputs ? portLabel(links.output_port) : <span className="error">not connected</span>}</dd></div>}
             {panel && <div><dt>Buffer</dt><dd>{panel.stats.buffer_size} samples, {(panel.stats.buffer_size / panel.sample_rate * 1000).toFixed(1)} ms</dd></div>}
+            {panel?.stats.limited_periods !== undefined && <div><dt>Output guard</dt><dd>
+              {muted ? <span className="error">muted: the mix went invalid</span>
+                : panel.stats.limited_periods ? `held ${panel.stats.limited_periods} loud moments under full scale` : 'nothing to catch so far'}</dd></div>}
             {panel && <div><dt>Dropped</dt><dd>{panel.stats.input_drops} audio, {panel.stats.midi_drops} MIDI
               {panel.stats.input_drops + panel.stats.midi_drops > 0 && <span className="muted"> (a busy machine; scores may suffer)</span>}</dd></div>}
             <div><dt>Listening for</dt><dd>{prof.label}{instrument.kind === 'harmonica' ? ` in ${instrument.key}` : ''}, from {prof.input === 'midi' ? 'MIDI' : 'the microphone'}</dd></div>
@@ -379,6 +388,7 @@ function Shortcuts() {
 function Appearance() {
   const [name, setName] = useState<ThemeName>(currentTheme)
   const [stopInPlace, setStopInPlace] = useState(() => localStorage.getItem('f0craft.stopInPlace') === '1')
+  const [scale, setScale] = useState(uiScale)
   return (
     <div className="setup-col">
       <h2>Preferences</h2>
@@ -386,6 +396,8 @@ function Appearance() {
         {THEMES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
       </select></label>
       <p className="hint">High contrast pushes text, lines and the grid further apart, for bright rooms or tired eyes.</p>
+      <span className="inline">Size<Value label="Interface size" value={scale} min={0.8} max={1.5} step={0.05} reset={1}
+        onChange={(v) => { setScale(v); setUiScale(v) }} format={(v) => `${Math.round(v * 100)}%`} parse={(s) => parseFloat(s) / 100} /></span>
       <label className="inline">When you stop<select value={stopInPlace ? '1' : '0'}
         onChange={(e) => { localStorage.setItem('f0craft.stopInPlace', e.target.value); setStopInPlace(e.target.value === '1') }}>
         <option value="0">Go back to the start marker</option><option value="1">Stay where you stopped</option>

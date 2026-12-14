@@ -201,7 +201,7 @@ canvas { display: block; }
 
 /* Studio */
 .studio { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.banner { padding: 5px 16px; background: var(--surface-raised); border-bottom: 1px solid var(--border-subtle); color: var(--text-muted); }
+.banner { display: flex; align-items: center; gap: 12px; padding: 5px 16px; background: var(--surface-raised); border-bottom: 1px solid var(--border-subtle); color: var(--text-muted); }
 .banner.error { color: var(--text-error); }
 
 /* Transport: always reachable, read at a glance while playing. */

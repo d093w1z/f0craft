@@ -601,7 +601,8 @@ int main(int argc, char** argv) try {
                              {"round_trip_ms", double(cal.round_trip_samples) * 1000.0 / sr}, {"spread_ms", cal.spread_ms},
                              {"bursts_detected", cal.detected}, {"bursts_attempted", cal.attempts}, {"error", cal.error},
                              {"reported_ms", double(eng->reported_capture_latency() + eng->reported_playback_latency()) * 1000.0 / sr}}},
-            {"stats", {{"buffer_size", eng->buffer_size()}, {"input_drops", eng->input_drops()}, {"midi_drops", eng->midi_drops()}}},
+            {"stats", {{"buffer_size", eng->buffer_size()}, {"input_drops", eng->input_drops()}, {"midi_drops", eng->midi_drops()},
+                       {"limited_periods", eng->limited_periods()}, {"output_muted", eng->output_muted()}}},
         };
         ws.broadcast(frame.dump());
     }

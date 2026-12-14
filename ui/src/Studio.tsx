@@ -64,6 +64,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const [fade, setFade] = useState(() => Number(localStorage.getItem('f0craft.fade') ?? 0))
   const [speed, setSpeed] = useState(1)  // playback rate, pitch kept: 0.5 = half speed
   const [preparing, setPreparing] = useState('')
+  const prep = useRef<AbortController | null>(null)  // the guide and stretch requests before Play, to cancel them
   const [doc, setDoc] = useState<SongDoc | null>(null)
   const [part, setPart] = useState<PartTrack | null>(null)
   const [partVersion, setPartVersion] = useState(0)  // bumped after an edit is saved
@@ -203,10 +204,13 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     }
     // The song's recording with the part beside it for the crossfader; with no recording, your
     // own backing track, else the part alone.
+    const ac = new AbortController()
+    prep.current = ac
+    const failed = (what: string, e: unknown) => ac.signal.aborted ? undefined : setPlayError(`${what}: ${(e as Error).message}`)
     const guide = async () => {
       setPreparing('Rendering the part…')
       try {
-        return (await api<{ audio_path: string }>(`/songs/${song.song_id}/tracks/${trackId}/guide`, { method: 'POST' })).audio_path
+        return (await api<{ audio_path: string }>(`/songs/${song.song_id}/tracks/${trackId}/guide`, { method: 'POST', signal: ac.signal })).audio_path
       } finally {
         setPreparing('')
       }
@@ -217,20 +221,21 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
       if (song.audio_path) partPath = await guide()
       else if (!path) path = await guide()
     } catch (e) {
-      return setPlayError(`Could not make the guide track: ${(e as Error).message}`)
+      return failed('Could not make the guide track', e)
     }
     if (speed !== 1) {
       setPreparing(`Preparing the song at ${Math.round(speed * 100)}%…`)
-      const stretched = (p: string) => p ? api<{ audio_path: string }>('/stretch', { method: 'POST', json: { audio_path: p, rate: speed } })
+      const stretched = (p: string) => p ? api<{ audio_path: string }>('/stretch', { method: 'POST', json: { audio_path: p, rate: speed }, signal: ac.signal })
         .then((r) => r.audio_path) : Promise.resolve('')
       try {
         [path, partPath] = await Promise.all([stretched(path), stretched(partPath)])
       } catch (e) {
-        return setPlayError(`Could not change the speed: ${(e as Error).message}`)
+        return failed('Could not change the speed', e)
       } finally {
         setPreparing('')
       }
     }
+    if (ac.signal.aborted) return
     send('set_mix', partPath ? mixOf(fade) : { recording: 1, part: 1 })
     send('start_jam', { audio_path: path, part_path: partPath, loop_start_sec: loop.from, loop_end_sec: loop.to, loop: repeat && loop.to > 0,
                         playback_rate: speed, metronome_enabled: click && clickBpm > 0, count_in: countIn && clickBpm > 0, bpm: clickBpm,
@@ -284,7 +289,11 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
       for (const i of running) {
         const job = await api<Job>(`/jobs/${i.job!.job_id}`).catch(() => null)
         if (!job) continue
-        if (job.state === 'done') {
+        if (job.state === 'cancelled') {
+          setImports((list) => list.filter((x) => x.key !== i.key))
+          setOpenImport((open) => (open === i.key ? '' : open))
+          toast(`Import of ${i.filename} cancelled`)
+        } else if (job.state === 'done') {
           setImports((list) => list.filter((x) => x.key !== i.key))
           toast(`${i.filename} is ready to study`)
           await load()
@@ -385,7 +394,8 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
         drill={drill} beats={drill ? [] : lanes?.beats ?? []}
         bpm={drill ? drill.tempo_bpm : song?.bpm ?? null}
         expected={shown?.notes ?? []} instrumentInput={prof.input} />
-      {(message || preparing) && <p className={message ? 'banner error' : 'banner'} role="status">{message || preparing}</p>}
+      {(message || preparing) && <p className={message ? 'banner error' : 'banner'} role="status">{message || preparing}
+        {!message && preparing && <button className="tool" onClick={() => { prep.current?.abort(); setPreparing('') }}>Cancel</button>}</p>}
       {drill && <DrillSheet drill={drill} latest={latest} />}
 
       <div className={`studio-main${browserOpen ? '' : ' browser-closed'}`}>
@@ -443,7 +453,11 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
 
         <div className="center">
           {shownImport ? (
-            <ImportDoc imp={shownImport} now={now} onClose={() => {
+            <ImportDoc imp={shownImport} now={now} onCancel={() => {
+              editImport(shownImport.key, { cancelling: true })
+              api(`/jobs/${shownImport.job!.job_id}/cancel`, { method: 'POST' })
+                .catch((e) => { editImport(shownImport.key, { cancelling: false }); toast(`Could not cancel: ${e.message}`) })
+            }} onClose={() => {
               setImports((list) => list.filter((x) => x.key !== shownImport.key))
               setOpenImport('')
             }} />
