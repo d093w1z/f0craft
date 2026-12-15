@@ -4,7 +4,7 @@
   tracker's settings and this scorer are known to work before anyone records. Not the gate.
 - test_public_recordings: real singers and guitarists recorded by others. Pitch is held to the
   gate for voice; for guitar, solos whose strings ring together, only to no worse than now.
-- test_public_tunes: the gate's clean tune, sung by others: the best reach it, the average doesn't.
+- test_public_tunes: the gate's clean tune, sung by others: some songs reach it, the average doesn't.
 - test_real_recordings: the exit criterion. Skipped, not passed, until all three are recorded.
 """
 

@@ -17,7 +17,7 @@ Per instrument, on real recordings:
 | | Steady notes (95 %) | Octave errors (2 %) | Clean tune (90) |
 | :-- | --: | --: | :-- |
 | Guitar, own take | **98.3 %** | **0.8 %** | open: the tune recorded was played unevenly, with a wrong note, and scores 76 |
-| Voice, public recordings | **96.4 %** | **1.1 %** | close: 79 and 88 on average, best 90 and 94 (below) |
+| Voice, public recordings | **96.4 %** | **1.1 %** | close: 17 of 50 songs reach 90, average 88; "Row" averages 79, best just under 90 (below) |
 | Keyboard | open | open | open: loud 50 Hz hum in the recording, to be made again |
 
     python experiments/record.py keyboard          # through the mic, not MIDI; also guitar, voice --low A2
@@ -58,8 +58,8 @@ every other recording; on the rest:
 | Free singing (vocadito) | 68 % / 74 | 70 % / 75 |
 
 (Both columns use the scorer as it is now.) Perfect note boundaries would score 94 on average, and
-boundaries off by 20 ms about 91, so an average of 90 is not a sensible target for singing; single
-clean takes do reach it. Free singing stays the hardest: a second person's notes score 86 there.
+boundaries off by 20 ms about 91, so an average of 90 is not a sensible target for singing; 17 of
+the 50 songs reach it, none of the 10 takes of "Row". Free singing stays the hardest: a second person's notes score 86 there.
 
 **Repeated notes in the scorer (fixed, all instruments).** In self-paced mode, one note missed from
 a run on the same pitch made the scorer pair the rest with their neighbours, and notes on time
