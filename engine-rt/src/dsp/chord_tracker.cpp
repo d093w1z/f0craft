@@ -27,10 +27,10 @@ constexpr float kBassShare = 1.0f;
 constexpr float kFaint = 0.005f;               // notes this far below the loudest are ignored
 constexpr float kCompress = 0.5f;             // loud notes don't drown the third
 constexpr float kBassBonus = 0.08f;           // the lowest note is usually the root
-constexpr float kPlainBonus = 0.02f;          // major and minor are the common reading
+constexpr float kPlainBonus = 0.05f;          // major and minor are the common reading
 constexpr float kSharpness = 28.0f;
 constexpr float kChordLean = 2.0f;            // log-odds; a missed chord is worse than a melody read as one
-constexpr float kChangeCost = 10.0f;           // log-probability a change of chord has to win back
+constexpr float kChangeCost = 6.0f;            // log-probability a change of chord has to win back
 
 }  // namespace
 

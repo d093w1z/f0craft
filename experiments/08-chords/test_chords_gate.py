@@ -4,8 +4,9 @@
   font its constants were set on and from one they weren't: >= 80 % of chords per instrument.
 - test_take_through_the_engine: a chord song played through the live engine's graph loop comes back
   as a take that scores against the song's chord lane.
-- test_real_recordings: the spec's exit criterion, >= 80 % on strummed and held chords actually
-  played. Skipped, not passed, until test-data/chords has recordings (experiments/record.py makes them).
+- test_public_recordings: the spec's exit criterion, >= 80 % on strummed and held chords, on real
+  players recorded by others. Skipped, not passed, until experiments/datasets.py has fetched them.
+- test_own_recordings: the same on takes made with experiments/record.py, if there are any.
 """
 
 import asyncio
@@ -28,6 +29,7 @@ from core.schema.umds import Track  # noqa: E402
 from core.scoring.chord_scorer import score_chords  # noqa: E402
 from evaluate import ANALYZE, evaluate, false_chords  # noqa: E402
 from chord_recordings import FOLDER, score_all  # noqa: E402
+from public_chords import HELD, have, score_all as public_chords  # noqa: E402
 
 MIN_ACCURACY = 0.80
 NAME, PORT = "f0craft-rt-gate8", 9018
@@ -101,7 +103,14 @@ def test_take_through_the_engine():
     assert abs(s["timing_ms"]["mean"]) < 60
 
 
-def test_real_recordings():
+def test_public_recordings():
+    if not (have("guitarset") and have("smd-piano")):
+        pytest.skip("public recordings not downloaded: run experiments/datasets.py")
+    res = public_chords()
+    assert all(r[HELD][0] >= MIN_ACCURACY for r in res.values()), res
+
+
+def test_own_recordings():
     if not any(FOLDER.glob("*.json")):
         pytest.skip("no chord recordings yet: run experiments/record.py guitar-chords")
     res = score_all(FOLDER)
