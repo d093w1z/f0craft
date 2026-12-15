@@ -76,6 +76,37 @@ int main() {
     assert(p.notes[3].pitch_midi == 59 && std::abs(p.notes[3].cents_offset + 10) < 1);
     assert(std::abs(p.notes[2].start_sec - 50.0 * hop / sr) < 1e-9);
     assert(p.notes[0].instrument_meta->instrument == "guitar_standard" && !p.notes[0].instrument_meta->hole);
+    {   // Singing: a scoop up to G3, the same pitch on a second syllable, a wobble, then a slide to A3.
+        std::vector<HarpFrame> v;
+        dsp::BandLevels open, shut;
+        open.fill(-30), shut.fill(-55);
+        auto sing = [&](int n, float from, float to, float conf, const dsp::BandLevels& b) {
+            for (int i = 0; i < n; ++i) {
+                HarpFrame f{};
+                f.sample = v.size() * hop, f.rms_db = -20, f.confidence = conf, f.bands_db = b;
+                f.pitched = conf > 0.9f, f.midi_float = f.pitched ? from + (to - from) * float(i) / float(n) : 0;
+                v.push_back(f);
+            }
+        };
+        sing(40, 0, 0, 0.2f, shut);
+        sing(25, 53.6f, 54.2f, 0.99f, open);  // the scoop: 0.13 s around F#3
+        sing(90, 55, 55.1f, 0.99f, open);
+        sing(5, 55, 55, 0.95f, shut);         // "row, row"
+        sing(60, 55, 55.1f, 0.99f, open);
+        sing(8, 56, 56, 0.99f, open);         // a wobble is no note
+        sing(60, 55, 55.1f, 0.99f, open);
+        sing(12, 55.2f, 56.8f, 0.99f, open);  // nor is a slide
+        sing(80, 57, 57, 0.99f, open);
+        sing(40, 0, 0, 0.2f, shut);
+        const session::Timeline tl{.sample_rate = sr, .origin = 0, .loop_start = 0};
+        const auto t = session::sung_take(v, tl, "voice", hop);
+        assert(t.notes.size() == 3);
+        assert(t.notes[0].pitch_midi == 55 && t.notes[1].pitch_midi == 55 && t.notes[2].pitch_midi == 57);
+        auto near = [&](double sec, int f) { return std::abs(sec - double(f) * hop / sr) < 0.05; };
+        assert(near(t.notes[0].start_sec, 40) && near(t.notes[1].start_sec, 157) && near(t.notes[2].start_sec, 294));
+        assert(session::sung_take({}, tl, "voice", hop).notes.empty());
+        assert(session::sung_take(std::span(v).first(45), tl, "voice", hop).notes.empty());
+    }
     {   // Chords: one from the count-in into the song, then a change; at half speed.
         std::vector<dsp::ChordFrame> fr;
         for (std::uint64_t k = 0; k < 94; ++k) {  // 4 s

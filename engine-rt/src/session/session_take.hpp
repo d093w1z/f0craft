@@ -9,6 +9,7 @@
 
 #include "audio/jack_engine.hpp"
 #include "dsp/chord_tracker.hpp"
+#include "dsp/pitch_tracker.hpp"
 #include "dsp/richter.hpp"
 #include "schema/umds.hpp"
 
@@ -27,6 +28,7 @@ struct HarpFrame {
     std::int8_t hole, bend;
     dsp::Breath breath;
     char state[12];
+    dsp::BandLevels bands_db;  // voice only
 };
 
 struct Timeline {
@@ -50,6 +52,14 @@ umds::Track harmonica_take(std::span<const HarpFrame> frames, const Timeline& tl
 // semitone; cents_offset the median offset from it, within ±50.
 umds::Track pitched_take(std::span<const HarpFrame> frames, const Timeline& tl, const std::string& instrument,
                          std::uint32_t hop = 256, std::size_t min_frames = 10);
+
+// Singing. Cut with the whole take in view, as slides, scoops and repeated notes can't be told
+// apart frame by frame: the frames are laid on semitones with a cost for each change, so a wobble
+// or a slide is no note of its own; a held pitch is cut where a new syllable starts, which shows
+// as the sound brightening; and a short note leading up into the next is its scoop.
+// `frames` without a break, pitched or not, from a tracker with cfg.timbre.
+umds::Track sung_take(std::span<const HarpFrame> frames, const Timeline& tl, const std::string& instrument,
+                      std::uint32_t hop = 256);
 
 // Chords heard by the mic (dsp/chord_tracker.hpp): no notes, only the chord lane. A chord already
 // sounding when the song starts begins with it. Confidence is the chord's mean probability over

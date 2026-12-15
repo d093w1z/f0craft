@@ -28,12 +28,13 @@ int main(int argc, char** argv) try {
         dsp::PitchFrame fr;
         if (!tracker.process(buf->data, fr)) continue;
         frames.push_back({.sample = fr.sample_index, .rms_db = fr.rms_db, .freq_hz = fr.freq_hz, .midi_float = fr.midi_float,
-                          .confidence = fr.confidence, .pitched = fr.pitched});
+                          .confidence = fr.confidence, .pitched = fr.pitched, .bands_db = fr.bands_db});
         t.push_back(double(fr.sample_index) / cfg.sample_rate);
         loud.push_back(fr.rms_db >= cfg.gate_dbfs);
         midi.push_back(fr.pitched ? json(fr.midi_float) : json(nullptr));
     }
-    const umds::Track take = session::pitched_take(frames, {.sample_rate = cfg.sample_rate}, argv[2]);
+    const session::Timeline tl{.sample_rate = cfg.sample_rate};
+    const umds::Track take = std::string_view(argv[2]) == "voice" ? session::sung_take(frames, tl, argv[2]) : session::pitched_take(frames, tl, argv[2]);
     std::cout << json{{"take", take}, {"t", t}, {"midi", midi}, {"loud", loud}} << "\n";
     del_fvec(buf);
     del_aubio_source(src);

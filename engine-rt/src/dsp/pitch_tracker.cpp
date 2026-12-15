@@ -41,6 +41,8 @@ constexpr float kHighestMultipleHz = 1400.0f;
 constexpr float kPresent = 0.35f;     // a pitch this strong next to its loudest harmonic is really there
 constexpr float kAsHeardBias = 1.4f;  // the pitch as YIN heard it must be beaten by this much
 
+constexpr std::uint32_t kTimbreFrame = 1024;
+
 struct Raw {
     std::uint64_t centre;
     float rms_db, confidence, midi;
@@ -62,11 +64,18 @@ struct PitchTracker::Impl {
     std::array<Raw, 3> raw{};
     std::size_t n_raw = 0;
     std::vector<float> recent, window;  // the last frame of band-passed input, oldest first; Hann
+    std::vector<float> unfiltered, timbre_window;  // the last frame and a hop of input, oldest first; Hann
+    aubio_fft_t* fft = nullptr;
+    fvec_t* fft_in = nullptr;
+    cvec_t* spectrum = nullptr;
     // Octave guard state for the current note (reset by an unpitched frame).
     bool in_note = false;
     float note_peak_db = 0, last_midi = 0;
 
     ~Impl() {
+        if (fft) del_aubio_fft(fft);
+        if (fft_in) del_fvec(fft_in);
+        if (spectrum) del_cvec(spectrum);
         if (pitch) del_aubio_pitch(pitch);
         if (in) del_fvec(in);
         if (out) del_fvec(out);
@@ -89,6 +98,17 @@ PitchTracker::PitchTracker(PitchConfig cfg) : cfg_(cfg), impl_(std::make_unique<
         m.window.resize(cfg.frame_size);
         for (std::uint32_t i = 0; i < cfg.frame_size; ++i)
             m.window[i] = float(0.5 - 0.5 * std::cos(2 * std::numbers::pi * i / cfg.frame_size));
+    }
+    if (cfg.timbre) {
+        if (cfg.frame_size < kTimbreFrame) throw std::invalid_argument("timbre needs frame_size >= 1024");
+        m.unfiltered.assign(cfg.frame_size + cfg.hop_size, 0.0f);
+        m.timbre_window.resize(kTimbreFrame);
+        for (std::uint32_t i = 0; i < kTimbreFrame; ++i)
+            m.timbre_window[i] = float(0.5 - 0.5 * std::cos(2 * std::numbers::pi * i / kTimbreFrame));
+        m.fft = new_aubio_fft(kTimbreFrame);
+        m.fft_in = new_fvec(kTimbreFrame);
+        m.spectrum = new_cvec(kTimbreFrame);
+        if (!m.fft || !m.fft_in || !m.spectrum) throw std::runtime_error("aubio FFT setup failed");
     }
     m.dc = Biquad::make(true, cfg.hpf_hz, cfg.sample_rate);
     m.hp = Biquad::make(true, cfg.band_lo_hz, cfg.sample_rate);
@@ -126,8 +146,25 @@ int PitchTracker::sounding_multiple(float hz) noexcept {
     return best;
 }
 
+void PitchTracker::band_levels(const float* hop, BandLevels& out) noexcept {
+    auto& m = *impl_;
+    std::copy(m.unfiltered.begin() + cfg_.hop_size, m.unfiltered.end(), m.unfiltered.begin());
+    std::copy_n(hop, cfg_.hop_size, m.unfiltered.end() - cfg_.hop_size);
+    const float* at = m.unfiltered.data() + (cfg_.frame_size - kTimbreFrame) / 2;  // the emitted frame is one hop back
+    for (std::uint32_t i = 0; i < kTimbreFrame; ++i) m.fft_in->data[i] = at[i] * m.timbre_window[i];
+    aubio_fft_do(m.fft, m.fft_in, m.spectrum);
+    auto bin = [&](float hz) { return std::min(m.spectrum->length, uint_t(std::ceil(hz * kTimbreFrame / float(cfg_.sample_rate)))); };
+    for (std::size_t b = 0; b < out.size(); ++b) {
+        double power = 0;
+        for (uint_t k = bin(kBandEdgesHz[b]); k < bin(kBandEdgesHz[b + 1]); ++k) power += double(m.spectrum->norm[k]) * m.spectrum->norm[k];
+        out[b] = float(10 * std::log10(8 * power / (double(kTimbreFrame) * kTimbreFrame) + 1e-9));
+    }
+}
+
 bool PitchTracker::process(const float* hop, PitchFrame& frame) noexcept {
     auto& m = *impl_;
+    BandLevels bands{};
+    if (cfg_.timbre) band_levels(hop, bands);
     double e = 0;
     for (std::uint32_t i = 0; i < cfg_.hop_size; ++i) {
         const double y = m.lp(m.hp(m.dc(hop[i])));
@@ -185,7 +222,7 @@ bool PitchTracker::process(const float* hop, PitchFrame& frame) noexcept {
         m.last_midi = midi;
     }
     frame = {c.centre, c.rms_db, c.pitched, c.pitched ? cfg_.tuning_a4_hz * std::exp2((midi - 69.0f) / 12.0f) : 0.0f,
-             c.pitched ? midi : 0.0f, c.confidence};
+             c.pitched ? midi : 0.0f, c.confidence, bands};
     return true;
 }
 

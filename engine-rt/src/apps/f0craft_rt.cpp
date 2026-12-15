@@ -165,6 +165,7 @@ private:
         PitchOut o{};
         o.sample = *origin_ + fr.sample_index;
         o.rms_db = fr.rms_db, o.freq_hz = fr.freq_hz, o.midi_float = fr.midi_float, o.confidence = fr.confidence;
+        o.bands_db = fr.bands_db;
         o.pitched = fr.pitched && kind_ != "chords";  // one pitch read out of a chord means nothing
         std::string state = dsp::to_string(st);
         if (o.pitched && kind_ != "harmonica") {
@@ -424,6 +425,7 @@ int main(int argc, char** argv) try {
         }
         auto heard = kind == "chords" ? session::chord_take(rec.chords, timeline(rtt))
                    : kind == "harmonica" ? session::harmonica_take(rec.frames, timeline(rtt), key)
+                   : kind == "voice" ? session::sung_take(rec.frames, timeline(rtt), instrument_name(kind, key))
                                          : session::pitched_take(rec.frames, timeline(rtt), instrument_name(kind, key));
         session::to_song_time(heard, rec.rate);
         if (!heard.notes.empty() || !heard.chords.empty()) takes["audio"] = std::move(heard);

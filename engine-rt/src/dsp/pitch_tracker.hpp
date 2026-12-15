@@ -11,6 +11,7 @@
 // (aubio's buffers and FFT plans are created in the constructor).
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string_view>
@@ -28,6 +29,7 @@ struct PitchConfig {
     float tuning_a4_hz = 440.0f;
     float octave_guard_db = 12.0f; // fold octave jumps this far below the note's peak
     bool overlapping = false;      // notes can ring into each other: see sounding_multiple()
+    bool timbre = false;           // fill PitchFrame::bands_db
     const char* method = "yinfast";  // any aubio pitch method: yinfast, yin, yinfft, ...
 };
 
@@ -39,10 +41,14 @@ inline PitchConfig pitch_config(std::string_view kind, std::uint32_t sr) {
     PitchConfig cfg{.sample_rate = sr, .hpf_hz = lo * 0.8f, .band_lo_hz = lo};
     // One voice can't ring into itself, and on sung notes the check for that does slight harm.
     // Its octave errors are uncertain frames: on 40 real clips 0.9 halves them and loses no notes.
-    if (kind == "voice") cfg.min_confidence = 0.9f;
+    if (kind == "voice") cfg.min_confidence = 0.9f, cfg.timbre = true;
     else cfg.overlapping = true;
     return cfg;
 }
+
+// Band edges for the colour of the sound, which is what changes from one sung syllable to the next.
+inline constexpr std::array<float, 13> kBandEdgesHz{60, 200, 400, 630, 920, 1270, 1720, 2320, 3150, 4400, 6400, 9500, 14000};
+using BandLevels = std::array<float, kBandEdgesHz.size() - 1>;
 
 struct PitchFrame {
     std::uint64_t sample_index;  // centre of the analysis frame
@@ -51,6 +57,7 @@ struct PitchFrame {
     float freq_hz;               // 0 when unpitched
     float midi_float;            // 69 + 12 log2(f / A4); 0 when unpitched
     float confidence;            // YIN periodicity, 0..1
+    BandLevels bands_db;         // around the frame's centre, before the band-pass; 0 without cfg.timbre
 };
 
 class PitchTracker {
@@ -68,6 +75,7 @@ public:
 
 private:
     int sounding_multiple(float hz) noexcept;
+    void band_levels(const float* hop, BandLevels& out) noexcept;
 
     struct Impl;
     PitchConfig cfg_;
