@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from './api'
 import { drawFretboard, drawHarp, drawKeyboard, expectedAt, drawPitchScope, drawScope, scopeValue, stateColor, type NoteBar, type PitchPoint,
          type ScopePoint, SCOPE_SECONDS } from './draw'
-import { chordName, guitarPositions, HARP_KEYS, harpTab, noteName, profile, PROFILES } from './instrument'
+import { chordName, chordTones, guitarPositions, HARP_KEYS, harpTab, noteName, prettyChord, profile, PROFILES } from './instrument'
 import { Palette, toast, Toasts, useCommands } from './commands'
 import { Value } from './Value'
 import Studio from './Studio'
@@ -10,7 +10,8 @@ import { currentTheme, setTheme, setUiScale, THEMES, uiScale, type ThemeName } f
 import { connect, epochMs, jamSongTime, type AudioDevice, type Calibration, type CommandResult, type Harmonica, type InstrumentKind,
          type SessionTake, type Telemetry } from './telemetry'
 
-export type StudioPart = { track_id: string; notes: { pitch_midi: number; start_sec: number; duration_sec: number }[] } | null
+export type StudioPart = { track_id: string; notes: { pitch_midi: number; start_sec: number; duration_sec: number }[]
+                           chords: { root: string; quality: string; start_sec: number; end_sec: number }[] } | null
 
 // ?probe=1: report when each MIDI note-on and pitch onset is drawn, for the latency gate.
 const PROBE = new URLSearchParams(location.search).has('probe')
@@ -19,6 +20,7 @@ const MAP_LABEL: Partial<Record<InstrumentKind, string>> = {
   keyboard: 'Keyboard: held keys, and the note being heard outlined',
   harmonica: 'Harmonica holes: blow above, draw below, bends beyond; the note being heard lit',
   guitar: 'Fretboard: every place the note being heard can be played',
+  chords: 'The notes of the chord being heard, from its root up',
 }
 
 export type Instrument = { kind: InstrumentKind; key: string }
@@ -68,6 +70,13 @@ function readoutFor(inst: Instrument, t: Telemetry | null, held: number[]): Read
     return { big: chord ?? sorted.map(noteName).join(' '), detail, cents: Math.abs(bend) >= 1 ? cents(bend) : '', hz: '',
              state: Math.abs(bend) >= 1 ? 'bend' : 'stable' }
   }
+  if (inst.kind === 'chords') {
+    const c = t?.chord
+    if (!c) return null
+    const close = c.alternative.confidence > 0.25 && c.alternative.confidence > c.confidence / 2
+    return { big: prettyChord(c.symbol), detail: `${chordTones(c).map((n) => noteName(n).replace(/-?\d+$/, '')).join(' ')}${close ? `, or ${prettyChord(c.alternative.symbol)}` : ''}`,
+             cents: '', hz: '', state: c.confidence < 0.5 ? 'transition' : 'stable' }
+  }
   const a = t?.audio_input
   if (!a?.pitched || a.midi_float === null) return null
   const midi = Math.round(a.midi_float)
@@ -82,6 +91,10 @@ function readoutFor(inst: Instrument, t: Telemetry | null, held: number[]): Read
   return { big: noteName(midi), detail: inst.kind === 'guitar' ? describeGuitar(midi) : tune, ...base,
            state: a.harmonica?.state ?? 'stable' }
 }
+
+// A chord lane as notes, for the keyboard's "play now" and "next" marks.
+const chordNotes = (chords: NonNullable<StudioPart>['chords']) => chords.flatMap((c) =>
+  chordTones(c).map((pitch_midi) => ({ pitch_midi, start_sec: c.start_sec, duration_sec: c.end_sec - c.start_sec })))
 
 type View = 'live' | 'studio' | 'setup'
 const VIEWS: [View, string][] = [['live', 'Live'], ['studio', 'Studio'], ['setup', 'Setup']]
@@ -146,6 +159,7 @@ export default function App() {
     let wasPitched = false
     let lastReadout = ''
     let shown: Readout = null, heardAt = 0
+    let chordNow: { symbol: string; on: number } | null = null
     let lastPanel = 0
     const acked = new Set<string>()
 
@@ -166,12 +180,18 @@ export default function App() {
         while (harpScope.current.length && harpScope.current[0].t < cut) harpScope.current.shift()
         while (pitchScope.current.length && pitchScope.current[0].t < cut) pitchScope.current.shift()
       }
-      for (const n of t?.active_midi_notes ?? []) sinceLastFrame.current.set(`${n.on_sample}:${n.note}`, n)
+      // A heard chord is shown as its notes, held for as long as it sounds.
+      const c = kind === 'chords' ? t?.chord ?? null : null
+      if (c?.symbol !== chordNow?.symbol) chordNow = c && { symbol: c.symbol, on: c.sample_index }
+      const sounding: Note[] = kind !== 'chords' ? t?.active_midi_notes ?? []
+        : c && chordNow ? chordTones(c).map((note) => ({ note, velocity: Math.round(40 + 87 * c.confidence), held_ms: 0, on_sample: chordNow!.on, song_time_sec: null })) : []
+      if (kind === 'chords') sinceLastFrame.current.clear()
+      for (const n of sounding) sinceLastFrame.current.set(`${n.on_sample}:${n.note}`, n)
       const notes = [...sinceLastFrame.current.values()]  // still held + pressed and released since last frame
       sinceLastFrame.current.clear()
 
       // MIDI notes as bars on the pitch scope: open while held, closed when released.
-      const held = new Set((t?.active_midi_notes ?? []).map((n) => `${n.on_sample}:${n.note}`))
+      const held = new Set(sounding.map((n) => `${n.on_sample}:${n.note}`))
       for (const n of notes) {
         const id = `${n.on_sample}:${n.note}`
         if (!bars.current.has(id)) bars.current.set(id, { note: n.note, on: n.on_sample / sr, off: null })
@@ -191,7 +211,8 @@ export default function App() {
         else if (kind === 'guitar') drawFretboard(keyboardEl.current, heard, a?.harmonica?.state ?? 'stable')
         else {
           const p = studioPart.current, j = t?.jam
-          const due = p && j && j.tag?.track_id === p.track_id && j.elapsed_sec >= -2 ? expectedAt(p.notes, jamSongTime(j)) : undefined
+          const due = p && j && j.tag?.track_id === p.track_id && j.elapsed_sec >= -2
+            ? expectedAt(kind === 'chords' ? chordNotes(p.chords) : p.notes, jamSongTime(j)) : undefined
           drawKeyboard(keyboardEl.current, notes, heard, due)
         }
       }
@@ -349,7 +370,8 @@ export default function App() {
             aria-label={instrument.kind === 'harmonica' ? 'Pitch relative to the reed, last six seconds' : 'Pitch over the last six seconds'} />
         </div>
         <canvas ref={keyboardEl} className={`map ${instrument.kind}`} aria-label={MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard} />
-        <p className="hint">{MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard}.{instrument.kind === 'keyboard' ? ' While the Studio plays a part, the key to play now is filled in blue and the next one dashed.' : ' The Studio shows the same note while you play along.'}</p>
+        <p className="hint">{MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard}.{instrument.kind === 'keyboard' ? ' While the Studio plays a part, the key to play now is filled in blue and the next one dashed.'
+          : instrument.kind === 'chords' ? ' While the Studio plays a song, the chord to play now is filled in blue and the next one dashed.' : ' The Studio shows the same note while you play along.'}</p>
       </section>
 
       <Studio hidden={view !== 'studio'} connected={connected} panel={panel} latest={latest} instrument={instrument} send={send}

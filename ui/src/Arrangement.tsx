@@ -366,9 +366,19 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     for (const ch of draft.chords) {
       if (!inView(ch.start_sec, ch.end_sec)) continue
       const edited = ch.source === 'human_edit'
-      ctx.globalAlpha = edited ? 1 : 0.3 + 0.7 * ch.confidence  // paler: the analysis was less sure
+      const mark = marks?.get(ch.chord_id)  // a chord take's report
+      ctx.globalAlpha = mark === 'missed' ? 0.3 : edited ? 1 : 0.3 + 0.7 * ch.confidence  // paler: the analysis was less sure
       ctx.fillStyle = col.strong
       round(X(ch.start_sec) + 1, chordTop + 3, X(ch.end_sec) - X(ch.start_sec) - 2, CHORDS - 6)
+      if (mark === 'missed') {
+        ctx.globalAlpha = 1
+        ctx.strokeStyle = col.late; ctx.lineWidth = 1.5; ctx.setLineDash([3, 2])
+        ctx.strokeRect(X(ch.start_sec) + 1.5, chordTop + 3.5, X(ch.end_sec) - X(ch.start_sec) - 3, CHORDS - 7); ctx.setLineDash([])
+      } else if (mark === 'early' || mark === 'late') {
+        ctx.globalAlpha = 1
+        ctx.fillStyle = mark === 'early' ? col.early : col.late
+        ctx.fillRect(X(ch.start_sec) + 1, chordTop + 3, 3, CHORDS - 6)
+      }
       if (edited) { ctx.fillStyle = col.ink; ctx.fillRect(X(ch.start_sec) + 2, chordTop + 3, Math.max(2, X(ch.end_sec) - X(ch.start_sec) - 4), 2) }
       ctx.globalAlpha = 1
       if (sel?.id === ch.chord_id) { ctx.strokeStyle = col.select; ctx.lineWidth = 2; ctx.strokeRect(X(ch.start_sec), chordTop + 2, X(ch.end_sec) - X(ch.start_sec), CHORDS - 4) }

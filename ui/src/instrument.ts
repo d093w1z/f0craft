@@ -24,6 +24,7 @@ export const PROFILES: Profile[] = [
   { kind: 'keyboard', label: 'Piano or keyboard (MIDI)', input: 'midi', hint: 'Play a key' },
   { kind: 'guitar', label: 'Guitar', input: 'audio', hint: 'Play a single note' },
   { kind: 'harmonica', label: 'Harmonica', input: 'audio', hint: 'Play a note' },
+  { kind: 'chords', label: 'Chords on guitar or piano (mic)', input: 'audio', hint: 'Strum or hold a chord' },
   { kind: 'voice', label: 'Voice', input: 'audio', hint: 'Sing a note' },
   { kind: 'melodic', label: 'Other single-note instrument', input: 'audio', hint: 'Play a note' },
 ]
@@ -102,6 +103,19 @@ export function guitarSpot(midi: number): [number, number] | null {
   })
   return best
 }
+
+// The notes of a UMDS chord, from its root in the octave of middle C upwards.
+const TONES: [string, number[]][] = [  // first match wins
+  ['min7b5', [0, 3, 6, 10]], ['dim7', [0, 3, 6, 9]], ['dim', [0, 3, 6]], ['min7', [0, 3, 7, 10]], ['minmaj7', [0, 3, 7, 11]],
+  ['min', [0, 3, 7]], ['maj7', [0, 4, 7, 11]], ['maj', [0, 4, 7]], ['aug', [0, 4, 8]], ['sus2', [0, 2, 7]], ['sus4', [0, 5, 7]],
+  ['7', [0, 4, 7, 10]], ['5', [0, 7]],
+]
+export function chordTones(c: { root: string; quality: string }): number[] {
+  const root = 60 + ((LETTER_PC[c.root[0]] + (c.root[1] === '#' ? 1 : c.root[1] === 'b' ? -1 : 0) + 12) % 12)
+  return (TONES.find(([q]) => c.quality.startsWith(q))?.[1] ?? [0, 4, 7]).map((t) => root + t)
+}
+const LETTER_PC: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }
+export const prettyChord = (symbol: string) => symbol.replace(/^([A-G])#/, '$1♯').replace(/^([A-G])b/, '$1♭')
 
 // A chord symbol as UMDS wants it: "Am7/G" -> root A, quality min7, bass G. Null if unreadable.
 export function parseChord(symbol: string): { root: string; quality: string; bass: string | null } | null {

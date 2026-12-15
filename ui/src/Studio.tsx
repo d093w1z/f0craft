@@ -146,13 +146,14 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     if (!heard) {
       setPending((p) => [{ id, label, state: 'unheard',
         detail: prof.input === 'midi' ? 'No MIDI notes came in. Is the keyboard connected?'
+          : take.instrument.kind === 'chords' ? 'No chords were heard. Check the mic level.'
           : 'No notes were heard. Check the mic level and that the right instrument is chosen.' }, ...p])
       return
     }
     setPending((p) => [{ id, label, state: 'scoring', detail: 'Scoring…' }, ...p])
     api<{ session_id: string; report: Report }>('/sessions', { method: 'POST', json: {
-      song_id: tag.song_id, reference_track_id: tag.track_id, mode: tag.kind === 'drill' ? 'jam_sync' : mode,
-      instrument: profile(take.instrument.kind).input === 'midi' ? 'midi' : 'audio', user_take: heard,
+      song_id: tag.song_id, reference_track_id: tag.track_id, mode: tag.kind === 'drill' || take.instrument.kind === 'chords' ? 'jam_sync' : mode,
+      instrument: take.instrument.kind === 'chords' ? 'chords' : profile(take.instrument.kind).input === 'midi' ? 'midi' : 'audio', user_take: heard,
       loop_start_sec: take.jam.loop_start_sec, loop_end_sec: take.jam.loop_end_sec,
       end_sec: take.jam.end_sec, playback_rate: take.jam.playback_rate,
       telemetry: { compensation_ms: take.compensation_ms, calibrated: take.calibrated, passes: take.passes,
@@ -395,9 +396,12 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
         clickBpm={clickBpm} setClickBpm={setClickBpm} loop={drill ? { from: 0, to: 0 } : loop} setLoop={setLoop} mode={mode} setMode={setMode}
         drill={drill} beats={drill ? [] : lanes?.beats ?? []}
         bpm={drill ? drill.tempo_bpm : song?.bpm ?? null}
-        expected={shown?.notes ?? []} instrumentInput={prof.input} />
+        chords={instrument.kind === 'chords'} expected={shown?.notes ?? []} instrumentInput={prof.input} />
       {(message || preparing) && <p className={message ? 'banner error' : 'banner'} role="status">{message || preparing}
         {!message && preparing && <button className="tool" onClick={() => { prep.current?.abort(); setPreparing('') }}>Cancel</button>}</p>}
+      {instrument.kind === 'chords' && shown && !message && !preparing && (drill || !shown.chords.length) && <p className="banner">
+        {drill ? 'This drill is single notes: choose a single-note instrument to play it.'
+          : 'This song has no chords to score you against. Double-click the Chords lane to add them.'}</p>}
       {drill && <DrillSheet drill={drill} latest={latest} />}
 
       <div className={`studio-main${browserOpen ? '' : ' browser-closed'}`}>
@@ -537,6 +541,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
           <div className="coach" hidden={dock !== 'coach'}>
             {!row ? <p className="muted">Choose a take of the song, and the coach writes drills for the notes you missed,
               checked against your {prof.label.toLowerCase()} before you see them.</p>
+              : report?.instrument === 'chords' || instrument.kind === 'chords' ? <p className="muted">The coach writes single-note drills. Choose a take played with a single-note instrument.</p>
               : isDrill(row.reference_track_id) ? <p className="muted">This is a drill take. Choose a take of the song for new drills.</p>
               : <>
                 <h3>Drills for {labelOf(row)}</h3>
@@ -585,7 +590,7 @@ function SongFacts({ doc, lanes }: { doc: SongDoc; lanes: { chords: unknown[]; s
 // The bar across the top: Play/Stop, loop, click, count-in and tempo; the position; speed and the
 // crossfader; what you're playing, how close to the beat, and the input level.
 function Transport({ playing, blocked, play, stop, latest, readout, fade, setFade, speed, setSpeed, countIn, setCountIn, repeat, setRepeat,
-                     click, setClick, clickBpm, setClickBpm, loop, setLoop, mode, setMode, drill, beats, bpm, expected, instrumentInput }: {
+                     click, setClick, clickBpm, setClickBpm, loop, setLoop, mode, setMode, drill, beats, bpm, expected, chords, instrumentInput }: {
   playing: boolean; blocked: string; play: () => void; stop: () => void; latest: RefObject<Telemetry | null>; readout: Readout
   fade: number | null; setFade: (f: number) => void  // null: there's only the one thing to hear
   speed: number; setSpeed: (s: number) => void; countIn: boolean; setCountIn: (c: boolean) => void
@@ -594,6 +599,7 @@ function Transport({ playing, blocked, play, stop, latest, readout, fade, setFad
   loop: Loop; setLoop: (l: Loop) => void; mode: 'jam_sync' | 'dtw_practice'; setMode: (m: 'jam_sync' | 'dtw_practice') => void
   drill: Drill | null; beats: Beat[]; bpm: number | null
   expected: { pitch_midi: number; start_sec: number }[]; instrumentInput: 'midi' | 'audio'
+  chords: boolean  // a chord take: scored with the track only
 }) {
   const counter = useRef<HTMLSpanElement>(null)
   const time = useRef<HTMLSpanElement>(null)
@@ -768,7 +774,7 @@ function Transport({ playing, blocked, play, stop, latest, readout, fade, setFad
         </span>}
         <span className="inline">Speed<Value label="Speed" value={speed} min={0.5} max={1.25} step={0.05} reset={1} disabled={playing}
           onChange={setSpeed} format={(v) => `${Math.round(v * 100)}%`} parse={(s) => parseFloat(s) / 100} /></span>
-        {!drill && <label className="inline">Timing<select value={mode} disabled={playing} onChange={(e) => setMode(e.target.value as typeof mode)}>
+        {!drill && !chords && <label className="inline">Timing<select value={mode} disabled={playing} onChange={(e) => setMode(e.target.value as typeof mode)}>
           <option value="jam_sync">With the track</option><option value="dtw_practice">At my own pace</option>
         </select></label>}
         {!drill && (loop.from > 0 || loop.to > 0) && <button className="tool" disabled={playing} onClick={() => setLoop({ from: 0, to: 0 })}>

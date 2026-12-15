@@ -10,6 +10,10 @@ export type Harmonica = {
   guided?: boolean  // resolved to the hole the part expects here
 }
 
+// The chord the mic hears now (instrument "chords"); quality as UMDS writes it (maj, min7, ...).
+export type HeardChord = { symbol: string; root: string; quality: string; confidence: number; sample_index: number
+                           alternative: { symbol: string; confidence: number } }
+
 export type AudioDevice = { name: string; ports: string[] }
 
 export type AudioInput = {
@@ -39,7 +43,7 @@ export type Calibration = {
   reported_ms: number
 }
 
-export type InstrumentKind = 'keyboard' | 'guitar' | 'harmonica' | 'voice' | 'melodic'
+export type InstrumentKind = 'keyboard' | 'guitar' | 'harmonica' | 'voice' | 'melodic' | 'chords'
 
 // Present while a jam runs: the region, how far in, which pass.
 export type Jam = {
@@ -81,6 +85,7 @@ export type Telemetry = {
   audio_input: AudioInput | null
   active_midi_notes: { note: number; velocity: number; held_ms: number; on_sample: number; song_time_sec: number | null
                        sustained?: boolean }[]  // sustained: key released, held on by the pedal
+  chord?: HeardChord | null
   midi_controls?: { pitch_bend_cents: number; bend_range_semitones: number; sustain: boolean; modulation: number }
   calibration: Calibration
   stats: { buffer_size: number; input_drops: number; midi_drops: number

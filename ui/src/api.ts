@@ -26,11 +26,14 @@ export type Summary = {
   reference_notes: number
   missed: number
   extra: number
+  exact?: number  // chord takes: chords right down to the seventh
   timing_ms: { mean: number | null; mean_abs: number | null; std: number | null }
   intonation: { steady_rms_cents: number | null; bent_rms_cents: number | null } | null
 }
 
-export type ReportNote = { ref_note_id: string; pitch_midi: number; ref_start_sec: number; status: 'matched' | 'missed';
+// On a chord take (Report.instrument "chords") each entry is a chord of the song: symbol, what was heard
+// most during it, and the share of its length that was right.
+export type ReportNote = { ref_note_id: string; pitch_midi?: number; symbol?: string; heard?: string; share?: number; exact?: boolean; ref_start_sec: number; status: 'matched' | 'missed';
                            timing_offset_ms?: number; cents_error?: number }
 export type Report = { summary: Summary; notes: ReportNote[]; instrument: string; mode: string }
 
