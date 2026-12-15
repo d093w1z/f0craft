@@ -46,6 +46,15 @@ def test_dtw_ignores_tempo_and_skips_missed_and_extra_notes():
     assert score(track(MELODY), track(slow, "user_take"))["summary"]["matched"] == 0
 
 
+def test_dtw_pairs_repeated_notes_by_time():
+    row = [(60, 1.0), (60, 2.0), (60, 3.0), (60, 4.0), (62, 5.0), (64, 6.0), (62, 7.0), (60, 8.0)]
+    for lost in range(4):  # whichever of the repeated notes is missed, the others are still on time
+        sung = [(p, 2 + t) for i, (p, t) in enumerate(row) if i != lost]
+        r = score(track(row), track(sung, "user_take"), mode="dtw_practice")
+        assert r["summary"]["matched"] == 7 and r["notes"][lost]["status"] == "missed"
+        assert r["summary"]["timing_ms"]["max_abs"] == pytest.approx(0, abs=1e-6)
+
+
 def test_loop_passes_repeat_the_reference():
     take = [(p, t + k * 2.0) for k in range(3) for p, t in MELODY if 2.0 <= t < 4.0]  # loop 2..4 s, three passes
     r = score(track(MELODY), track(take, "user_take"), loop=(2.0, 4.0))

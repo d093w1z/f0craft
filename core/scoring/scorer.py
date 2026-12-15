@@ -48,26 +48,63 @@ def _expand(ref: Track, loop: tuple[float, float] | None, take_end: float) -> li
     return out
 
 
+def _line(x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    """y = a x + b through most of the points, whatever the rest do (Theil-Sen)."""
+    i, j = np.triu_indices(len(x), 1)
+    apart = x[j] != x[i]
+    a = float(np.median((y[j] - y[i])[apart] / (x[j] - x[i])[apart])) if apart.any() else 1.0
+    return a, float(np.median(y - a * x))
+
+
 def _align(ref: list[Note], take: list[Note]) -> dict[int, int]:
-    """In-order alignment with the most same-pitch pairs. Gap 1, mismatch 2 (= one gap each
-    side), match 0: the minimum cost is then len(ref) + len(take) - 2 * matches, so it never
-    trades a skip for a wrong-pitch pair."""
+    """In-order alignment with the most same-pitch pairs; of those, the one closest in time. One
+    note missed from a repeated pitch would otherwise pair the rest with their neighbours."""
+    late = _align_once(ref, take, None)
+    if len(late) < 3:
+        return late
+    n, m = len(ref) - 1, len(take) - 1
+    early = {n - i: m - j for i, j in reversed(_align_once(ref[::-1], take[::-1], None).items())}
+    best, least = late, math.inf
+    for pairs in (late, early):  # ties go to the later note, or to the earlier: each suggests a tempo
+        for _ in range(3):
+            x = np.array([ref[i].start_sec for i in pairs])
+            y = np.array([take[j].start_sec for j in pairs.values()])
+            a, b = _line(x, y)
+            if a <= 0:
+                break
+            if (off := float(np.minimum(np.abs(y - a * x - b), 1.0).sum())) < least:
+                best, least = pairs, off
+            if (again := _align_once(ref, take, (a, b))) == pairs:
+                break
+            pairs = again
+    return best
+
+
+def _align_once(ref: list[Note], take: list[Note], line: tuple[float, float] | None) -> dict[int, int]:
+    """Gap 1, mismatch 2 (= one gap each side), match 0: the minimum cost is then
+    len(ref) + len(take) - 2 * matches, so it never trades a skip for a wrong-pitch pair. With a
+    line (take time from reference time), distance from it breaks ties: over all pairs it adds
+    less than 1, so it never costs a match."""
     n, m = len(ref), len(take)
     cost = np.zeros((n + 1, m + 1))
     cost[:, 0] = np.arange(n + 1)
     cost[0, :] = np.arange(m + 1)
     rp = np.array([r.pitch_midi for r in ref])
     tp = np.array([t.pitch_midi for t in take])
+    pair = 2.0 * (rp[:, None] != tp[None, :])
+    if line:
+        due = line[0] * np.array([r.start_sec for r in ref]) + line[1]
+        pair += np.minimum(np.abs(np.array([t.start_sec for t in take])[None, :] - due[:, None]), 1.0) / (min(n, m) + 1)
     # ponytail: O(n*m) Python loop over rows; fine for a practice take (hundreds of notes).
     for i in range(1, n + 1):
-        sub = cost[i - 1, :-1] + 2 * (rp[i - 1] != tp)
+        sub = cost[i - 1, :-1] + pair[i - 1]
         row = cost[i]
         row[1:] = np.minimum(sub, cost[i - 1, 1:] + 1)
         for j in range(1, m + 1):  # left-gap recurrence is sequential
             row[j] = min(row[j], row[j - 1] + 1)
     pairs, i, j = {}, n, m
     while i and j:
-        if cost[i, j] == cost[i - 1, j - 1] + 2 * (rp[i - 1] != tp[j - 1]):
+        if cost[i, j] == cost[i - 1, j - 1] + pair[i - 1, j - 1]:
             if rp[i - 1] == tp[j - 1]:
                 pairs[i - 1] = j - 1
             i, j = i - 1, j - 1
