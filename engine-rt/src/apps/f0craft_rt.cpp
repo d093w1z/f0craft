@@ -90,19 +90,12 @@ std::string instrument_name(const std::string& kind, const std::string& key) {
     return kind;
 }
 
-// The pitch tracker's band per instrument: the harmonica's lowest reed (G harp hole 1, 196 Hz)
-// allows the spec's 180 Hz; a guitar's low E is 82 Hz, a voice can go lower still.
-dsp::PitchConfig pitch_config(const std::string& kind, std::uint32_t sr) {
-    if (kind == "harmonica") return {.sample_rate = sr};
-    const float lo = kind == "melodic" ? 50.0f : 65.0f;
-    return {.sample_rate = sr, .hpf_hz = lo * 0.8f, .band_lo_hz = lo};
-}
 constexpr double kCalWindowSec = 0.5;  // longest round trip we look for
 
 class Worker {
 public:
     Worker(audio::JackEngine& eng, Shared& sh, rt::SpscQueue<PitchOut, 1024>& out, rt::SpscQueue<ChordOut, 64>& chords)
-        : eng_(eng), sh_(sh), out_(out), chords_(chords), tracker_(std::make_unique<dsp::PitchTracker>(pitch_config("harmonica", eng.sample_rate()))),
+        : eng_(eng), sh_(sh), out_(out), chords_(chords), tracker_(std::make_unique<dsp::PitchTracker>(dsp::pitch_config("harmonica", eng.sample_rate()))),
           classifier_({.hop_sec = 256.0 / eng.sample_rate()}) {}
 
     std::atomic<bool> calibrate_request{false};
@@ -120,7 +113,7 @@ public:
                 std::lock_guard lk(sh_.mu);
                 if (sh_.inst_changed) {  // not the RT thread: building the tracker may allocate
                     if (sh_.instrument != kind_) {
-                        tracker_ = std::make_unique<dsp::PitchTracker>(pitch_config(sh_.instrument, eng_.sample_rate()));
+                        tracker_ = std::make_unique<dsp::PitchTracker>(dsp::pitch_config(sh_.instrument, eng_.sample_rate()));
                         // A new tracker counts samples from zero: its first sample is the next one fed.
                         if (origin_) origin_ = next_;
                     }

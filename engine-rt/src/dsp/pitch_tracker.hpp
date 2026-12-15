@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string_view>
 
 namespace f0craft::dsp {
 
@@ -28,6 +29,14 @@ struct PitchConfig {
     float octave_guard_db = 12.0f; // fold octave jumps this far below the note's peak
     const char* method = "yinfast";  // any aubio pitch method: yinfast, yin, yinfft, ...
 };
+
+// The tracker's band per instrument: the harmonica's lowest reed (G harp hole 1, 196 Hz)
+// allows the spec's 180 Hz; a guitar's low E is 82 Hz, a voice can go lower still.
+inline PitchConfig pitch_config(std::string_view kind, std::uint32_t sr) {
+    if (kind == "harmonica") return {.sample_rate = sr};
+    const float lo = kind == "melodic" ? 50.0f : 65.0f;
+    return {.sample_rate = sr, .hpf_hz = lo * 0.8f, .band_lo_hz = lo};
+}
 
 struct PitchFrame {
     std::uint64_t sample_index;  // centre of the analysis frame

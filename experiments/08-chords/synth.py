@@ -1,7 +1,7 @@
 """Chord recordings to develop against: sampled guitars and pianos (FluidSynth), played in the
 shapes players use, with the timing spread of a strum, a detuned instrument and room noise.
 They stand in for real playing only as far as the samples do; the P8 gate is on real recordings
-(score_recordings.py)."""
+(chord_recordings.py)."""
 
 from __future__ import annotations
 

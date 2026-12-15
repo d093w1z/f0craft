@@ -1,0 +1,5 @@
+if(TARGET f0craft_session)
+  add_executable(pitch_analyze pitch_analyze.cpp)
+  target_link_libraries(pitch_analyze PRIVATE f0craft_session nlohmann_json::nlohmann_json)
+  target_compile_options(pitch_analyze PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
