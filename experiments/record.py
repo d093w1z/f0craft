@@ -11,7 +11,7 @@
     --slower        60 beats a minute rather than 80
 
 Wear headphones: the click must not reach the mic. Each take is a WAV with a .json of what was
-asked for when, counted in recorded samples. Only the level is checked here, not the result: a
+asked for when, counted in recorded samples. Only the level and the background are checked here, not the result: a
 take is repeated because you played it wrong, not because the recogniser got it wrong.
 """
 
@@ -86,6 +86,18 @@ def click(seconds: float, bpm: float) -> np.ndarray:
     return x
 
 
+def background(x: np.ndarray) -> str | None:
+    """What is wrong with the silence of the count-in, if anything. The engine listens above -45 dBFS."""
+    x = x[SR // 2:] / 32768  # the mic settles first
+    if 10 * np.log10(np.mean(x ** 2) + 1e-12) < -50:
+        return None
+    power, hz = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2, np.fft.rfftfreq(len(x), 1 / SR)
+    for mains in (50, 60):
+        if power[(np.abs(hz - mains * np.maximum(1, np.round(hz / mains))) < 2)].sum() > 0.5 * power.sum():
+            return f"there is a loud {mains} Hz hum: try batteries, another socket or unplugging USB, or move the mic"
+    return "the room is loud even when nobody plays: move closer and turn the input down"
+
+
 def record(take: dict, out: Path, mic: str | None, with_click: bool) -> str | None:
     """Records one take, prompting by recorded samples. Returns what is wrong with it, if anything."""
     bpm, cues, end = take["bpm"], take["cues"], take["cues"][-1][2] + 1.0
@@ -133,7 +145,7 @@ def record(take: dict, out: Path, mic: str | None, with_click: bool) -> str | No
         return "it clipped: move back or turn the input down"
     if np.sqrt(np.mean(played.astype(float) ** 2)) < 32768 * 10 ** (-45 / 20):
         return "it is very quiet: move closer or turn the input up"
-    return None
+    return background(x[:int(cues[0][1] * SR)])
 
 
 def main() -> None:
@@ -157,7 +169,7 @@ def main() -> None:
         while True:
             input(f"  {take['cues'][-1][2]:.0f} seconds. Press Enter to start. ")
             problem = record(take, wav, a.mic, not a.no_click)
-            print(f"  {'Recorded, but ' + problem if problem else 'Recorded, level fine'}.")
+            print(f"  {'Recorded, but ' + problem if problem else 'Recorded, sound fine'}.")
             if input("  Enter to keep it, r to play it again: ").strip().lower() != "r":
                 break
     gate = "08-chords/chord_recordings.py" if a.set.endswith("-chords") else "11-instrument-validation/pitch_recordings.py"
