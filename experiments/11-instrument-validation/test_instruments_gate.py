@@ -4,6 +4,7 @@
   tracker's settings and this scorer are known to work before anyone records. Not the gate.
 - test_public_recordings: real singers and guitarists recorded by others. Pitch is held to the
   gate for voice; for guitar, solos whose strings ring together, only to no worse than now.
+- test_public_tunes: the gate's clean tune, sung by others. An expected failure for now.
 - test_real_recordings: the exit criterion. Skipped, not passed, until all three are recorded.
 """
 
@@ -17,8 +18,9 @@ import pytest
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 
-from pitch_recordings import ANALYZE, FOLDER, MAX_OCTAVE, MIN_STEADY, score_all  # noqa: E402
+from pitch_recordings import ANALYZE, FOLDER, MAX_OCTAVE, MIN_SCORE, MIN_STEADY, score_all  # noqa: E402
 from public_notes import have, score_all as score_public  # noqa: E402
+from public_tunes import score_all as score_tunes  # noqa: E402
 from record import plan, timed  # noqa: E402
 
 FONT = Path("/usr/share/soundfonts/FluidR3_GM.sf2")
@@ -51,6 +53,14 @@ def test_public_recordings():
     r = score_public()
     assert r["voice"]["steady"] >= MIN_STEADY and r["voice"]["octave"] < MAX_OCTAVE, r
     assert r["guitar"]["octave"] < 0.035 and r["guitar"]["f1"] > 0.80, r
+
+
+@pytest.mark.xfail(reason="sung notes are cut up and run together: see README.md")
+def test_public_tunes():
+    if not (have("vocalset") and have("csd")):
+        pytest.skip("public recordings not downloaded: run experiments/datasets.py")
+    res = score_tunes()
+    assert all(sum(r[2] for r in rows) / len(rows) >= MIN_SCORE for rows in res.values()), res
 
 
 def test_real_recordings():

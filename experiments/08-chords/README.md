@@ -19,7 +19,7 @@ against the song's chord lane.
 The spec asks for at least 80 % of strummed and held chords right. **P8 passes, on public
 recordings of real players**; no recordings were made for this project.
 
-    python experiments/datasets.py                  # once, about 1.2 GB
+    python experiments/datasets.py                  # once, about 1.7 GB
     python experiments/08-chords/public_chords.py
 
 | Right triad, by how long the whole chord sounds | at least 0.25 s | **0.5 s (the gate)** | 1 s | 1.5 s |
