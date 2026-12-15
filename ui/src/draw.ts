@@ -105,7 +105,8 @@ export function expectedAt(notes: { pitch_midi: number; start_sec: number; durat
 // --- Pitch scope: any instrument, on a grid of note lanes --------------------------------------
 
 export type PitchPoint = { t: number; midi: number | null; state: string }
-export type NoteBar = { note: number; on: number; off: number | null } // MIDI, seconds on the sample clock
+// MIDI, seconds on the sample clock. bend: the pitch wheel from its first move on, [time, semitones].
+export type NoteBar = { note: number; on: number; off: number | null; bend?: [number, number][] }
 
 let center = 64 // smoothed middle of the view, MIDI
 
@@ -117,7 +118,7 @@ export function drawPitchScope(canvas: HTMLCanvasElement, pts: PitchPoint[], bar
   const gutter = 44
   const from = now - SCOPE_SECONDS
   const seen = [...pts.filter((p) => p.midi !== null && p.t > from).map((p) => p.midi!),
-                ...bars.filter((b) => (b.off ?? now) > from).map((b) => b.note)]
+                ...bars.filter((b) => (b.off ?? now) > from).flatMap((b) => [b.note, ...(b.bend ?? []).filter(([t]) => t > from).map(([, st]) => b.note + st)])]
   const lo0 = seen.length ? Math.min(...seen) : center, hi0 = seen.length ? Math.max(...seen) : center
   const span = Math.max(14, hi0 - lo0 + 4)
   center += ((lo0 + hi0) / 2 - center) * 0.08
@@ -149,8 +150,18 @@ export function drawPitchScope(canvas: HTMLCanvasElement, pts: PitchPoint[], bar
     const end = b.off ?? now
     if (end < from) continue
     ctx.globalAlpha = 0.55
-    ctx.fillRect(x(Math.max(b.on, from)), y(b.note) - Math.max(3, laneH * 0.4), x(end) - x(Math.max(b.on, from)),
-                 Math.max(6, laneH * 0.8))
+    const thick = Math.max(6, laneH * 0.8), start = x(Math.max(b.on, from))
+    const straight = b.bend ? Math.max(b.bend[0][0], from) : end
+    ctx.fillRect(start, y(b.note) - thick / 2, x(straight) - start, thick)
+    if (!b.bend) continue
+    ctx.strokeStyle = theme['pitch-bend']
+    ctx.lineWidth = thick
+    ctx.lineCap = 'butt'
+    ctx.lineJoin = 'round'
+    ctx.beginPath()
+    b.bend.forEach(([t, st], i) => { if (t >= from || b.bend![i + 1]?.[0] >= from) ctx.lineTo(x(Math.max(t, from)), y(b.note + st)) })
+    ctx.lineTo(x(end), y(b.note + b.bend[b.bend.length - 1][1]))
+    ctx.stroke()
   }
   ctx.globalAlpha = 1
 

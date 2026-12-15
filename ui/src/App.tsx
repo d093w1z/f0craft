@@ -190,7 +190,8 @@ export default function App() {
       const notes = [...sinceLastFrame.current.values()]  // still held + pressed and released since last frame
       sinceLastFrame.current.clear()
 
-      // MIDI notes as bars on the pitch scope: open while held, closed when released.
+      // MIDI notes as bars on the pitch scope: open while held, closed when released, following the pitch wheel.
+      const wheel = (t?.midi_controls?.pitch_bend_cents ?? 0) / 100
       const held = new Set(sounding.map((n) => `${n.on_sample}:${n.note}`))
       for (const n of notes) {
         const id = `${n.on_sample}:${n.note}`
@@ -198,6 +199,10 @@ export default function App() {
       }
       for (const [id, b] of bars.current) {
         if (b.off === null && !held.has(id)) b.off = now
+        if (b.off === null && kind !== 'chords' && (b.bend || Math.abs(wheel) >= 0.01)) {
+          b.bend ??= [[b.on < now - 0.1 ? now : b.on, b.on < now - 0.1 ? 0 : wheel]]  // struck with the wheel already moved, or moved since
+          if (b.bend[b.bend.length - 1][1] !== wheel) b.bend.push([now, wheel])
+        }
         if (b.off !== null && b.off < now - SCOPE_SECONDS) bars.current.delete(id)
       }
 
