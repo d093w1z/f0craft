@@ -405,9 +405,9 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
           <div className="pane-head">
             <h2>Songs</h2>
             <label className={`tool import${playing ? ' disabled' : ''}`}
-              title="Import a recording, a MIDI file or an .f0c file. Or drop files anywhere in the Studio.">
+              title="Import a recording, a MIDI file, a MusicXML score or an .f0c file. Or drop files anywhere in the Studio.">
               <span aria-hidden="true">+</span>{browserOpen && ' Import a song'}
-              <input ref={fileInput} type="file" accept="audio/*,.mid,.midi,.f0c,.json" disabled={playing} aria-label="Import a song"
+              <input ref={fileInput} type="file" accept="audio/*,.mid,.midi,.musicxml,.mxl,.xml,.f0c,.json" disabled={playing} aria-label="Import a song"
                 onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) upload(f) }} /></label>
             <button className="tool" onClick={() => setBrowserOpen(!browserOpen)} aria-expanded={browserOpen}
               title={browserOpen ? 'Hide the song list' : 'Show the song list'}>{browserOpen ? '‹' : '›'}</button>
@@ -431,12 +431,12 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
                       disabled={playing} onClick={() => openSong(s.song_id)}>
                       <span className="song-title">{s.title}</span>
                       <span className="muted">{[s.musical_key, s.bpm ? `${Math.round(s.bpm)} BPM` : null,
-                        s.audio_path ? 'recording' : 'MIDI'].filter(Boolean).join(', ')}</span>
+                        s.audio_path ? 'recording' : s.source_type === 'musicxml' ? 'score' : 'MIDI'].filter(Boolean).join(', ')}</span>
                     </button>
                   </li>
                 ))}
                 {songs && !songs.length && !imports.length && <li className="pad empty-songs">
-                  <p className="muted">No songs yet. Drop a recording or a MIDI file anywhere here, or start with a short tune.</p>
+                  <p className="muted">No songs yet. Drop a recording, a MIDI file or a MusicXML score anywhere here, or start with a short tune.</p>
                   <button className="primary small" onClick={demo}>Add the demo song</button></li>}
               </ul>
             )}

@@ -122,9 +122,37 @@ def test_umds_import_patch_and_attach_midi(client):
 
 def test_rejects_bad_uploads(client):
     api, _ = client
-    assert api.post("/api/v1/songs/import", files={"file": ("a.musicxml", b"<x/>")}).status_code == 415
+    for name, body in (("a.musicxml", b"<x/>"), ("a.xml", b"no"), ("a.mxl", b"PK no")):
+        r = api.post("/api/v1/songs/import", files={"file": (name, body)})
+        assert r.status_code == 422 and "not" in r.json()["detail"]
     assert api.post("/api/v1/songs/import", files={"file": ("a.exe", b"MZ")}).status_code == 415
     assert api.post("/api/v1/songs/import", files={"file": ("a.f0c", b"{}")}).status_code == 422
+
+
+def test_musicxml_import(client):
+    api, _ = client
+    xml = (b'<score-partwise><work><work-title>Air</work-title></work><part-list><score-part id="P1"><part-name>Flute'
+           b'</part-name></score-part></part-list><part id="P1"><measure number="1"><note><pitch><step>A</step>'
+           b'<octave>4</octave></pitch><duration>4</duration></note></measure></part></score-partwise>')
+    song_id = api.post("/api/v1/songs/import", files={"file": ("x.musicxml", xml)}).json()["song_id"]
+    doc = api.get(f"/api/v1/songs/{song_id}").json()
+    assert doc["metadata"]["title"] == "Air" and doc["metadata"]["source_type"] == "musicxml"
+    flute = next(t for t in doc["tracks"] if t["track_id"] == "Flute")
+    assert [n["pitch_midi"] for n in flute["notes"]] == [69]
+    assert api.get(f"/api/v1/songs/{song_id}/export.mid").status_code == 200
+    named = api.post("/api/v1/songs/import", files={"file": ("x.xml", xml)}, data={"title": "Mine"}).json()["song_id"]
+    assert api.get(f"/api/v1/songs/{named}").json()["metadata"]["title"] == "Mine"
+
+
+def test_parts_stay_in_the_files_order(client):
+    api, _ = client
+    note = b'<measure><note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration></note></measure>'
+    xml = (b'<score-partwise><part-list><score-part id="a"><part-name>Flute</part-name></score-part><score-part id="b">'
+           b'<part-name>Cello</part-name></score-part></part-list><part id="a">' + note + b'</part><part id="b">' + note
+           + b'</part></score-partwise>')
+    song_id = api.post("/api/v1/songs/import", files={"file": ("x.musicxml", xml)}).json()["song_id"]
+    assert [t["track_id"] for t in api.get("/api/v1/songs").json()[0]["tracks"]] == ["score", "Flute", "Cello"]
+    assert [t["track_id"] for t in api.get(f"/api/v1/songs/{song_id}").json()["tracks"]] == ["score", "Flute", "Cello"]
 
 
 def test_audio_import_runs_as_a_job(client, monkeypatch):

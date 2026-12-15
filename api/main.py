@@ -33,12 +33,14 @@ from pydantic import BaseModel, Field, ValidationError
 from api import db
 from core import instruments, progress, render, stretch
 from core.midi_file import document_from_midi, midi_from_document, tracks_from_midi
+from core.musicxml_file import document_from_musicxml
 from core.schema.umds import Track, UMDSDocument
 from core.scoring.scorer import score
 
 AUDIO = {".wav", ".flac", ".mp3", ".ogg", ".m4a", ".aac", ".opus"}
 MIDI = {".mid", ".midi"}
 UMDS = {".f0c", ".json"}
+SCORE = {".musicxml", ".mxl", ".xml"}
 
 
 class SessionIn(BaseModel):
@@ -137,12 +139,11 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
     def import_song(response: Response, file: UploadFile = File(...), title: str | None = Form(None),
                     song_id: str | None = Form(None), c=Depends(conn)):
         ext = Path(file.filename or "").suffix.lower()
-        if ext in {".musicxml", ".mxl", ".xml"}:
-            raise HTTPException(415, "MusicXML import isn't supported yet; export the score as MIDI")
-        if ext not in AUDIO | MIDI | UMDS:
-            raise HTTPException(415, f"unsupported file type {ext or '(none)'}: use audio, MIDI or .f0c")
+        if ext not in AUDIO | MIDI | UMDS | SCORE:
+            raise HTTPException(415, f"unsupported file type {ext or '(none)'}: use audio, MIDI, MusicXML or .f0c")
         stored = files / f"{uuid.uuid4().hex}{ext}"  # never the client's name: no path tricks
-        title = title or Path(file.filename or "").stem or None  # the client's name is only ever a title
+        given, stem = title, Path(file.filename or "").stem or None  # the client's name is only ever a title
+        title = title or stem
         with stored.open("wb") as out:
             shutil.copyfileobj(file.file, out)
 
@@ -161,6 +162,8 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
                 return {"song_id": db.put_document(c, doc, None)}
             if ext in MIDI:
                 return {"song_id": db.put_document(c, document_from_midi(stored, title), None)}
+            if ext in SCORE:  # the score's own title goes before the file's name
+                return {"song_id": db.put_document(c, document_from_musicxml(stored, given, stem), None)}
         except ValidationError as e:
             raise HTTPException(422, f"not a valid UMDS document: {e.errors()[:3]}")
         except ValueError as e:
@@ -203,7 +206,7 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         for r in rows:
             tracks = c.execute("SELECT track_id, role, instrument, provenance, algorithm,"
                                " json_array_length(umds_payload, '$.notes') AS notes FROM tracks WHERE song_id=?"
-                               " ORDER BY track_id", (r["song_id"],)).fetchall()
+                               " ORDER BY rowid", (r["song_id"],)).fetchall()
             out.append(dict(r) | {"tracks": [dict(t) for t in tracks]})
         return out
 

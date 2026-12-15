@@ -152,5 +152,5 @@ def get_document(conn: sqlite3.Connection, song_id: str) -> UMDSDocument | None:
     if not row:
         return None
     tracks = [json.loads(r["umds_payload"]) for r in
-              conn.execute("SELECT umds_payload FROM tracks WHERE song_id = ? ORDER BY created_at, track_id", (song_id,))]
+              conn.execute("SELECT umds_payload FROM tracks WHERE song_id = ? ORDER BY rowid", (song_id,))]
     return UMDSDocument.model_validate({**json.loads(row["document_payload"]), "tracks": tracks}, strict=False)
