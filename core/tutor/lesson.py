@@ -135,7 +135,7 @@ def build_prompt(doc: UMDSDocument, reference: Track, report: dict, inst: Instru
                              f"({'within' if i[f'{kind}_pass'] else 'outside'} the target).")
     if phrase:
         lo, hi = phrase[0].start_sec, phrase[-1].start_sec + phrase[-1].duration_sec
-        chords = [c for tr in doc.tracks for c in tr.chords if c.end_sec > lo and c.start_sec < hi]
+        chords = [c for tr in doc.tracks if tr.role != "user_take" for c in tr.chords if c.end_sec > lo and c.start_sec < hi]
         if chords:
             lines.append("Chords under the phrase (estimated): " + ", ".join(
                 f"{c.symbol} ({c.start_sec:.1f}-{c.end_sec:.1f} s)" for c in chords[:8]))

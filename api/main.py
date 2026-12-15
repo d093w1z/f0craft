@@ -35,6 +35,7 @@ from core import instruments, progress, render, stretch
 from core.midi_file import document_from_midi, midi_from_document, tracks_from_midi
 from core.musicxml_file import document_from_musicxml
 from core.schema.umds import Track, UMDSDocument
+from core.scoring.chord_scorer import score_chords
 from core.scoring.scorer import score
 
 AUDIO = {".wav", ".flac", ".mp3", ".ogg", ".m4a", ".aac", ".opus"}
@@ -47,7 +48,8 @@ class SessionIn(BaseModel):
     song_id: str
     reference_track_id: str
     mode: Literal["jam_sync", "dtw_practice"] = "jam_sync"
-    instrument: Literal["midi", "audio", "harmonica"] = "midi"  # how the take was heard; harmonica = audio
+    # How the take was heard; harmonica = audio. "chords" is judged against the song's chord lane.
+    instrument: Literal["midi", "audio", "harmonica", "chords"] = "midi"
     user_take: dict  # UMDS Track, as f0craft-rt's session_take sends it
     loop_start_sec: float | None = None
     loop_end_sec: float | None = None
@@ -320,8 +322,18 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         except ValidationError as e:
             raise HTTPException(422, json.loads(e.json())[:5])
         loop = (s.loop_start_sec, s.loop_end_sec) if s.loop_start_sec is not None and s.loop_end_sec else None
-        report = score(Track.model_validate_json(ref_row["umds_payload"]), take, s.mode, s.instrument, loop,
-                       end_sec=s.end_sec)
+        ref = Track.model_validate_json(ref_row["umds_payload"])
+        if s.instrument == "chords":
+            if s.mode != "jam_sync":
+                raise HTTPException(422, "chords are scored with the track, not self-paced")
+            if not ref.chords:  # a part without its own chords is played over the song's
+                ref = next((t for t in db.get_document(c, s.song_id).tracks if t.chords and t.role != "user_take"), ref)
+            try:
+                report = score_chords(ref, take, loop, s.end_sec)
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+        else:
+            report = score(ref, take, s.mode, s.instrument, loop, end_sec=s.end_sec)
         report["telemetry"] = s.telemetry
         summ = report["summary"]
         into = summ["intonation"]
@@ -385,6 +397,8 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
             inst = instruments.get(body.instrument, body.key)
         except ValueError as e:
             raise HTTPException(422, str(e))
+        if json.loads(row["report_payload"]).get("instrument") == "chords":
+            raise HTTPException(422, "the coach writes note drills: ask about a take of single notes")
         doc = db.get_document(c, row["song_id"])
         level = body.difficulty_level or progress.difficulty(
             [r["composite_score"] for r in history(c, row["song_id"]) if not r["drill"]])["level"]

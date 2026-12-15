@@ -112,7 +112,7 @@ def midi_from_document(doc: UMDSDocument, track_ids: list[str] | None = None) ->
     if g.time_signature:
         head.append((0, 0, mido.MetaMessage("time_signature", numerator=g.time_signature.numerator,
                                             denominator=g.time_signature.denominator)))
-    for t in doc.tracks:
+    for t in (t for t in doc.tracks if t.role != "user_take"):  # a chord take isn't the song's lane
         head += [(tick(s.start_sec), 1, mido.MetaMessage("marker", text=s.label)) for s in t.sections]
         head += [(tick(c.start_sec), 1, mido.MetaMessage("text", text=c.symbol)) for c in t.chords]
     track(head, doc.metadata.title or "song")

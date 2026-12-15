@@ -124,7 +124,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   }, [songId, partVersion])
   // The song's own sections, chords and beats: on an imported recording they sit on the analysis
   // track, not on the transcribed parts.
-  const lanes = doc?.tracks.find((t) => t.chords.length || t.sections.length || t.beats.length) ?? null
+  const lanes = doc?.tracks.find((t) => t.role !== 'user_take' && (t.chords.length || t.sections.length || t.beats.length)) ?? null
   useEffect(() => {
     const t = doc?.tracks.find((x) => x.track_id === trackId) ?? null
     // A part without its own sections and chords is studied over the song's.

@@ -155,6 +155,34 @@ def test_parts_stay_in_the_files_order(client):
     assert [t["track_id"] for t in api.get(f"/api/v1/songs/{song_id}").json()["tracks"]] == ["score", "Flute", "Cello"]
 
 
+def test_chord_take_is_scored_against_the_songs_lane(client):
+    api, tmp = client
+    h = b'<harmony><root><root-step>%s</root-step></root><kind>major</kind></harmony>'
+    note = b'<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>'
+    xml = (b'<score-partwise><part-list><score-part id="a"><part-name>Flute</part-name></score-part></part-list><part id="a">'
+           b'<measure>' + h % b'C' + note + b'</measure><measure>' + h % b'G' + note + b'</measure></part></score-partwise>')
+    song_id = api.post("/api/v1/songs/import", files={"file": ("x.musicxml", xml)}).json()["song_id"]
+    chord = {"chord_id": "c1", "symbol": "C", "root": "C", "quality": "maj", "start_sec": 0, "end_sec": 2, "confidence": 1, "source": "t"}
+    body = {"song_id": song_id, "reference_track_id": "Flute", "instrument": "chords", "end_sec": 4,
+            "user_take": {"track_id": "user_take", "role": "user_take", "instrument": "chords", "provenance": "live_capture",
+                          "chords": [chord]}}
+    r = api.post("/api/v1/sessions", json=body)
+    assert r.status_code == 201 and [n["status"] for n in r.json()["report"]["notes"]] == ["matched", "missed"]
+    assert api.get("/api/v1/sessions", params={"song_id": song_id}).json()[0]["note_accuracy"] == 0.5
+    assert api.post("/api/v1/sessions", json=body | {"mode": "dtw_practice"}).status_code == 422
+    assert api.post("/api/v1/tutor/lesson", json={"session_id": r.json()["session_id"]}).status_code == 422
+    import mido
+    (tmp / "o.mid").write_bytes(api.get(f"/api/v1/songs/{song_id}/export.mid").content)
+    assert [m.text for m in mido.MidiFile(tmp / "o.mid").tracks[0] if m.type == "text"] == ["C", "G"]  # not the take's
+
+    mid = tmp / "x.mid"
+    write_midi(mid, MELODY)
+    with mid.open("rb") as f:
+        plain = api.post("/api/v1/songs/import", files={"file": ("x.mid", f)}).json()["song_id"]
+    r = api.post("/api/v1/sessions", json=body | {"song_id": plain, "reference_track_id": "midi_ch1"})
+    assert r.status_code == 422 and "no chords" in r.json()["detail"]
+
+
 def test_audio_import_runs_as_a_job(client, monkeypatch):
     import threading
 
