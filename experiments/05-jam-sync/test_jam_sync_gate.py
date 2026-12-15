@@ -27,6 +27,7 @@ import contextlib
 import functools
 import http.server
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -42,8 +43,11 @@ ROOT = Path(__file__).resolve().parents[2]
 ENGINE = ROOT / "build/engine-rt/f0craft-rt"
 PROBE = ROOT / "build/experiments/05-jam-sync/jam_probe"
 UI_DIST = ROOT / "ui/dist"
-WS = "ws://127.0.0.1:9001/stream"
-UI_PORT = 8765
+# Its own engine name and port: an f0craft-rt in use keeps 9001, and its live mic, to itself.
+NAME, PORT, UI_PORT = "f0craft-rt-gate4", 9014, 8765
+WS = f"ws://127.0.0.1:{PORT}/stream"
+ENGINE_ARGS = ("--name", NAME, "--port", PORT)
+PROBE_ENV = os.environ | {"F0CRAFT_RT_NAME": NAME}
 
 CAL_TOL_MS, MIDI_MAX_MS, PITCH_MAX_MS = 5.0, 30.0, 100.0
 DELAY = 4800  # known delay for the calibration check, samples (100 ms)
@@ -72,7 +76,7 @@ def serve_ui():
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", UI_PORT), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        yield f"http://127.0.0.1:{UI_PORT}/?probe=1"
+        yield f"http://127.0.0.1:{UI_PORT}/?probe=1&engine={WS}&api=http://127.0.0.1:9"  # no API: the UI would save the test's calibration
     finally:
         srv.shutdown()
 
@@ -100,7 +104,7 @@ async def collect_acks(ws, stop: asyncio.Event, acks: list):
 
 
 async def run_probe(*args) -> list[dict]:
-    p = await asyncio.create_subprocess_exec(str(PROBE), *map(str, args), stdout=asyncio.subprocess.PIPE)
+    p = await asyncio.create_subprocess_exec(str(PROBE), *map(str, args), stdout=asyncio.subprocess.PIPE, env=PROBE_ENV)
     out, _ = await p.communicate()
     if p.returncode:
         raise RuntimeError(f"jam_probe {args} failed")
@@ -141,13 +145,13 @@ async def measure(hardware: bool) -> dict:
     import websockets
 
     res: dict = {}
-    with proc(ENGINE, "--no-connect", stderr=subprocess.DEVNULL):
+    with proc(ENGINE, "--no-connect", *ENGINE_ARGS, stderr=subprocess.DEVNULL):
         await asyncio.sleep(1.0)
         async with websockets.connect(WS) as ws:
             # Calibration against a known graph delay: the difference must be exactly DELAY.
             cal = {}
             for d in (0, DELAY):
-                with proc(PROBE, "delay", d, stdout=subprocess.DEVNULL):
+                with proc(PROBE, "delay", d, stdout=subprocess.DEVNULL, env=PROBE_ENV):
                     await asyncio.sleep(0.8)
                     cal[d] = await calibrate(ws)
             res["calibration"] = {
@@ -181,7 +185,7 @@ async def measure(hardware: bool) -> dict:
         res["pitch"] = stats(pair_pitch(onsets, acks))
 
     if hardware:  # real speaker -> air -> mic, five calibrations: they must agree within ±5 ms
-        with proc(ENGINE, stderr=subprocess.DEVNULL):
+        with proc(ENGINE, *ENGINE_ARGS, stderr=subprocess.DEVNULL):
             await asyncio.sleep(1.0)
             async with websockets.connect(WS) as ws:
                 runs = [await calibrate(ws) for _ in range(5)]

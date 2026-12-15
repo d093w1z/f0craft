@@ -43,7 +43,9 @@ from core.harmonica import reed_midi  # noqa: E402
 
 ENGINE = ROOT / "build/engine-rt/f0craft-rt"
 PROBE = ROOT / "build/experiments/05-jam-sync/jam_probe"
-WS = "ws://127.0.0.1:9001/stream"
+# Its own engine name and port: an f0craft-rt in use keeps 9001, and its live mic, to itself.
+NAME, PORT = "f0craft-rt-gate5", 9015
+WS = f"ws://127.0.0.1:{PORT}/stream"
 OLLAMA = os.environ.get("F0CRAFT_OLLAMA_URL", "http://127.0.0.1:11434")
 
 # A short tune in C on holes 4-6 with one whole-step bend on 3 draw (A4).
@@ -152,9 +154,9 @@ async def jam_once(wav: Path, duration: float) -> tuple[dict, dict]:
     """Calibrate on the graph loop, jam the WAV through it, return (calibration, session_take)."""
     import websockets
 
-    with proc(ENGINE, "--no-connect", stderr=subprocess.DEVNULL):
+    with proc(ENGINE, "--no-connect", "--name", NAME, "--port", PORT, stderr=subprocess.DEVNULL):
         await asyncio.sleep(1.0)
-        with proc(PROBE, "delay", 0, stdout=subprocess.DEVNULL):
+        with proc(PROBE, "delay", 0, stdout=subprocess.DEVNULL, env=os.environ | {"F0CRAFT_RT_NAME": NAME}):
             await asyncio.sleep(0.8)
             async with websockets.connect(WS, max_size=None) as ws:
                 await command(ws, "start_calibration")
