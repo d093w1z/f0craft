@@ -8,6 +8,7 @@
 #pragma once
 
 #include "audio/jack_engine.hpp"
+#include "dsp/chord_tracker.hpp"
 #include "dsp/richter.hpp"
 #include "schema/umds.hpp"
 
@@ -49,6 +50,11 @@ umds::Track harmonica_take(std::span<const HarpFrame> frames, const Timeline& tl
 // semitone; cents_offset the median offset from it, within ±50.
 umds::Track pitched_take(std::span<const HarpFrame> frames, const Timeline& tl, const std::string& instrument,
                          std::uint32_t hop = 256, std::size_t min_frames = 10);
+
+// Chords heard by the mic (dsp/chord_tracker.hpp): no notes, only the chord lane. A chord already
+// sounding when the song starts begins with it. Confidence is the chord's mean probability over
+// its span; the runner-up is kept as the alternative.
+umds::Track chord_take(std::span<const dsp::ChordFrame> frames, const Timeline& tl);
 
 // A take recorded while the song played at `rate` (0.5 = half speed), timed in played seconds,
 // moved onto the song's timeline: every time and duration is multiplied by rate.

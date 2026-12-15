@@ -42,6 +42,13 @@ volatile std::sig_atomic_t g_stop = 0;
 
 using PitchOut = session::HarpFrame;
 
+// One chord frame as the DSP worker publishes it, with the live label it led to.
+struct ChordOut {
+    dsp::ChordFrame frame;  // sample_index on the master clock
+    int chord, alternative;
+    float confidence, alternative_confidence;
+};
+
 struct Calibration {
     std::string state = "uncalibrated";  // uncalibrated | running | done | failed
     std::string source;                  // measured | stored (restored from the API)
@@ -55,7 +62,7 @@ struct Calibration {
 struct Shared {
     std::mutex mu;
     Calibration cal;
-    std::string instrument = "harmonica";  // keyboard | guitar | harmonica | voice | melodic
+    std::string instrument = "harmonica";  // keyboard | guitar | harmonica | voice | melodic | chords
     std::string key = "C";                 // harmonica key
     bool inst_changed = false;
     // Guided resolution (spec §3.2): the tab positions the song expects, in song seconds, and the
@@ -73,7 +80,7 @@ struct Shared {
 constexpr int kBursts = 5;
 
 bool known_instrument(const std::string& k) {
-    return k == "keyboard" || k == "guitar" || k == "harmonica" || k == "voice" || k == "melodic";
+    return k == "keyboard" || k == "guitar" || k == "harmonica" || k == "voice" || k == "melodic" || k == "chords";
 }
 
 // UMDS instrument name of a mic take (core/instruments.py Instrument.name).
@@ -94,8 +101,8 @@ constexpr double kCalWindowSec = 0.5;  // longest round trip we look for
 
 class Worker {
 public:
-    Worker(audio::JackEngine& eng, Shared& sh, rt::SpscQueue<PitchOut, 1024>& out)
-        : eng_(eng), sh_(sh), out_(out), tracker_(std::make_unique<dsp::PitchTracker>(pitch_config("harmonica", eng.sample_rate()))),
+    Worker(audio::JackEngine& eng, Shared& sh, rt::SpscQueue<PitchOut, 1024>& out, rt::SpscQueue<ChordOut, 64>& chords)
+        : eng_(eng), sh_(sh), out_(out), chords_(chords), tracker_(std::make_unique<dsp::PitchTracker>(pitch_config("harmonica", eng.sample_rate()))),
           classifier_({.hop_sec = 256.0 / eng.sample_rate()}) {}
 
     std::atomic<bool> calibrate_request{false};
@@ -118,6 +125,9 @@ public:
                         if (origin_) origin_ = next_;
                     }
                     kind_ = sh_.instrument;
+                    chord_tracker_ = kind_ != "chords" ? nullptr
+                                   : std::make_unique<dsp::ChordTracker>(dsp::ChordConfig{.sample_rate = std::uint32_t(eng_.sample_rate())});
+                    live_chord_.reset();
                     if (kind_ == "harmonica") harp_ = dsp::RichterHarmonica(sh_.key);
                     prev_hole_.reset();
                     sh_.inst_changed = false;
@@ -140,6 +150,16 @@ public:
 
 private:
     void feed(float x, std::vector<float>& hop) {
+        if (chord_tracker_) {
+            ChordOut c;
+            if (chord_tracker_->process(x, c.frame)) {
+                live_chord_.push(c.frame);
+                c.frame.sample_index = next_ + 1 - std::min<std::uint64_t>(next_ + 1, dsp::ChordTracker::kFrame / 2);
+                c.chord = live_chord_.chord(), c.alternative = live_chord_.alternative();
+                c.confidence = live_chord_.confidence(), c.alternative_confidence = live_chord_.probability(c.alternative);
+                chords_.push(c);  // full: dropped, as with pitch frames
+            }
+        }
         hop.push_back(x);
         if (hop.size() < 256) return;
         dsp::PitchFrame fr;
@@ -152,11 +172,11 @@ private:
         PitchOut o{};
         o.sample = *origin_ + fr.sample_index;
         o.rms_db = fr.rms_db, o.freq_hz = fr.freq_hz, o.midi_float = fr.midi_float, o.confidence = fr.confidence;
-        o.pitched = fr.pitched;
+        o.pitched = fr.pitched && kind_ != "chords";  // one pitch read out of a chord means nothing
         std::string state = dsp::to_string(st);
-        if (fr.pitched && kind_ != "harmonica") {
+        if (o.pitched && kind_ != "harmonica") {
             o.cents = 100.0f * (fr.midi_float - std::round(fr.midi_float));
-        } else if (fr.pitched) {
+        } else if (o.pitched) {
             const auto want = expected(o.sample);
             const auto res = harp_.resolve(fr.midi_float, {.expected = want, .prev_hole = prev_hole_,
                                                            .bending_down = st == dsp::PitchState::Bend && classifier_.direction() < 0});
@@ -250,6 +270,9 @@ private:
     audio::JackEngine& eng_;
     Shared& sh_;
     rt::SpscQueue<PitchOut, 1024>& out_;
+    rt::SpscQueue<ChordOut, 64>& chords_;
+    std::unique_ptr<dsp::ChordTracker> chord_tracker_;  // only while the instrument is "chords"
+    dsp::LiveChord live_chord_;
     std::unique_ptr<dsp::PitchTracker> tracker_;
     std::string kind_ = "harmonica";
     dsp::BendClassifier classifier_;
@@ -328,7 +351,8 @@ int main(int argc, char** argv) try {
     shared.key = args.key;
     shared.inst_changed = true;
     auto pitch_q = std::make_unique<rt::SpscQueue<PitchOut, 1024>>();
-    Worker worker(*eng, shared, *pitch_q);
+    auto chord_q = std::make_unique<rt::SpscQueue<ChordOut, 64>>();
+    Worker worker(*eng, shared, *pitch_q, *chord_q);
     std::thread dsp([&] {
         sched_param p{.sched_priority = 10};  // below PipeWire's callback; best effort
         pthread_setschedparam(pthread_self(), SCHED_FIFO, &p);
@@ -346,6 +370,7 @@ int main(int argc, char** argv) try {
     int wheel = 0, mod = 0, rpn_msb = 127, rpn_lsb = 127;
     double bend_range = 2.0;
     std::optional<PitchOut> pitch;
+    std::optional<ChordOut> chord;
     bool was_pitched = false;
 
     // What was played during the current jam (spec §3.1 thread 3). Reserved up front; the IPC
@@ -362,6 +387,7 @@ int main(int argc, char** argv) try {
         json tag;                  // the client's label for this jam, echoed in session_take
         std::vector<audio::MidiEvent> midi;
         std::vector<PitchOut> frames;
+        std::vector<dsp::ChordFrame> chords;
     } rec;
     rec.midi.reserve(100'000);
     rec.frames.reserve(200'000);  // ~18 min of pitch frames
@@ -403,10 +429,11 @@ int main(int argc, char** argv) try {
             session::to_song_time(m, rec.rate);
             takes["midi"] = std::move(m);
         }
-        auto heard = kind == "harmonica" ? session::harmonica_take(rec.frames, timeline(rtt), key)
+        auto heard = kind == "chords" ? session::chord_take(rec.chords, timeline(rtt))
+                   : kind == "harmonica" ? session::harmonica_take(rec.frames, timeline(rtt), key)
                                          : session::pitched_take(rec.frames, timeline(rtt), instrument_name(kind, key));
         session::to_song_time(heard, rec.rate);
-        if (!heard.notes.empty()) takes["audio"] = std::move(heard);
+        if (!heard.notes.empty() || !heard.chords.empty()) takes["audio"] = std::move(heard);
         // Song seconds since the region started, and per pass.
         const double played = (double(eng->clock()) - double(rec.start_sample)) / sr * rec.rate;
         const double len = double(rec.length) / sr * rec.rate;
@@ -425,6 +452,7 @@ int main(int argc, char** argv) try {
                          .dump());
         rec.midi.clear();
         rec.frames.clear();
+        rec.chords.clear();
     };
     auto next_tick = Clock::now();
     const auto tick = std::chrono::microseconds(16'667);
@@ -608,6 +636,11 @@ int main(int argc, char** argv) try {
                 }
             }
         }
+        for (ChordOut c; chord_q->pop(c);) {
+            if (rec.active) rec.chords.push_back(c.frame);
+            urgent |= !chord || chord->chord != c.chord;
+            chord = c;
+        }
         PitchOut p;
         while (pitch_q->pop(p)) {
             if (rec.active) rec.frames.push_back(p);
@@ -685,6 +718,14 @@ int main(int argc, char** argv) try {
                                                   {"guided", q.guided}}
                                            : json(nullptr)}};
         }
+        json chord_now = nullptr;  // null: another instrument, or no chord sounding
+        if (kind == "chords" && chord && chord->chord != dsp::kNoChord) {
+            const auto& c = *chord;
+            chord_now = {{"symbol", dsp::chord_symbol(c.chord)}, {"root", dsp::chord_root(c.chord)},
+                         {"quality", dsp::kChordQualities[std::size_t(c.chord / 12)].quality}, {"confidence", c.confidence},
+                         {"alternative", {{"symbol", dsp::chord_symbol(c.alternative)}, {"confidence", c.alternative_confidence}}},
+                         {"sample_index", c.frame.sample_index}};
+        }
         json frame = {
             {"type", "telemetry"},
             {"sample_clock", clk},
@@ -699,6 +740,7 @@ int main(int argc, char** argv) try {
                              {"output_choice", eng->options().output_device}}},
             {"audio_devices", devices},
             {"audio_input", in},
+            {"chord", chord_now},
             {"active_midi_notes", notes},
             {"midi_controls", {{"pitch_bend_cents", wheel * bend_range * 100.0 / 8192.0}, {"bend_range_semitones", bend_range},
                                {"sustain", pedal}, {"modulation", mod}}},

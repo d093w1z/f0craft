@@ -76,5 +76,21 @@ int main() {
     assert(p.notes[3].pitch_midi == 59 && std::abs(p.notes[3].cents_offset + 10) < 1);
     assert(std::abs(p.notes[2].start_sec - 50.0 * hop / sr) < 1e-9);
     assert(p.notes[0].instrument_meta->instrument == "guitar_standard" && !p.notes[0].instrument_meta->hole);
+    {   // Chords: one from the count-in into the song, then a change; at half speed.
+        std::vector<dsp::ChordFrame> fr;
+        for (std::uint64_t k = 0; k < 94; ++k) {  // 4 s
+            dsp::ChordFrame f{.sample_index = (k + 1) * 2048, .rms_db = -20, .p = {}};
+            f.p[k < 47 ? 0 : 12 + 9] = 0.9f, f.p[7] = 0.1f;
+            fr.push_back(f);
+        }
+        auto t = session::chord_take(fr, {.sample_rate = 48000, .origin = 48000, .loop_start = 10.0});
+        assert(t.notes.empty() && t.chords.size() == 2 && t.role == "user_take");
+        const auto &c = t.chords[0], &am = t.chords[1];
+        assert(c.symbol == "C" && c.quality == "maj" && c.start_sec == 10.0 && std::abs(c.end_sec - 11.03) < 0.05);
+        assert(am.symbol == "Am" && am.root == "A" && am.quality == "min" && am.alternatives[0].symbol == "G");
+        assert(std::abs(am.confidence - 0.9) < 0.01);
+        session::to_song_time(t, 0.5);
+        assert(t.chords[0].start_sec == 5.0);
+    }
     std::puts("session_take_test ok");
 }

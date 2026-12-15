@@ -112,6 +112,25 @@ umds::Track harmonica_take(std::span<const HarpFrame> frames, const Timeline& tl
     return track;
 }
 
+umds::Track chord_take(std::span<const dsp::ChordFrame> frames, const Timeline& tl) {
+    constexpr const char* kSource = "f0craft_rt_note_decomposition";
+    umds::Track track{.track_id = "user_take", .role = "user_take", .instrument = "chords",
+                      .provenance = "live_capture", .algorithm = kSource};
+    auto sec = [&](std::uint64_t s) { return tl.loop_start + (double(s) - double(tl.origin)) / tl.sample_rate; };
+    for (const auto& c : dsp::chord_spans(frames)) {
+        if (sec(c.end) <= tl.loop_start) continue;  // during the count-in
+        char id[24];
+        std::snprintf(id, sizeof id, "ch_%03zu", track.chords.size() + 1);
+        track.chords.push_back({.chord_id = id, .symbol = dsp::chord_symbol(c.chord), .root = dsp::chord_root(c.chord),
+                                .quality = dsp::kChordQualities[std::size_t(c.chord / 12)].quality,
+                                .start_sec = std::max(tl.loop_start, sec(c.start)), .end_sec = sec(c.end),
+                                .confidence = std::clamp(double(c.confidence), 0.0, 1.0), .source = kSource,
+                                .alternatives = {{dsp::chord_symbol(c.alternative),
+                                                  std::clamp(double(c.alternative_confidence), 0.0, 1.0), kSource}}});
+    }
+    return track;
+}
+
 umds::Track pitched_take(std::span<const HarpFrame> frames, const Timeline& tl, const std::string& instrument,
                          std::uint32_t hop, std::size_t min_frames) {
     umds::Track track{.track_id = "user_take", .role = "user_take", .instrument = instrument,
@@ -189,6 +208,7 @@ void to_song_time(umds::Track& take, double rate) {
         if (n.pitch_contour)
             for (auto& c : *n.pitch_contour) c.t_offset_sec *= rate;
     }
+    for (auto& c : take.chords) c.start_sec *= rate, c.end_sec *= rate;
 }
 
 }  // namespace f0craft::session
