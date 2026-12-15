@@ -12,29 +12,44 @@ Per instrument, on real recordings:
 - octave errors: under 2 % of pitched frames;
 - a clean take of a tune scores at least 90. It is scored in self-paced mode.
 
-**Nothing is recorded yet, so P6 is not passed.** To record and score:
+**P6 is not passed yet.** What real recordings show so far:
 
-    python experiments/record.py guitar             # about 2 minutes each
-    python experiments/record.py voice --low A2     # the lowest note you sing comfortably
-    python experiments/record.py keyboard           # through the mic, not MIDI
-    python experiments/11-instrument-validation/pitch_recordings.py
+| | Steady notes (95 %) | Octave errors (2 %) | Clean tune (90) |
+| :-- | --: | --: | :-- |
+| Guitar, own take | **98.3 %** | **0.8 %** | open: the tune recorded was played unevenly, with a wrong note, and scores 60 |
+| Voice, 40 public clips (vocadito) | **96.4 %** | **1.1 %** | open: the clips are free singing, not takes of a tune |
+| Keyboard | open | open | open: loud 50 Hz hum in the recording, to be made again |
 
-`pytest experiments/11-instrument-validation -s` runs the same takes on sampled instruments, to
-show that the takes and the scorer work. Electric guitar, voice and piano pass.
+    python experiments/record.py keyboard          # through the mic, not MIDI; also guitar, voice --low A2
+    python experiments/11-instrument-validation/pitch_recordings.py   # own takes
+    python experiments/datasets.py                                    # public ones: once, about 1.2 GB
+    python experiments/11-instrument-validation/public_notes.py
 
-## Found so far: the guitar's low E
+`pytest experiments/11-instrument-validation -s` also runs the takes on sampled instruments.
+Electric guitar, voice and piano pass.
 
-On the sampled nylon and steel guitars the low E is mostly tracked an octave up, which alone
-gives 12 to 14 % octave errors. Those two cases are marked as expected failures. The second
-harmonic is so strong that YIN accepts half the true period.
+## Found on real recordings
 
-Two fixes were tried on sampled guitars and not adopted:
+**Ringing strings (fixed).** Two notes sounding together repeat at a common, longer period, and
+the tracker reported that low pitch: nearly all octave errors in GuitarSet's solos went down, not
+up. Now, when little sounds at the pitch found, its multiples are compared and the one whose
+harmonics are strongest is used (`PitchTracker::sounding_multiple`). Over guitarists 3 to 5, who
+were not used to set it, octave errors fell from 7.4 % to 3.0 % and notes found rose from 80 % to
+84 % (F1). Those solos let strings ring far more than the gate's takes do. In the guitar take
+above, octave errors fell from 3.9 % to 0.8 %.
 
-- A stricter YIN threshold (0.05 rather than 0.15) fixes this note, but over five guitars, three
-  pianos and other instruments, half of them with noise added, mean octave errors rose from
-  1.4 % to 2.9 %.
-- Taking twice the period when the signal repeats much better there fixes isolated low notes, but
-  adds errors when strings ring into each other: typically 1 to 5 points.
+**Uncertain frames in singing (fixed).** Asking for a confidence of 0.9 rather than 0.75 halved
+voice's octave errors, from 2.2 % to 1.1 %. Half the clips would have led to the same choice as
+the other half.
 
-Ringing strings are the larger weakness in any case: with notes overlapping by 0.1 s, sampled
-guitars already had 2 to 44 % octave errors. Real recordings should decide which to fix.
+**Splitting sung words into notes (open).** Scored against notes marked by hand, our takes of the
+vocadito clips get 67. A second person's notes get 82. Too many notes are made, mostly where a
+syllable glides.
+
+**The guitar's low E (open, seen on samples only).** On the sampled nylon and steel guitars it is
+mostly tracked an octave up; those two cases are marked as expected failures. On the one real
+guitar recorded it is right 93 % of the time. A stricter YIN threshold fixes it but raised octave
+errors across instruments from 1.4 % to 2.9 %.
+
+**Hum (recorder warns).** Mains hum louder than the engine's -45 dBFS gate is tracked as a note
+between the notes, and over quiet ones.

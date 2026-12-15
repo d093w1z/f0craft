@@ -36,8 +36,12 @@ struct PitchConfig {
 inline PitchConfig pitch_config(std::string_view kind, std::uint32_t sr) {
     if (kind == "harmonica") return {.sample_rate = sr};
     const float lo = kind == "melodic" ? 50.0f : 65.0f;
-    // One voice can't ring into itself, and on sung notes the check does slight harm.
-    return {.sample_rate = sr, .hpf_hz = lo * 0.8f, .band_lo_hz = lo, .overlapping = kind != "voice"};
+    PitchConfig cfg{.sample_rate = sr, .hpf_hz = lo * 0.8f, .band_lo_hz = lo};
+    // One voice can't ring into itself, and on sung notes the check for that does slight harm.
+    // Its octave errors are uncertain frames: on 40 real clips 0.9 halves them and loses no notes.
+    if (kind == "voice") cfg.min_confidence = 0.9f;
+    else cfg.overlapping = true;
+    return cfg;
 }
 
 struct PitchFrame {

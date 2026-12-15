@@ -32,8 +32,8 @@ recordings of real players**; no recordings were made for this project.
   players often damp or thin out chords; over every chord on their lead sheets, sounding in full
   or not, far fewer are named.
 - Two constants (the lean to plain major and minor, the cost of a change) were set on guitarists
-  0 to 2. Before that the gate stood at 80.6 % for guitar and 88.9 % for piano. Guitarists 3 to 5
-  and the piano were not used for the choice, and gained as much.
+  0 to 2. Before that the gate stood at 80.6 % for guitar and 88.9 % for piano. On the
+  players not used for the choice, guitarists 3 to 5 went from 77.5 % to 85.1 %.
 - To check your own playing: `python experiments/record.py guitar-chords` (or `piano-chords`), then
   `python experiments/08-chords/chord_recordings.py`.
 

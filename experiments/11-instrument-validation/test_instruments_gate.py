@@ -2,6 +2,8 @@
 
 - test_sampled: the same takes record.py asks for, played by sampled instruments, so that the
   tracker's settings and this scorer are known to work before anyone records. Not the gate.
+- test_public_recordings: real singers and guitarists recorded by others. Pitch is held to the
+  gate for voice; for guitar, solos whose strings ring together, only to no worse than now.
 - test_real_recordings: the exit criterion. Skipped, not passed, until all three are recorded.
 """
 
@@ -15,7 +17,8 @@ import pytest
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 
-from pitch_recordings import ANALYZE, FOLDER, score_all  # noqa: E402
+from pitch_recordings import ANALYZE, FOLDER, MAX_OCTAVE, MIN_STEADY, score_all  # noqa: E402
+from public_notes import have, score_all as score_public  # noqa: E402
 from record import plan, timed  # noqa: E402
 
 FONT = Path("/usr/share/soundfonts/FluidR3_GM.sf2")
@@ -40,6 +43,14 @@ def test_sampled(which, program, tmp_path):
         wav.with_suffix(".json").write_text(json.dumps(take))
     r = score_all(tmp_path)[which]
     assert not r["fails"], r
+
+
+def test_public_recordings():
+    if not (have("vocadito") and have("guitarset")):
+        pytest.skip("public recordings not downloaded: run experiments/datasets.py")
+    r = score_public()
+    assert r["voice"]["steady"] >= MIN_STEADY and r["voice"]["octave"] < MAX_OCTAVE, r
+    assert r["guitar"]["octave"] < 0.035 and r["guitar"]["f1"] > 0.80, r
 
 
 def test_real_recordings():
