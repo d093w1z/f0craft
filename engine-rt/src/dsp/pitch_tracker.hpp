@@ -27,6 +27,7 @@ struct PitchConfig {
     float min_confidence = 0.75f;  // periodicity below this = unpitched
     float tuning_a4_hz = 440.0f;
     float octave_guard_db = 12.0f; // fold octave jumps this far below the note's peak
+    bool overlapping = false;      // notes can ring into each other: see sounding_multiple()
     const char* method = "yinfast";  // any aubio pitch method: yinfast, yin, yinfft, ...
 };
 
@@ -35,7 +36,8 @@ struct PitchConfig {
 inline PitchConfig pitch_config(std::string_view kind, std::uint32_t sr) {
     if (kind == "harmonica") return {.sample_rate = sr};
     const float lo = kind == "melodic" ? 50.0f : 65.0f;
-    return {.sample_rate = sr, .hpf_hz = lo * 0.8f, .band_lo_hz = lo};
+    // One voice can't ring into itself, and on sung notes the check does slight harm.
+    return {.sample_rate = sr, .hpf_hz = lo * 0.8f, .band_lo_hz = lo, .overlapping = kind != "voice"};
 }
 
 struct PitchFrame {
@@ -61,6 +63,8 @@ public:
     const PitchConfig& config() const noexcept { return cfg_; }
 
 private:
+    int sounding_multiple(float hz) noexcept;
+
     struct Impl;
     PitchConfig cfg_;
     std::unique_ptr<Impl> impl_;

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
+#include <vector>
 
 namespace f0craft::dsp {
 namespace {
@@ -34,6 +35,12 @@ struct Biquad {
     }
 };
 
+// sounding_multiple(): how many multiples of the pitch are tried, with how many harmonics each.
+constexpr int kMultiples = 8, kHarmonics = 8;
+constexpr float kHighestMultipleHz = 1400.0f;
+constexpr float kPresent = 0.35f;     // a pitch this strong next to its loudest harmonic is really there
+constexpr float kAsHeardBias = 1.4f;  // the pitch as YIN heard it must be beaten by this much
+
 struct Raw {
     std::uint64_t centre;
     float rms_db, confidence, midi;
@@ -54,6 +61,7 @@ struct PitchTracker::Impl {
     std::uint64_t samples = 0;
     std::array<Raw, 3> raw{};
     std::size_t n_raw = 0;
+    std::vector<float> recent, window;  // the last frame of band-passed input, oldest first; Hann
     // Octave guard state for the current note (reset by an unpitched frame).
     bool in_note = false;
     float note_peak_db = 0, last_midi = 0;
@@ -76,12 +84,47 @@ PitchTracker::PitchTracker(PitchConfig cfg) : cfg_(cfg), impl_(std::make_unique<
     if (!m.pitch || !m.in || !m.out) throw std::runtime_error("aubio pitch setup failed");
     aubio_pitch_set_unit(m.pitch, "Hz");
     aubio_pitch_set_silence(m.pitch, -120.0f);  // gating is ours, after the band-pass
+    if (cfg.overlapping) {
+        m.recent.assign(cfg.frame_size, 0.0f);
+        m.window.resize(cfg.frame_size);
+        for (std::uint32_t i = 0; i < cfg.frame_size; ++i)
+            m.window[i] = float(0.5 - 0.5 * std::cos(2 * std::numbers::pi * i / cfg.frame_size));
+    }
     m.dc = Biquad::make(true, cfg.hpf_hz, cfg.sample_rate);
     m.hp = Biquad::make(true, cfg.band_lo_hz, cfg.sample_rate);
     m.lp = Biquad::make(false, cfg.band_hi_hz, cfg.sample_rate);
 }
 
 PitchTracker::~PitchTracker() = default;
+
+// Two notes sounding together repeat at a common, longer period (G3 over C4: C2), and YIN reports
+// that. Little or nothing sounds at the low pitch itself; then, of its multiples, this picks the one whose
+// harmonics carry the most energy, weighted as in Klapuri's summed-harmonics salience.
+int PitchTracker::sounding_multiple(float hz) noexcept {
+    const auto& m = *impl_;
+    std::array<float, kMultiples * kHarmonics + 1> amp{};
+    for (std::size_t q = 1; q < amp.size() && hz * float(q) <= cfg_.band_hi_hz; ++q) {  // Goertzel
+        const double c = 2 * std::cos(2 * std::numbers::pi * hz * double(q) / cfg_.sample_rate);
+        double s1 = 0, s2 = 0;
+        for (std::size_t i = 0; i < m.recent.size(); ++i) {
+            const double s = double(m.recent[i] * m.window[i]) + c * s1 - s2;
+            s2 = s1;
+            s1 = s;
+        }
+        amp[q] = float(std::sqrt(std::max(0.0, s1 * s1 + s2 * s2 - c * s1 * s2)));
+    }
+    if (amp[1] > kPresent * *std::max_element(amp.begin(), amp.end())) return 1;
+    int best = 1;
+    float best_salience = 0;
+    for (int k = 1; k <= kMultiples && (k == 1 || hz * float(k) <= kHighestMultipleHz); ++k) {
+        const float f = hz * float(k);
+        float salience = 0;
+        for (int h = 1; h <= kHarmonics; ++h) salience += (f + 27.0f) / (f * float(h) + 320.0f) * amp[std::size_t(k * h)];
+        if (k == 1) salience *= kAsHeardBias;
+        if (salience > best_salience) best_salience = salience, best = k;
+    }
+    return best;
+}
 
 bool PitchTracker::process(const float* hop, PitchFrame& frame) noexcept {
     auto& m = *impl_;
@@ -97,10 +140,16 @@ bool PitchTracker::process(const float* hop, PitchFrame& frame) noexcept {
     m.samples += cfg_.hop_size;
 
     aubio_pitch_do(m.pitch, m.in, m.out);
-    const float hz = m.out->data[0];
+    float hz = m.out->data[0];
     const float conf = aubio_pitch_get_confidence(m.pitch);
     const float rms_db = 10.0f * std::log10(float(std::max(m.energy, 1e-20) / cfg_.frame_size));
     const bool pitched = rms_db >= cfg_.gate_dbfs && conf >= cfg_.min_confidence && hz > 0.0f;
+
+    if (cfg_.overlapping) {
+        std::copy(m.recent.begin() + cfg_.hop_size, m.recent.end(), m.recent.begin());
+        std::copy_n(m.in->data, cfg_.hop_size, m.recent.end() - cfg_.hop_size);
+        if (pitched) hz *= float(sounding_multiple(hz));
+    }
 
     // Shift the 3-frame window; aubio's frame ends at `samples`, so its centre is frame/2 back.
     m.raw[0] = m.raw[1];
