@@ -4,6 +4,7 @@ import zipfile
 
 import pytest
 
+from core.scoring.chord_scorer import triad
 from core.musicxml_file import Measure, document_from_musicxml, play_order
 
 
@@ -132,3 +133,22 @@ def test_mxl_and_unreadable_files(tmp_path):
     (tmp_path / "b.mxl").write_bytes(b"PK broken")
     with pytest.raises(ValueError):
         document_from_musicxml(tmp_path / "b.mxl")
+
+
+@pytest.mark.parametrize("kind, degrees, symbol, quality, triad_is", [
+    ("major", [(9, 0, "add")], "Cadd9", "majadd9", "maj"), ("minor", [(9, 0, "add")], "Cmadd9", "minadd9", "min"),
+    ("dominant", [(5, -1, "alter"), (9, 1, "add")], "C7b5#9", "7b5#9", "maj"), ("major", [(11, 1, "add")], "C(#11)", "maj#11", "maj"),
+    ("suspended-fourth", [(7, 0, "add")], "C7sus4", "7sus4", "sus4"), ("major", [(3, 0, "subtract")], "Cno3", "majno3", "maj")])
+def test_chord_degrees(tmp_path, kind, degrees, symbol, quality, triad_is):
+    ds = "".join(f"<degree><degree-value>{v}</degree-value><degree-alter>{a}</degree-alter><degree-type>{t}</degree-type></degree>" for v, a, t in degrees)
+    h = f"<harmony><root><root-step>C</root-step></root><kind>{kind}</kind>{ds}</harmony>"
+    d = read(tmp_path, score([ATTRS.format(f=0, b=4, x="") + h + n("C4", 8)]))
+    c = next(c for t in d.tracks for c in t.chords)
+    assert (c.symbol, c.quality, triad(c)) == (symbol, quality, (0, triad_is))
+
+
+def test_absurd_chord_degree_is_refused(tmp_path):
+    h = ("<harmony><root><root-step>C</root-step></root><kind>major</kind><degree><degree-value>5</degree-value>"
+         "<degree-alter>999999999</degree-alter><degree-type>alter</degree-type></degree></harmony>")
+    with pytest.raises(ValueError, match="chord degree"):
+        read(tmp_path, score([ATTRS.format(f=0, b=4, x="") + h + n("C4", 8)]))

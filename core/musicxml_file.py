@@ -5,7 +5,7 @@ note after them. A score is authored data, not an estimate: provenance human_ver
 1. What a score leaves out and we assume (no tempo, a key without its mode) has a lower one.
 
 Not read: percussion, grace and cue notes, dynamics (velocity stays null: nobody played it),
-ornaments, swing, and the added or altered degrees of a chord symbol.
+ornaments and swing.
 """
 
 from __future__ import annotations
@@ -41,6 +41,25 @@ KINDS = {"major": ("", "maj"), "minor": ("m", "min"), "augmented": ("aug", "aug"
          "major-11th": ("maj11", "maj11"), "minor-11th": ("m11", "min11"), "dominant-13th": ("13", "13"),
          "major-13th": ("maj13", "maj13"), "minor-13th": ("m13", "min13"),
          "suspended-second": ("sus2", "sus2"), "suspended-fourth": ("sus4", "sus4"), "power": ("5", "5")}
+
+
+def _degrees(harmony: ET.Element, suffix: str, quality: str) -> tuple[str, str]:
+    """The chord's added, altered and left-out degrees, after its suffix and quality: Cadd9, C7b5, C(#11)."""
+    detail = ""
+    for d in harmony.findall("degree"):
+        n, alter = _int(d.findtext("degree-value") or "", "a chord degree"), _int(d.findtext("degree-alter") or "0", "a chord degree")
+        if not (1 <= n <= 13 and -2 <= alter <= 2):
+            raise ValueError(f"not a readable score: chord degree {n} altered by {alter}")
+        sign = "#" * alter if alter > 0 else "b" * -alter
+        how = d.findtext("degree-type")
+        if how == "add" and (n, alter) == (7, 0) and quality.startswith("sus"):
+            suffix, quality = "7" + suffix, "7" + quality  # a seventh here is the minor one, as in a dominant chord
+        elif how == "subtract":
+            detail += f"no{n}"
+        else:
+            detail += sign + str(n) if sign else f"add{n}"
+    # Bare after the root, the sign would read as the root's own: Cb5 is C flat with a fifth.
+    return suffix + (f"({detail})" if detail[:1] in ("#", "b") and not suffix else detail), quality + detail
 
 
 @dataclass
@@ -211,7 +230,7 @@ def _read_part(part: ET.Element, measures: list[Measure], info: dict) -> list[li
                     root = _pitch_class(x.findtext("root/root-step"), x.findtext("root/root-alter"), transpose)
                     bass = (_pitch_class(x.findtext("bass/bass-step"), x.findtext("bass/bass-alter"), transpose)
                             if x.find("bass") is not None else None)
-                    suffix, quality = KINDS.get(kind, (x.find("kind").get("text") or f"({kind})", kind))
+                    suffix, quality = _degrees(x, *KINDS.get(kind, (x.find("kind").get("text") or f"({kind})", kind)))
                     m.chords[where] = {"symbol": root + suffix + (f"/{bass}" if bass else ""), "root": root,
                                        "quality": quality, "bass": bass}
             elif x.tag == "barline":
