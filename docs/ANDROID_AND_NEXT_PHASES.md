@@ -110,6 +110,26 @@ keep them together, offline, for any instrument.
 - Accounts, social features, a song shop, and streaming services as a source of audio.
 - The language model on the phone. iPhone, until Android has proved itself.
 
+## One app, with optional downloads
+
+The app installs as the live app: everything under Required, with no download and no server. What
+only some people want is offered on a **Features** page, each with its size, and can be removed again:
+
+| Choice | What it adds | Download |
+| :-- | :-- | :-- |
+| Live only (as installed) | Playing, tuner, scoring, play-along with MIDI and MusicXML songs | None |
+| Connect to my server | Shared library, full analysis and tutor, done by the server | None |
+| Analyse songs on this phone | Tempo, key, chords and notes | Under 1 MB for the notes model; the rest is code |
+| Split songs into stems on this phone | Parts to mute or study | About 245 MB; offered only if the phone has the memory |
+
+- The first start asks "Just play" or "Full setup", and either can be changed later.
+- Downloads are model files only. All code ships in the app: Android's way of downloading code
+  depends on the Play Store.
+- A download is checked against a known checksum, resumes if interrupted, and waits for Wi-Fi unless
+  told otherwise. Until it is complete the feature stays off and the rest of the app works.
+- Two separate apps were considered. They would need two installs and updates, and songs and takes
+  would have to be passed between them.
+
 ## How it is built
 
 ```text
@@ -160,7 +180,8 @@ Why this order:
 
 ## Needed from you
 
-1. Phone model and Android version.
+1. ~~Phone model and Android version.~~ OnePlus CPH2585, Android 16, Snapdragon 8 Gen 2 (SM8550), 7.3 GB of
+   usable memory, with Android's low-latency and professional audio features.
 2. Is the app only for you, or will others get it? This decides the licence question.
 3. How you would play with it: wired headphones, phone speaker or Bluetooth.
 
