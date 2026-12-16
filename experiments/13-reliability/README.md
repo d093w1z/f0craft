@@ -12,8 +12,8 @@ F0CRAFT_SOAK_MIN=120 pytest experiments/13-reliability -s -k soak     # the two 
 
 The engine runs on a PipeWire of its own in a temporary folder, so the tests can't touch the audio
 system in use and can even restart theirs. `fake_device` stands in for a headset or a keyboard, and
-ending it is pulling the plug. Real hardware is not covered: a USB device may come back under
-another name, for example. That is checked by hand.
+ending it is pulling the plug. Real hardware is checked by hand: on 16 December 2026 a
+real microphone and keyboard, unplugged and plugged back in, were picked up again by themselves.
 
 ## What was wrong, and is fixed
 
