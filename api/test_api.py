@@ -353,3 +353,15 @@ def test_cancel_an_import(client, monkeypatch):
     assert api.get("/api/v1/jobs").json() == []
     assert api.post(f"/api/v1/jobs/{job_id}/cancel").status_code == 409
     assert api.post("/api/v1/jobs/nope/cancel").status_code == 404
+
+
+def test_a_take_sent_twice_is_stored_once(client):
+    api, tmp = client
+    write_midi(tmp / "m.mid", MELODY)
+    with (tmp / "m.mid").open("rb") as f:
+        song_id = api.post("/api/v1/songs/import", files={"file": ("m.mid", f)}).json()["song_id"]
+    body = {"song_id": song_id, "reference_track_id": "midi_ch1", "user_take": take(MELODY),
+            "take_id": "0b6f2a64-9d0c-4f7e-8a51-3f2f5d9c1e77"}
+    first, again = (api.post("/api/v1/sessions", json=body) for _ in range(2))
+    assert first.status_code == 201 and first.json() == again.json() and first.json()["session_id"] == body["take_id"]
+    assert len(api.get(f"/api/v1/sessions?song_id={song_id}").json()) == 1

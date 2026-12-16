@@ -1,6 +1,12 @@
 // f0craft-api (FastAPI on 127.0.0.1:8000): song library, sessions, lessons, calibration.
 export const API_URL = new URLSearchParams(location.search).get('api') ?? 'http://127.0.0.1:8000/api/v1'
 
+// status: the API's answer; 0 = it didn't answer.
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) { super(message); this.status = status }
+}
+
 export async function api<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const { json, ...rest } = init ?? {}
   const res = await fetch(API_URL + path, json === undefined ? rest
@@ -8,7 +14,7 @@ export async function api<T>(path: string, init?: RequestInit & { json?: unknown
   const body = await res.json().catch(() => null)
   if (!res.ok) {
     const detail = body?.detail
-    throw new Error(typeof detail === 'string' ? detail : `${res.status} ${res.statusText}`)
+    throw new ApiError(typeof detail === 'string' ? detail : `${res.status} ${res.statusText}`, res.status)
   }
   return body as T
 }

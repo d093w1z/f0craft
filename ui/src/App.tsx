@@ -122,7 +122,7 @@ export default function App() {
   const [readout, setReadout] = useState<Readout>(null)
   const [panel, setPanel] = useState<Panel | null>(null)
   const [result, setResult] = useState<CommandResult | null>(null)
-  const [take, setTake] = useState<SessionTake | null>(null)
+  const [takes, setTakes] = useState<SessionTake[]>([])  // every one handed in: several can arrive at once
 
   const send = (action: string, params?: object) => engine.current?.send(action, params)
   const setInstrument = (i: Instrument) => {
@@ -141,12 +141,13 @@ export default function App() {
         for (const n of t.active_midi_notes) sinceLastFrame.current.set(`${n.on_sample}:${n.note}`, n)
       },
       onResult: setResult,
-      onTake: setTake,
+      onTake: (t) => setTakes((all) => [...all, t]),
       onStatus: (up) => {
         setConnected(up)
         if (up) engine.current?.send('set_instrument', inst.current)  // a restarted engine follows the UI's choice
         const audio = savedAudio()
         if (up && (audio.input || audio.output)) engine.current?.send('set_audio_devices', audio)  // and the devices chosen in Setup
+        if (up) engine.current?.send('send_takes')  // played while no tab was there to save them
         if (up && PROBE) engine.current?.send('paint_ack', { kind: 'ready' })
       },
     })
@@ -380,7 +381,7 @@ export default function App() {
       </section>
 
       <Studio hidden={view !== 'studio'} connected={connected} panel={panel} latest={latest} instrument={instrument} send={send}
-              take={take} result={result} readout={readout} part={studioPart} />
+              takes={takes} result={result} readout={readout} part={studioPart} />
 
       <section className="setup" hidden={view !== 'setup'} aria-label="Setup">
         <div className="setup-col">

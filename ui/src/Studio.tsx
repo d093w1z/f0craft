@@ -1,7 +1,7 @@
 // The studio (spec §6.1.2-4): transport across the top, the song browser on the left, the
 // arrangement in the middle, and a dock with takes, the coach and progress along the bottom.
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { api, API_URL, type Drill, type Job, type Lesson, type Report, type SessionRow, type Song } from './api'
+import { api, API_URL, ApiError, type Drill, type Job, type Lesson, type Report, type SessionRow, type Song } from './api'
 import type { Instrument, Panel, Readout, StudioPart } from './App'
 import Arrangement, { type Beat, type Loop, type PartTrack } from './Arrangement'
 import ImportDoc, { importProgress, importStatus, type Import } from './ImportDoc'
@@ -39,14 +39,14 @@ type DockTab = 'takes' | 'coach' | 'progress'
 // ear against the music. Equal-power, so the middle is as loud as either end.
 const mixOf = (fade: number) => ({ recording: Math.cos((fade * Math.PI) / 2), part: Math.sin((fade * Math.PI) / 2) })
 
-export default function Studio({ hidden, connected, panel, latest, instrument, send, take, result, readout, part: partRef }: {
+export default function Studio({ hidden, connected, panel, latest, instrument, send, takes, result, readout, part: partRef }: {
   hidden: boolean
   connected: boolean
   panel: Panel | null
   latest: RefObject<Telemetry | null>
   instrument: Instrument
   send: (action: string, params?: object) => void
-  take: SessionTake | null
+  takes: SessionTake[]
   result: CommandResult | null
   readout: Readout
   part: RefObject<StudioPart>  // set to the part shown, for the Live keyboard
@@ -99,8 +99,13 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
       setSongs(list)
       setApiError('')
       if (select) setSongId(select)
-    }, () => setApiError('f0craft-api is not running. Start it with: uv run python -m api.main'))
+    }, () => setApiError('The library is not running. Start F0Craft with ./f0craft; this page then carries on.'))
   useEffect(() => { load() }, [])
+  useEffect(() => {  // it was stopped or is still starting: look again until it is there
+    if (!apiError) return
+    const t = window.setInterval(() => load(), 3000)
+    return () => window.clearInterval(t)
+  }, [apiError])
 
   const loadHistory = (id = songId) =>
     id ? api<SessionRow[]>(`/sessions?song_id=${id}`).then(setHistory, () => {}) : setHistory([])
@@ -132,39 +137,65 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   }, [doc, trackId])
 
   // --- each take: score it as soon as the engine hands it in ---------------------------------
-  const lastTake = useRef<SessionTake | null>(null)
+  // The engine keeps a take until it hears take_saved, so one that can't be stored now is tried
+  // again: here every few seconds while the library is away, or by the next tab that opens.
+  const seenTakes = useRef(new Set<string>())
+  const songNow = useRef(songId)
+  songNow.current = songId
   useEffect(() => {
-    if (!take || take === lastTake.current) return
-    lastTake.current = take
+    for (const take of takes) {
+      if (seenTakes.current.has(take.take_id)) continue
+      seenTakes.current.add(take.take_id)
+      keepTake(take)
+    }
+  }, [takes])
+  const keepTake = (take: SessionTake) => {
     const tag = take.tag as JamTag | null
-    const id = crypto.randomUUID()
+    const id = take.take_id
+    const saved = (refused = false) => send('take_saved', { take_id: id, refused })
     const label = tag?.kind === 'drill' ? `Drill: ${tag.title}` : 'New take'
-    if (!tag || take.passes === 0) return  // stopped during the count-in, or a jam started elsewhere
+    if (!tag || take.passes === 0) return saved()  // stopped during the count-in, or a jam started elsewhere
     setDock('takes')
     setDockOpen(true)
-    const heard = profile(take.instrument.kind).input === 'midi' ? take.takes.midi : take.takes.audio
+    const kind = profile(take.instrument.kind).input
+    const heard = kind === 'midi' ? take.takes.midi : take.takes.audio
     if (!heard) {
+      saved()
       setPending((p) => [{ id, label, state: 'unheard',
-        detail: prof.input === 'midi' ? 'No MIDI notes came in. Is the keyboard connected?'
+        detail: kind === 'midi' ? 'No MIDI notes came in. Is the keyboard connected?'
           : take.instrument.kind === 'chords' ? 'No chords were heard. Check the mic level.'
           : 'No notes were heard. Check the mic level and that the right instrument is chosen.' }, ...p])
       return
     }
     setPending((p) => [{ id, label, state: 'scoring', detail: 'Scoring…' }, ...p])
-    api<{ session_id: string; report: Report }>('/sessions', { method: 'POST', json: {
-      song_id: tag.song_id, reference_track_id: tag.track_id, mode: tag.kind === 'drill' || take.instrument.kind === 'chords' ? 'jam_sync' : mode,
-      instrument: take.instrument.kind === 'chords' ? 'chords' : profile(take.instrument.kind).input === 'midi' ? 'midi' : 'audio', user_take: heard,
+    const show = (state: 'scoring' | 'failed', detail: string) => setPending((p) => p.map((x) => x.id === id ? { ...x, state, detail } : x))
+    const store = () => api<{ session_id: string; report: Report }>('/sessions', { method: 'POST', json: {
+      take_id: id, song_id: tag.song_id, reference_track_id: tag.track_id,
+      mode: tag.kind === 'drill' || take.instrument.kind === 'chords' ? 'jam_sync' : tag.mode ?? mode,
+      instrument: take.instrument.kind === 'chords' ? 'chords' : kind === 'midi' ? 'midi' : 'audio', user_take: heard,
       loop_start_sec: take.jam.loop_start_sec, loop_end_sec: take.jam.loop_end_sec,
       end_sec: take.jam.end_sec, playback_rate: take.jam.playback_rate,
       telemetry: { compensation_ms: take.compensation_ms, calibrated: take.calibrated, passes: take.passes,
                    reason: take.reason, instrument: take.instrument },
     } }).then((s) => {
+      saved()
       setPending((p) => p.filter((x) => x.id !== id))
       setReports((r) => ({ ...r, [s.session_id]: s.report }))
+      if (tag.song_id !== songNow.current) return
       setSelected(s.session_id)
-      if (tag.song_id === songId) loadHistory()
-    }, (e) => setPending((p) => p.map((x) => x.id === id ? { ...x, state: 'failed', detail: `Scoring failed: ${e.message}` } : x)))
-  }, [take])
+      loadHistory(tag.song_id)
+    }, (e) => {
+      const status = e instanceof ApiError ? e.status : 0
+      if (status >= 400 && status < 500) {  // it will never be accepted: the engine puts it aside
+        saved(true)
+        return show('failed', `Scoring failed: ${e.message}`)
+      }
+      show('scoring', status ? 'The library reported an error. The take is kept; trying again…'
+        : 'The library is not running. The take is kept and will be scored when it is back.')
+      window.setTimeout(store, 4000)
+    })
+    store()
+  }
 
   // --- selected take: its report and lesson --------------------------------------------------
   const row = history.find((h) => h.session_id === selected)
@@ -242,7 +273,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     send('set_mix', partPath ? mixOf(fade) : { recording: 1, part: 1 })
     send('start_jam', { audio_path: path, part_path: partPath, loop_start_sec: loop.from, loop_end_sec: loop.to, loop: repeat && loop.to > 0,
                         playback_rate: speed, metronome_enabled: click && clickBpm > 0, count_in: countIn && clickBpm > 0, bpm: clickBpm, expected,
-                        tag: { kind: 'song', song_id: song.song_id, track_id: trackId } })
+                        tag: { kind: 'song', song_id: song.song_id, track_id: trackId, mode } })
   }
   // Stop goes back to the start marker; with "stay where stopped" in Setup the marker moves there.
   const stop = () => {

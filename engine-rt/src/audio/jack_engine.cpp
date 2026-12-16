@@ -2,6 +2,7 @@
 
 #include <jack/midiport.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -15,15 +16,7 @@ namespace f0craft::audio {
 
 namespace {
 
-void connect_first(jack_client_t* c, const char* type, unsigned long flags, int count, const char* ours[]) {
-    const char** ports = jack_get_ports(c, nullptr, type, flags | JackPortIsPhysical);
-    if (!ports) return;
-    for (int i = 0; i < count && ports[i]; ++i) {
-        if (flags & JackPortIsOutput) jack_connect(c, ports[i], ours[i]);
-        else jack_connect(c, ours[i], ports[i]);
-    }
-    jack_free(ports);
-}
+std::string device_of(const std::string& port) { return port.substr(0, port.find(':')); }
 
 std::int64_t realtime_us() {
     timespec ts;
@@ -39,11 +32,11 @@ JackEngine::JackEngine(Options opt) : opt_(opt) {
     setenv("PIPEWIRE_LATENCY", "256/48000", 0);
     jack_status_t status;
     client_ = jack_client_open(opt.name.c_str(), JackNoStartServer, &status);
-    if (!client_) throw std::runtime_error("cannot connect to JACK/PipeWire (status " + std::to_string(status) + ")");
+    if (!client_) throw std::runtime_error("cannot reach the audio system. Is PipeWire running? (systemctl --user status pipewire; JACK status " + std::to_string(status) + ")");
     sample_rate_ = jack_get_sample_rate(client_);
     guard_ = OutputGuard(sample_rate_);
     buffer_size_ = jack_get_buffer_size(client_);
-    if (buffer_size_ > kMaxBlock) throw std::runtime_error("JACK period larger than kMaxBlock");
+    period_ = buffer_size_;
 
     for (std::uint32_t i = 0; i < kBurstLen; ++i) {
         const double w = 0.5 - 0.5 * std::cos(2 * std::numbers::pi * i / (kBurstLen - 1));
@@ -56,6 +49,7 @@ JackEngine::JackEngine(Options opt) : opt_(opt) {
     midi_in_ = jack_port_register(client_, "midi_in", JACK_DEFAULT_MIDI_TYPE, JackPortIsInput, 0);
     if (!mic_ || !out_l_ || !out_r_ || !midi_in_) throw std::runtime_error("cannot register JACK ports");
     jack_set_process_callback(client_, &JackEngine::process_cb, this);
+    jack_on_shutdown(client_, [](void* self) { static_cast<JackEngine*>(self)->dead_.store(true, std::memory_order_release); }, this);
     if (jack_activate(client_)) throw std::runtime_error("cannot activate JACK client");
 
     if (!opt.input_port.empty() && jack_connect(client_, opt.input_port.c_str(), jack_port_name(mic_)))
@@ -63,29 +57,64 @@ JackEngine::JackEngine(Options opt) : opt_(opt) {
     reconnect();
 }
 
-void JackEngine::reconnect() {
-    const char* mic[] = {jack_port_name(mic_)};
-    const char* outs[] = {jack_port_name(out_l_), jack_port_name(out_r_)};
-    if (!jack_port_connected(mic_)) {
-        if (!opt_.input_port.empty()) jack_connect(client_, opt_.input_port.c_str(), mic[0]);
-        else if (opt_.connect_audio) connect_first(client_, JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 1, mic);
-    }
-    if (opt_.connect_audio && !jack_port_connected(out_l_) && !jack_port_connected(out_r_)) {
-        if (opt_.output_device.empty()) connect_first(client_, JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 2, outs);
-        else
-            for (const auto& d : devices(false))
-                if (d.name == opt_.output_device && !d.ports.empty()) {  // a mono device gets both sides
-                    jack_connect(client_, outs[0], d.ports[0].c_str());
-                    jack_connect(client_, outs[1], d.ports[d.ports.size() > 1 ? 1 : 0].c_str());
-                }
-    }
-    if (opt_.connect_midi) {  // every physical MIDI source, including ones plugged in later
-        if (const char** ports = jack_get_ports(client_, nullptr, JACK_DEFAULT_MIDI_TYPE, JackPortIsOutput | JackPortIsPhysical)) {
-            for (int i = 0; ports[i]; ++i)
-                if (!jack_port_connected_to(midi_in_, ports[i])) jack_connect(client_, ports[i], jack_port_name(midi_in_));
-            jack_free(ports);
+std::vector<std::string> JackEngine::physical(const char* type, unsigned long flags) const {
+    std::vector<std::string> out;
+    const char** ports = jack_get_ports(client_, nullptr, type, flags | JackPortIsPhysical);
+    if (!ports) return out;
+    for (int i = 0; ports[i]; ++i) out.emplace_back(ports[i]);
+    jack_free(ports);
+    return out;
+}
+
+void JackEngine::wire_outputs(const std::string& device) {
+    for (const auto& d : devices(false))
+        if (d.name == device) {  // a mono device gets both sides
+            jack_connect(client_, jack_port_name(out_l_), d.ports[0].c_str());
+            jack_connect(client_, jack_port_name(out_r_), d.ports[d.ports.size() > 1 ? 1 : 0].c_str());
+        }
+}
+
+bool JackEngine::reconnect() {
+    if (!alive()) return false;
+    const auto has = [](const std::vector<std::string>& v, const std::string& x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+    const auto now = links();
+
+    if (!opt_.input_port.empty()) {
+        if (!now.mic) jack_connect(client_, opt_.input_port.c_str(), jack_port_name(mic_));
+    } else if (opt_.connect_audio) {
+        const auto ports = physical(JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput);
+        if (home_in_.empty() && !ports.empty()) home_in_ = ports[0];
+        const bool home = has(ports, home_in_);
+        // Back to the device that was away, unless someone has rewired the port by hand.
+        if (now.mic && home && !standin_in_.empty() && now.mic_port == standin_in_) jack_port_disconnect(client_, mic_);
+        if (!jack_port_connected(mic_) && !ports.empty()) {
+            standin_in_ = home ? "" : ports[0];
+            jack_connect(client_, (home ? home_in_ : ports[0]).c_str(), jack_port_name(mic_));
         }
     }
+
+    if (opt_.connect_audio) {
+        const bool wired = now.outputs || jack_port_connected(out_r_);
+        if (!opt_.output_device.empty()) {
+            if (!wired) wire_outputs(opt_.output_device);
+        } else if (const auto outs = devices(false); !outs.empty()) {
+            if (home_out_.empty()) home_out_ = outs[0].name;
+            const bool home = std::any_of(outs.begin(), outs.end(), [&](const auto& d) { return d.name == home_out_; });
+            if (wired && home && !standin_out_.empty() && device_of(now.output_port) == standin_out_)
+                jack_port_disconnect(client_, out_l_), jack_port_disconnect(client_, out_r_);
+            if (!jack_port_connected(out_l_) && !jack_port_connected(out_r_)) {
+                standin_out_ = home ? "" : outs[0].name;
+                wire_outputs(home ? home_out_ : outs[0].name);
+            }
+        }
+    }
+
+    const bool midi_lost = jack_port_connected(midi_in_) < midi_links_;
+    if (opt_.connect_midi)  // every physical MIDI source, including ones plugged in later
+        for (const auto& p : physical(JACK_DEFAULT_MIDI_TYPE, JackPortIsOutput))
+            if (!jack_port_connected_to(midi_in_, p.c_str())) jack_connect(client_, p.c_str(), jack_port_name(midi_in_));
+    midi_links_ = jack_port_connected(midi_in_);
+    return midi_lost;
 }
 
 std::vector<JackEngine::Device> JackEngine::devices(bool capture) const {
@@ -94,7 +123,7 @@ std::vector<JackEngine::Device> JackEngine::devices(bool capture) const {
                                         (capture ? JackPortIsOutput : JackPortIsInput) | JackPortIsPhysical);
     if (!ports) return out;
     for (int i = 0; ports[i]; ++i) {
-        const std::string port = ports[i], name = port.substr(0, port.find(':'));
+        const std::string port = ports[i], name = device_of(port);
         if (out.empty() || out.back().name != name) out.push_back({name, {}});
         out.back().ports.push_back(port);
     }
@@ -167,9 +196,11 @@ void JackEngine::start_jam(JamParams p) {
 
 void JackEngine::stop_jam() {
     if (!playing_.exchange(false, std::memory_order_acq_rel)) return;
-    // The callback may be mid-period with the old jam_: wait until two periods have passed.
-    const auto until = clock() + 2 * buffer_size_;
-    while (clock() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    // The callback may be mid-period with the old jam_: wait until two periods have passed. If the
+    // clock stands still for a second the audio system is gone or stuck, and no callback is running.
+    const auto until = clock() + 2 * period_.load(std::memory_order_relaxed);
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (alive() && clock() < until && std::chrono::steady_clock::now() < give_up) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
 double JackEngine::song_time(std::uint64_t s) const noexcept {
@@ -187,22 +218,27 @@ int JackEngine::process(jack_nframes_t n) noexcept {
     std::uint64_t t0 = 0;
     if (started_.load(std::memory_order_relaxed)) {
         const std::uint32_t d = frame - last_frame_;  // mod 2^32: survives the counter wrapping
-        t0 = last_t0_ + (d >= last_n_ && d <= sample_rate_ ? d : last_n_);
+        const bool same_driver = d >= last_n_ && d <= sample_rate_;
+        t0 = last_t0_ + (same_driver ? d : last_n_);
+        if (same_driver && d > last_n_) lost_.fetch_add(d - last_n_, std::memory_order_relaxed);
     }
     last_frame_ = frame, last_n_ = n, last_t0_ = t0;
+    period_.store(n, std::memory_order_relaxed);
     frame_base_.store(frame - std::uint32_t(t0), std::memory_order_release);
     started_.store(true, std::memory_order_release);
 
     // Mic -> DSP worker.
     const auto* in = static_cast<const float*>(jack_port_get_buffer(mic_, n));
-    InputBlock blk;  // on the stack: 4 KB, fine for the RT thread
-    blk.first_sample = t0;
-    blk.n = n;
-    std::memcpy(blk.s, in, n * sizeof(float));
     float peak = input_peak_.load(std::memory_order_relaxed);  // a reader's reset may lose one period: harmless
     for (jack_nframes_t i = 0; i < n; ++i) peak = std::max(peak, std::abs(in[i]));
     input_peak_.store(peak, std::memory_order_relaxed);
-    if (!input.push(blk)) input_drops_.fetch_add(1, std::memory_order_relaxed);
+    InputBlock blk;  // on the stack: 4 KB, fine for the RT thread
+    for (jack_nframes_t at = 0; at < n; at += blk.n) {
+        blk.first_sample = t0 + at;
+        blk.n = std::min(n - at, kMaxBlock);
+        std::memcpy(blk.s, in + at, blk.n * sizeof(float));
+        if (!input.push(blk)) input_drops_.fetch_add(1, std::memory_order_relaxed);
+    }
 
     // MIDI -> control thread, stamped with the sample it arrived at.
     void* mb = jack_port_get_buffer(midi_in_, n);

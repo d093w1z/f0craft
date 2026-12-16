@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import uuid
 from contextlib import closing
@@ -53,6 +54,7 @@ class SessionIn(BaseModel):
     # How the take was heard; harmonica = audio. "chords" is judged against the song's chord lane.
     instrument: Literal["midi", "audio", "harmonica", "chords"] = "midi"
     user_take: dict  # UMDS Track, as f0craft-rt's session_take sends it
+    take_id: uuid.UUID | None = None  # the engine's: becomes the session's id, so a take sent twice is stored once
     loop_start_sec: float | None = None
     loop_end_sec: float | None = None
     end_sec: float | None = None  # continuous song time when the jam stopped
@@ -317,7 +319,15 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
                             (s.song_id, s.reference_track_id)).fetchone()
         if not ref_row:
             raise HTTPException(404, "reference track not found")
-        session_id = str(uuid.uuid4())
+        session_id = str(s.take_id or uuid.uuid4())
+
+        def stored() -> dict | None:
+            row = c.execute("SELECT user_track_id, report_payload FROM practice_sessions WHERE session_id=?", (session_id,)).fetchone()
+            report = json.loads(row["report_payload"]) if row else None
+            return report and {"session_id": session_id, "user_track_id": row["user_track_id"], "summary": report["summary"], "report": report}
+
+        if s.take_id and (was := stored()):
+            return was
         try:
             take = Track.model_validate(s.user_take | {"track_id": f"take_{session_id[:8]}", "role": "user_take"},
                                         strict=False)
@@ -353,8 +363,10 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
                        summ["composite_score"], summ["note_accuracy"], summ["timing_ms"]["mean_abs"] or 0.0, cents,
                        json.dumps(report), db.now()))
             c.execute("COMMIT")
-        except BaseException:
+        except BaseException as e:
             c.execute("ROLLBACK")
+            if isinstance(e, sqlite3.IntegrityError) and (was := stored()):  # another tab was first
+                return was
             raise
         return {"session_id": session_id, "user_track_id": take.track_id, "summary": summ, "report": report}
 

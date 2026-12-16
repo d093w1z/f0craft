@@ -32,7 +32,7 @@ export type AudioInput = {
 export type Calibration = {
   state: 'uncalibrated' | 'running' | 'done' | 'failed'
   source: '' | 'measured' | 'stored'
-  device_uid: string // input@rate/buffer: a stored calibration only applies to the same setup
+  device_uid: string // input > output@rate/buffer: a stored calibration only applies to the same setup
   device_name: string
   round_trip_samples: number
   round_trip_ms: number
@@ -67,7 +67,7 @@ export function jamSongTime(j: Jam): number {
 }
 
 // The UI's label for a jam, echoed back in session_take.
-export type JamTag = { kind: 'song'; song_id: string; track_id: string }
+export type JamTag = { kind: 'song'; song_id: string; track_id: string; mode?: 'jam_sync' | 'dtw_practice' }  // mode: how to score it
   | { kind: 'drill'; song_id: string; track_id: string; title: string }
 
 export type Telemetry = {
@@ -98,6 +98,7 @@ export type UmdsTrack = { notes: unknown[] } & Record<string, unknown>
 // Sent once when a jam stops: what was played, on the song's own timeline.
 export type SessionTake = {
   type: 'session_take'
+  take_id: string  // the engine keeps the take, and sends it again on send_takes, until take_saved names it
   reason: 'stopped' | 'finished'
   tag: JamTag | null
   instrument: { kind: InstrumentKind; key: string }
@@ -134,7 +135,7 @@ export function connect(handlers: {
       const msg = JSON.parse(ev.data)
       if (msg.type === 'telemetry') handlers.onTelemetry(msg)
       else if (msg.type === 'command_result') handlers.onResult(msg)
-      else if (msg.type === 'session_take') handlers.onTake(msg)
+      else if (msg.type === 'session_take') handlers.onTake({ ...msg, take_id: msg.take_id ?? crypto.randomUUID() })  // an engine from before P13 gives none
     }
   }
   open()

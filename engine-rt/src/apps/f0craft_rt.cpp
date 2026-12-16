@@ -5,6 +5,10 @@
 //   3. IPC (main thread): WebSocket server, 60 Hz telemetry, commands, jam transport.
 //
 //   f0craft-rt [--port 9001] [--name f0craft-rt] [--input JACK_PORT] [--no-connect] [--instrument harmonica] [--key C]
+//              [--takes FOLDER]
+//
+// Takes wait in FOLDER until the interface has saved them (session/take_box.hpp). If the audio
+// server restarts, the engine starts itself again and waits for it.
 #include "audio/jack_engine.hpp"
 #include "audio/latency_detect.hpp"
 #include "dsp/bend_classifier.hpp"
@@ -12,11 +16,13 @@
 #include "dsp/richter.hpp"
 #include "net/ws_server.hpp"
 #include "session/session_take.hpp"
+#include "session/take_box.hpp"
 
 #include <aubio/aubio.h>
 #include <nlohmann/json.hpp>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -25,9 +31,11 @@
 #include <csignal>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -38,7 +46,8 @@ using Clock = std::chrono::steady_clock;
 
 namespace {
 
-volatile std::sig_atomic_t g_stop = 0;
+volatile std::sig_atomic_t g_stop = 0;  // the threads should end
+volatile std::sig_atomic_t g_quit = 0;  // someone asked the engine to: don't start again
 
 using PitchOut = session::HarpFrame;
 
@@ -98,7 +107,7 @@ public:
         : eng_(eng), sh_(sh), out_(out), chords_(chords), tracker_(std::make_unique<dsp::PitchTracker>(dsp::pitch_config("harmonica", eng.sample_rate()))),
           classifier_({.hop_sec = 256.0 / eng.sample_rate()}) {}
 
-    std::atomic<bool> calibrate_request{false};
+    std::atomic<bool> calibrate_request{false}, calibrate_cancel{false};
 
     void run() {
         std::vector<float> hop;
@@ -203,6 +212,7 @@ private:
 
     // Loopback calibration (spec §3.1): emit a burst at T0, find it in the mic stream at T1.
     void calibrate(const audio::InputBlock& b) {
+        if (calibrate_cancel.exchange(false)) attempt_ = 0;
         if (calibrate_request.exchange(false)) {
             lags_.clear();
             attempt_ = 0;
@@ -307,6 +317,7 @@ struct Args {
     audio::JackEngine::Options eng;
     std::string instrument = "harmonica";
     std::string key = "C";
+    std::string takes;  // "" = keep unsaved takes in memory only
 };
 
 Args parse(int argc, char** argv) {
@@ -323,10 +334,35 @@ Args parse(int argc, char** argv) {
         else if (s == "--no-connect") a.eng.connect_audio = false;  // tests wire their own ports
         else if (s == "--key") a.key = next();
         else if (s == "--instrument") a.instrument = next();
+        else if (s == "--takes") a.takes = next();
         else throw std::runtime_error(
-            "usage: f0craft-rt [--port 9001] [--name f0craft-rt] [--input JACK_PORT] [--no-connect] [--instrument harmonica] [--key C]");
+            "usage: f0craft-rt [--port 9001] [--name f0craft-rt] [--input JACK_PORT] [--no-connect] [--instrument harmonica] [--key C] [--takes FOLDER]");
     }
     return a;
+}
+
+// A random (version 4) UUID: the API stores the take as the session of this id, once.
+std::string new_id() {
+    std::random_device rd;
+    std::string s = "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx";
+    for (char& c : s)
+        if (c == 'x') c = "0123456789abcdef"[rd() & 15];
+    return s;
+}
+
+constexpr const char* kRestarted = "F0CRAFT_RT_RESTARTED";
+
+// The engine, or after a restart of our own making, the engine once the audio server is back.
+std::unique_ptr<audio::JackEngine> open_engine(const audio::JackEngine::Options& opt) {
+    while (true) {
+        try {
+            return std::make_unique<audio::JackEngine>(opt);  // large inline queues: heap, not stack
+        } catch (const std::exception&) {
+            if (!std::getenv(kRestarted)) throw;
+            if (g_stop) return nullptr;
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+    }
 }
 
 }  // namespace
@@ -334,10 +370,17 @@ Args parse(int argc, char** argv) {
 int main(int argc, char** argv) try {
     const auto args = parse(argc, argv);
     mlockall(MCL_CURRENT | MCL_FUTURE);  // best effort: no page faults in the callback
-    std::signal(SIGINT, [](int) { g_stop = 1; });
-    std::signal(SIGTERM, [](int) { g_stop = 1; });
+    std::signal(SIGINT, [](int) { g_stop = 1, g_quit = 1; });
+    std::signal(SIGTERM, [](int) { g_stop = 1, g_quit = 1; });
+    std::signal(SIGHUP, [](int) { g_stop = 1, g_quit = 1; });  // the terminal was closed
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, nullptr);  // blocked over a restart of our own
 
-    auto eng = std::make_unique<audio::JackEngine>(args.eng);  // large inline queues: heap, not stack
+    net::WsServer ws(args.port);  // first: a second engine stops here, before it touches the audio
+    session::TakeBox box(args.takes);
+    auto eng = open_engine(args.eng);
+    if (!eng) return 0;
     const double sr = eng->sample_rate();
     Shared shared;
     if (!known_instrument(args.instrument)) throw std::runtime_error("unknown instrument " + args.instrument);
@@ -352,7 +395,13 @@ int main(int argc, char** argv) try {
         pthread_setschedparam(pthread_self(), SCHED_FIFO, &p);
         worker.run();
     });
-    net::WsServer ws(args.port);
+    struct Join {  // an exception below must still stop the worker, or the program aborts
+        std::thread& t;
+        ~Join() {
+            g_stop = 1;
+            if (t.joinable()) t.join();
+        }
+    } join{dsp};
     std::cerr << "f0craft-rt: " << sr << " Hz, period " << eng->buffer_size() << ", ws://127.0.0.1:" << args.port
               << "/stream\n";
 
@@ -379,6 +428,7 @@ int main(int argc, char** argv) try {
         double rate = 1;           // song seconds per played second
         std::string audio_path;    // "" for a click-only jam (drills)
         json tag;                  // the client's label for this jam, echoed in session_take
+        Calibration cal;           // at the start: used if the devices have changed since
         std::vector<audio::MidiEvent> midi;
         std::vector<PitchOut> frames;
         std::vector<dsp::ChordFrame> chords;
@@ -390,6 +440,30 @@ int main(int argc, char** argv) try {
         std::lock_guard lk(shared.mu);
         return shared.cal;
     };
+    // A round trip belongs to the devices it was measured on. When they change, so does the
+    // calibration: the one measured on them before, or none (the UI then looks for a stored one).
+    struct Setup {
+        std::string mic, output;
+        bool operator==(const Setup&) const = default;
+        std::string uid(double sr, std::uint32_t period) const {
+            return mic + (output.empty() ? "" : " > " + output) + "@" + std::to_string(int(sr)) + "/" + std::to_string(period);
+        }
+    } setup;
+    std::map<std::string, Calibration> measured;
+    auto check_setup = [&](const audio::JackEngine::Links& l) {
+        const Setup now{l.mic_port, l.output_port.substr(0, l.output_port.find(':'))};
+        // Unplugged: nothing to calibrate, and the same devices may be back in a moment.
+        if (now == setup || now.mic.empty() || (now.output.empty() && !setup.output.empty())) return;
+        const auto id = [&](const Setup& s) { return s.uid(sr, eng->buffer_size()); };
+        std::lock_guard lk(shared.mu);
+        if (shared.cal.state == "running") worker.calibrate_cancel = true;
+        if (!setup.mic.empty()) {
+            if (shared.cal.state == "done") measured[id(setup)] = shared.cal;
+            const auto it = measured.find(id(now));
+            shared.cal = it != measured.end() ? it->second : Calibration{};
+        }
+        setup = now;
+    };
     // MIDI only waits for the output half of the round trip (see finish_recording).
     auto midi_compensation = [&](const Calibration& cal) {
         const std::int64_t rtt = cal.state == "done" ? cal.round_trip_samples : 0;
@@ -399,7 +473,8 @@ int main(int argc, char** argv) try {
     auto finish_recording = [&](const char* reason) {
         if (!rec.active) return;
         rec.active = false;
-        const auto cal = calibration();
+        auto cal = calibration();
+        if (cal.state != "done") cal = rec.cal;
         const std::int64_t rtt = cal.state == "done" ? cal.round_trip_samples : 0;
         // The mic hears the player one full round trip after the music left the engine. MIDI
         // only waits for the output half: estimated as the round trip minus the input latency
@@ -432,7 +507,9 @@ int main(int argc, char** argv) try {
         // Song seconds since the region started, and per pass.
         const double played = (double(eng->clock()) - double(rec.start_sample)) / sr * rec.rate;
         const double len = double(rec.length) / sr * rec.rate;
-        ws.broadcast(json{{"type", "session_take"},
+        const auto id = new_id();
+        const std::string msg = json{{"type", "session_take"},
+                          {"take_id", id},
                           {"reason", reason},  // stopped | finished
                           {"tag", rec.tag},
                           {"instrument", {{"kind", kind}, {"key", key}}},
@@ -444,7 +521,10 @@ int main(int argc, char** argv) try {
                           {"compensation_ms", {{"mic", double(rtt) * 1000 / sr}, {"midi", double(midi_comp) * 1000 / sr}}},
                           {"calibrated", cal.state == "done"},
                           {"takes", takes}}
-                         .dump());
+                         .dump();
+        // A jam nobody labelled has nowhere to be stored.
+        if (!rec.tag.is_null() && played > 0 && !takes.empty()) box.add(id, msg);
+        ws.broadcast(msg);
         rec.midi.clear();
         rec.frames.clear();
         rec.chords.clear();
@@ -453,13 +533,15 @@ int main(int argc, char** argv) try {
     const auto tick = std::chrono::microseconds(16'667);
     auto next_link_check = Clock::now();
     auto links = eng->links();
+    check_setup(links);
     json devices = {{"inputs", json::array()}, {"outputs", json::array()}};  // refreshed with the links
 
     auto on_message = [&](std::string_view text) {
         json msg = json::parse(text, nullptr, false);
-        if (msg.is_discarded() || msg.value("type", "") != "command") return;
-        const std::string action = msg.value("action", "");
-        const json params = msg.value("params", json::object());
+        const auto text_of = [&](const char* k) { return msg.is_object() && msg.contains(k) && msg[k].is_string() ? msg[k].get<std::string>() : ""; };
+        if (text_of("type") != "command") return;
+        const std::string action = text_of("action");
+        const json params = msg.contains("params") && msg["params"].is_object() ? msg["params"] : json::object();
         auto reply = [&](bool ok, const std::string& detail) {
             ws.broadcast(json{{"type", "command_result"}, {"action", action}, {"ok", ok}, {"detail", detail}}.dump());
         };
@@ -528,6 +610,7 @@ int main(int argc, char** argv) try {
                 eng->stop_jam();
                 finish_recording("stopped");  // a jam restarted without stopping still hands in its take
                 rec.active = true;
+                rec.cal = calibration();
                 rec.start_sample = jp.start_sample;
                 rec.loop_start = double(jp.loop_start) / sr * rate;
                 rec.loop_end = double(jp.loop_end) / sr * rate;
@@ -551,13 +634,9 @@ int main(int argc, char** argv) try {
                 if (!out.empty() && !has(false, [&](const auto& d) { return d.name == out; }))
                     return reply(false, "no output called " + out);
                 if (calibration().state == "running") return reply(false, "wait for the calibration to finish");
-                const bool new_mic = in != eng->options().input_port;
                 eng->use_audio(in, out);
                 links = eng->links();
-                if (new_mic) {  // another device has another round trip: the UI loads the one stored for it
-                    std::lock_guard lk(shared.mu);
-                    shared.cal = {};
-                }
+                check_setup(links);
                 reply(true, "");
             } else if (action == "set_mix") {
                 const float a = params.value("recording", 1.0f), b = params.value("part", 1.0f);
@@ -579,6 +658,11 @@ int main(int argc, char** argv) try {
                 std::lock_guard lk(shared.mu);
                 shared.cal = {.state = "done", .source = "stored", .round_trip_samples = samples};
                 reply(true, "");
+            } else if (action == "send_takes") {
+                // A client that has just connected asks for what was played while nobody saved it.
+                for (const auto& [id, take] : box.waiting()) ws.broadcast(take);
+            } else if (action == "take_saved") {
+                box.done(params.value("take_id", std::string()), params.value("refused", false));
             } else if (action == "paint_ack") {
                 // Latency probe: the UI reports when it drew an event; relay to all clients.
                 ws.broadcast(json{{"type", "paint_ack"}, {"params", params}}.dump());
@@ -590,7 +674,7 @@ int main(int argc, char** argv) try {
         }
     };
 
-    while (!g_stop) {
+    while (!g_stop && eng->alive()) {
         ws.poll(1, on_message);
         bool urgent = false;
         audio::MidiEvent m;
@@ -656,8 +740,17 @@ int main(int argc, char** argv) try {
         }
         const auto now = Clock::now();
         if (now >= next_link_check) {  // a USB interface that dropped off and came back gets rewired
-            eng->reconnect();
+            if (eng->reconnect()) {  // a keyboard was unplugged: let go of the notes it held
+                for (int n = 0; n < 128; ++n)
+                    if (vel[n]) {
+                        if (rec.active) rec.midi.push_back({eng->clock(), 0x80, std::uint8_t(n), 0});
+                        vel[n] = 0, sustained[n] = false;
+                    }
+                if (rec.active && pedal) rec.midi.push_back({eng->clock(), 0xB0, 64, 0});
+                pedal = false, wheel = mod = 0;
+            }
             links = eng->links();
+            check_setup(links);
             devices = {{"inputs", json::array()}, {"outputs", json::array()}};
             for (const auto& d : eng->devices(true)) devices["inputs"].push_back({{"name", d.name}, {"ports", d.ports}});
             for (const auto& d : eng->devices(false)) devices["outputs"].push_back({{"name", d.name}, {"ports", d.ports}});
@@ -684,7 +777,6 @@ int main(int argc, char** argv) try {
                    {"finished", !rec.loop && rel >= len}, {"bpm", rec.bpm}, {"playback_rate", rec.rate}, {"audio_path", rec.audio_path},
                    {"tag", rec.tag}};
         }
-        const std::string device = eng->input_device();
         json notes = json::array();
         const auto mc = std::uint64_t(midi_compensation(cal));
         for (int n = 0; n < 128; ++n)
@@ -740,18 +832,34 @@ int main(int argc, char** argv) try {
             {"midi_controls", {{"pitch_bend_cents", wheel * bend_range * 100.0 / 8192.0}, {"bend_range_semitones", bend_range},
                                {"sustain", pedal}, {"modulation", mod}}},
             {"calibration", {{"state", cal.state}, {"source", cal.source}, {"round_trip_samples", cal.round_trip_samples},
-                             {"device_uid", device + "@" + std::to_string(int(sr)) + "/" + std::to_string(eng->buffer_size())},
-                             {"device_name", device},
+                             {"device_uid", setup.uid(sr, eng->buffer_size())},
+                             {"device_name", links.mic ? setup.mic : ""},
                              {"round_trip_ms", double(cal.round_trip_samples) * 1000.0 / sr}, {"spread_ms", cal.spread_ms},
                              {"bursts_detected", cal.detected}, {"bursts_attempted", cal.attempts}, {"error", cal.error},
                              {"reported_ms", double(eng->reported_capture_latency() + eng->reported_playback_latency()) * 1000.0 / sr}}},
             {"stats", {{"buffer_size", eng->buffer_size()}, {"input_drops", eng->input_drops()}, {"midi_drops", eng->midi_drops()},
+                       {"lost_samples", eng->lost_samples()},
                        {"limited_periods", eng->limited_periods()}, {"output_muted", eng->output_muted()}}},
         };
         ws.broadcast(frame.dump());
     }
+    const bool lost = !eng->alive();
+    finish_recording("stopped");  // stopped in the middle of a jam: its take waits in the box
+    ws.poll(50, [](std::string_view) {});
     g_stop = 1;
     dsp.join();
+    if (lost && !g_quit) {
+        std::cerr << "f0craft-rt: the audio system went away. Starting again when it is back.\n";
+        setenv(kRestarted, "1", 1);
+        // A stop arriving from here on waits for the new process, which obeys it.
+        sigset_t term;
+        sigemptyset(&term);
+        for (int sig : {SIGINT, SIGTERM, SIGHUP}) sigaddset(&term, sig);
+        sigprocmask(SIG_BLOCK, &term, nullptr);
+        if (g_quit) return 0;
+        execv("/proc/self/exe", argv);  // sockets close on exec
+        throw std::runtime_error(std::string("could not restart: ") + std::strerror(errno));
+    }
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "f0craft-rt: " << e.what() << '\n';

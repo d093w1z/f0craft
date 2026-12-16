@@ -1,0 +1,5 @@
+if(TARGET PkgConfig::JACK)
+  add_executable(fake_device fake_device.cpp)
+  target_link_libraries(fake_device PRIVATE PkgConfig::JACK)
+  target_compile_options(fake_device PRIVATE -Wall -Wextra)
+endif()

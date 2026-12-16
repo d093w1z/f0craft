@@ -75,7 +75,8 @@ start() {
     ! command -v pw-jack >/dev/null || jack=(pw-jack)  # where PipeWire isn't the system's JACK library
     trap 'trap - EXIT; kill "${pids[@]}" 2>/dev/null || true; wait || true' EXIT
     trap 'exit 0' INT TERM
-    "${jack[@]}" build/engine-rt/f0craft-rt --port "$ENGINE_PORT" "$@" & pids+=($!)
+    "${jack[@]}" build/engine-rt/f0craft-rt --port "$ENGINE_PORT" \
+        --takes "${F0CRAFT_DATA:-$HOME/.local/share/f0craft}/takes-waiting" "$@" & pids+=($!)
     F0CRAFT_API_PORT=$API_PORT python -m api.main & pids+=($!)
     for _ in {1..150}; do
         kill -0 "${pids[@]}" 2>/dev/null || break

@@ -27,7 +27,7 @@ public:
     void poll(int timeout_ms, const std::function<void(std::string_view)>& on_message);
 
     // Send a text frame to every open client. What the socket can't take now is buffered and
-    // flushed by poll(); a client more than 4 MB behind is dropped (a stalled tab must not
+    // flushed by poll(); a client more than 64 MB behind is dropped (a stalled tab must not
     // back up the stream).
     void broadcast(std::string_view text);
 

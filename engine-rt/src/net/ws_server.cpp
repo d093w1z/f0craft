@@ -21,7 +21,7 @@ namespace {
 
 constexpr std::size_t kMaxMessage = 64 * 1024;
 constexpr std::size_t kMaxHeader = 8 * 1024;
-constexpr std::size_t kMaxBacklog = 4 * 1024 * 1024;  // unsent bytes before a client counts as stalled
+constexpr std::size_t kMaxBacklog = 64 * 1024 * 1024;  // unsent bytes before a client counts as stalled; a long take is several MB
 
 std::array<std::uint8_t, 20> sha1(std::string_view msg) {
     std::uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};

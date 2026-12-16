@@ -20,7 +20,7 @@
 
 namespace f0craft::audio {
 
-constexpr std::uint32_t kMaxBlock = 1024;  // largest JACK period we accept
+constexpr std::uint32_t kMaxBlock = 1024;  // a longer JACK period is handed on in pieces of this
 
 struct InputBlock {
     std::uint64_t first_sample;  // master sample clock of s[0]
@@ -68,9 +68,13 @@ public:
     std::uint32_t sample_rate() const noexcept { return sample_rate_; }
     std::uint32_t buffer_size() const noexcept { return buffer_size_; }
     std::uint64_t clock() const noexcept { return clock_.load(std::memory_order_acquire); }
+    // False once the JACK server has gone away: this engine is finished, make another.
+    bool alive() const noexcept { return !dead_.load(std::memory_order_acquire); }
     float take_input_peak() noexcept { return input_peak_.exchange(0.0f, std::memory_order_relaxed); }
     std::uint64_t input_drops() const noexcept { return input_drops_.load(std::memory_order_relaxed); }
     std::uint64_t midi_drops() const noexcept { return midi_drops_.load(std::memory_order_relaxed); }
+    // Dropouts: samples the sound card played or recorded without us since the start.
+    std::uint64_t lost_samples() const noexcept { return lost_.load(std::memory_order_relaxed); }
     // The output guard: periods the limiter held down, and whether the output is muted (NaN or a
     // runaway level reached it; cleared by the next start_jam).
     std::uint64_t limited_periods() const noexcept { return limited_.load(std::memory_order_relaxed); }
@@ -88,14 +92,15 @@ public:
     std::uint32_t reported_playback_latency() const;
 
     // What the audio ports are wired to now. A USB device that drops off the bus takes its links
-    // with it; reconnect() (non-RT, call about once a second) wires the hardware again the way
-    // the constructor did, once it is back.
+    // with it; reconnect() (non-RT, call about once a second) wires the hardware again once it is
+    // back. With no device chosen, another one stands in meanwhile. True if a MIDI source went
+    // away since the last call: the notes it held will never be released.
     struct Links {
         int mic = 0, outputs = 0;      // connections of the mic port and of out_L
         std::string mic_port, output_port;
     };
     Links links() const;
-    void reconnect();
+    bool reconnect();
 
     // Physical audio devices (JACK clients) and their ports: capture ports feed the mic input,
     // playback devices take out_L/out_R. Non-RT.
@@ -130,12 +135,19 @@ public:
 private:
     static int process_cb(jack_nframes_t n, void* self) { return static_cast<JackEngine*>(self)->process(n); }
     int process(jack_nframes_t n) noexcept;
+    std::vector<std::string> physical(const char* type, unsigned long flags) const;
+    void wire_outputs(const std::string& device);
     void render_jam(std::uint64_t t0, float* l, float* r, jack_nframes_t n) noexcept;
 
     Options opt_;
+    // The devices found first when none was chosen, and the ones standing in while those are away.
+    std::string home_in_, home_out_, standin_in_, standin_out_;
+    int midi_links_ = 0;
     jack_client_t* client_ = nullptr;
     jack_port_t *mic_ = nullptr, *out_l_ = nullptr, *out_r_ = nullptr, *midi_in_ = nullptr;
     std::uint32_t sample_rate_ = 0, buffer_size_ = 0;
+    std::atomic<std::uint32_t> period_{0};  // the last period's length: PipeWire may change it
+    std::atomic<bool> dead_{false};
     std::array<float, kBurstLen> burst_{};
 
     std::atomic<std::uint64_t> clock_{0};
@@ -146,7 +158,7 @@ private:
     std::uint32_t last_frame_ = 0, last_n_ = 0;  // callback-private
     std::uint64_t last_t0_ = 0;
     std::atomic<std::uint64_t> burst_at_{UINT64_MAX};
-    std::atomic<std::uint64_t> input_drops_{0}, midi_drops_{0};
+    std::atomic<std::uint64_t> input_drops_{0}, midi_drops_{0}, lost_{0};
     std::atomic<bool> playing_{false};
     std::atomic<float> mix_stereo_{1.0f}, mix_part_{1.0f};
     std::atomic<float> input_peak_{0.0f};
