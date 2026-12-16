@@ -6,6 +6,7 @@
 
 #include <amidi/AMidi.h>
 #include <jni.h>
+#include <sys/resource.h>
 
 #include <atomic>
 #include <chrono>
@@ -59,6 +60,7 @@ private:
         said_ += '\n';
     }
     void loop() {
+        setpriority(PRIO_PROCESS, 0, -8);  // "urgent display": what was heard is waiting to be seen. 0: this thread
         std::int64_t described = 0;
         while (!stop_) {
             std::vector<std::function<void()>> todo;

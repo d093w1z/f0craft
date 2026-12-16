@@ -54,6 +54,9 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // The screen's fastest mode: less waiting between hearing and seeing.
+        display.supportedModes.filter { it.physicalWidth == display.mode.physicalWidth }.maxBy { it.refreshRate }
+            .let { m -> window.attributes = window.attributes.apply { preferredDisplayModeId = m.modeId } }
         screen = TextView(this).apply { textSize = 22f }
         report = TextView(this).apply { textSize = 13f; setTextIsSelectable(true) }
         val page = LinearLayout(this).apply {
@@ -126,10 +129,11 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
         }
         check = when (run) { "calibrate" -> Calibrate(); "delay" -> Delay(); "soak" -> Soak(minutes); else -> return }
         say("$run: started, input preset $preset")
+        ages.clear()
         check?.start(e)
     }
 
-    private fun done(result: String) { check = null; say(result); engine?.let { say("  ${it.describe()}") } }
+    private fun done(result: String) { check = null; say(result); say("  ${agesText()}"); engine?.let { say("  ${it.describe()}") } }
 
     private fun say(line: String) {
         Log.i("F0CraftTest", line)
@@ -147,8 +151,19 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
         }
     }
 
+    /** From the tracker having the last sound it needed to this moment, in ms. */
+    private fun age(t: JSONObject, heard: JSONObject): Double {
+        val ready = heard.getLong("sample_index") + 1024 + 256  // a frame's centre; half a frame and one step later it is judged
+        return (System.currentTimeMillis() * 1000 - t.getLong("epoch_us")) / 1000.0 + (t.getLong("sample_clock") - ready) / 48.0
+    }
+    private val ages = ArrayList<Double>()
+    private fun agesText() = ages.sorted().let { v ->
+        if (v.isEmpty()) "none" else "tracker to app %.0f ms, 95%% under %.0f, at most %.0f; screen %.0f Hz, battery saver ${if (getSystemService(android.os.PowerManager::class.java).isPowerSaveMode) "ON" else "off"}".format(v[v.size / 2], v[v.size * 95 / 100], v.last(), display.refreshRate)
+    }.also { ages.clear() }
+
     private fun draw(t: JSONObject) {
         val heard = t.optJSONObject("audio_input")
+        if (check != null && heard != null && t.getLong("epoch_us") > 0) ages += age(t, heard)
         val keys = t.getJSONArray("active_midi_notes")
         val note = if (heard?.getBoolean("pitched") == true) name(heard.getDouble("midi_float")) else "no pitch"
         screen.text = "$note\nlevel ${heard?.getDouble("rms_db")?.roundToInt() ?: "?"} dB\n" +
@@ -194,6 +209,7 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
         var tries = 0
         val late = mutableMapOf<Int, Double>()
         var pitched = 0
+        val parts = mutableListOf<String>()
         var loudest = -120.0
         var timed = false
         override fun start(e: Engine) {
@@ -212,7 +228,7 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
                 val worst = v.lastOrNull() ?: Double.NaN
                 return done("delay: ${if (v.size >= beeps - 1 && worst < 100) "PASSED" else "FAILED"}, ${v.size} of $beeps beeps seen, " +
                     "typically ${"%.0f".format(v.getOrElse(v.size / 2) { Double.NaN })} ms, at most ${"%.0f".format(worst)} ms; " +
-                    "a pitch in $pitched updates, loudest ${loudest.roundToInt()} dB, output ${if (timed) "timed" else "NOT timed"}")
+                    "a pitch in $pitched updates, loudest ${loudest.roundToInt()} dB, output ${if (timed) "timed" else "NOT timed"}; to the tracker + to the app: ${parts.joinToString(" ")}")
             }
             val jam = m.optJSONObject("jam") ?: return
             if (startSample < 0) startSample = m.getLong("sample_clock") - (jam.getDouble("elapsed_sec") * 48000).toLong()
@@ -229,6 +245,7 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
             if (abs(1200 * kotlin.math.log2(heard.getDouble("freq_hz") / beepHz[k % 3])) > 50) return
             val frame = 1000.0 / display.refreshRate  // what is set now is shown with the next frame, at the earliest
             late[k] = (nowUs - from) / 1000.0 - k * 1000 + frame
+            parts += "%.0f+%.0f".format(late[k]!! - frame - age(m, heard), age(m, heard))
         }
     }
 
