@@ -18,6 +18,8 @@ def fill(data: Path) -> None:
     (data / "files").mkdir(parents=True)
     audio = data / "files/ab12.wav"
     audio.write_bytes(b"sound")
+    (data / "takes-waiting").mkdir()
+    (data / "takes-waiting/t1.json").write_text("{}")
     (data / "files/stretch_ab_0.50.wav").write_bytes(b"made again")
     track = {"track_id": "t", "role": "melody", "instrument": "x", "provenance": "human_verified", "notes": []}
     doc = UMDSDocument.model_validate({
@@ -46,6 +48,7 @@ def test_backup_and_restore(tmp_path):
     got, before = restore(z, new)
     assert got == dict.fromkeys(KEPT, 1) and (before / "files/ab12.wav").exists()
     assert sorted(f.name for f in (new / "files").iterdir()) == ["ab12.wav"]
+    assert (new / "takes-waiting/t1.json").read_text() == "{}"
     a, b = rows(old), rows(new)
     assert {t: a[t] for t in a if t != "songs"} == {t: b[t] for t in b if t != "songs"}
     with closing(db.connect(new / "f0craft.sqlite")) as c:

@@ -56,6 +56,8 @@ def backup(data: Path, out: Path) -> dict[str, int]:
                 for f in sorted((data / "files").glob("*")):
                     if f.is_file() and f.suffix != ".part" and not f.name.startswith(MADE_AGAIN):
                         z.write(f, f"files/{f.name}")
+                for f in sorted((data / "takes-waiting").glob("*.json")):  # played, not stored yet
+                    z.write(f, f"takes-waiting/{f.name}")
             part.rename(out)
             return counts(copy)
     finally:

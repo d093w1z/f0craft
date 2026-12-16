@@ -65,7 +65,9 @@ F0Craft runs; stop it before you restore.
 | `missing: ...` | Install the packages above |
 | `port 8000 is in use` | It is already running: open <http://127.0.0.1:8000>, or stop the other one |
 | No sound, or "No microphone connected" | Choose the devices in **Setup**; check that PipeWire runs: `systemctl --user status pipewire` |
-| Notes count as late although they weren't | Calibrate again in **Setup**: each microphone and output has its own delay |
+| You unplugged the microphone or keyboard | Plug it back in: it is used again within a second or two, also in the middle of a song |
+| "The take is kept" | Nothing is lost: it is scored when F0Craft runs again |
+| Notes count as late although they weren't | Calibrate again in **Setup**: each pair of microphone and output has its own delay |
 
 ## For developers
 
