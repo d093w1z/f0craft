@@ -28,6 +28,10 @@ dev = [
 
 [tool.uv]
 package = false
+python-preference = "only-managed"  # uv's own Python has the headers vamp is built with
+
+[tool.uv.extra-build-dependencies]
+vamp = ["numpy"]  # it needs numpy to build and doesn't say so
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
