@@ -13,12 +13,12 @@ Arch, EndeavourOS and Manjaro:
 
     sudo pacman -S --needed git uv nodejs npm gcc pkgconf aubio alsa-lib pipewire-jack ffmpeg rubberband
 
-Ubuntu 24.04 and Debian 13:
+Ubuntu 24.04:
 
     sudo apt install git g++ pkg-config libaubio-dev libasound2-dev libjack-jackd2-dev pipewire-jack ffmpeg rubberband-cli
 
-and there also [uv](https://docs.astral.sh/uv/getting-started/installation/) and
-[Node.js](https://nodejs.org/en/download) 22.12 or later, which those systems don't have or have too old.
+and also [uv](https://docs.astral.sh/uv/getting-started/installation/) and
+[Node.js](https://nodejs.org/en/download) 22.12 or later, which Ubuntu 24.04 lacks or has too old.
 
 Then, in the folder where you want F0Craft (`REPOSITORY` is this repository's address):
 
