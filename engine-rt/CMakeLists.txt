@@ -76,6 +76,13 @@ target_link_libraries(ws_server_test PRIVATE f0craft_net)
 target_compile_options(ws_server_test PRIVATE -UNDEBUG)
 add_test(NAME ws_server_test COMMAND ws_server_test)
 
+# --- Scoring without Python, for Android. Compared with the Python scorer by pytest. ---
+add_library(f0craft_scoring src/scoring/scorer.cpp)
+target_link_libraries(f0craft_scoring PUBLIC f0craft_schema)
+target_compile_options(f0craft_scoring PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+add_executable(score_lines tests/score_lines.cpp)
+target_link_libraries(score_lines PRIVATE f0craft_scoring)
+
 # --- The live engine without an audio system: shared with Android ---
 if(TARGET f0craft_pitch)
   add_library(f0craft_session src/audio/engine_core.cpp src/session/session_take.cpp src/session/live_session.cpp)

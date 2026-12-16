@@ -144,8 +144,11 @@ def score(ref: Track, take: Track, mode: str = "jam_sync", instrument: str = "mi
         if len(pairs) >= 2:
             x = np.array([ref_notes[i].start_sec for i in pairs])
             y = np.array([take_notes[j].start_sec for j in pairs.values()])
-            a, b = np.polyfit(x, y, 1)
-            tempo_ratio = float(1 / a) if a > 0 else None
+            if np.ptp(x) and np.ptp(y):  # y rises with x: pairs are in order
+                a, b = np.polyfit(x, y, 1)
+                tempo_ratio = float(1 / a)
+            else:  # all at one moment, as in a single chord: no tempo to tell
+                a, b = 1.0, np.mean(y) - np.mean(x)
             # Residual in reference time: how far off the beat at the take's own tempo.
             timing = {i: float((take_notes[j].start_sec - (a * ref_notes[i].start_sec + b)) / a * 1000)
                       for i, j in pairs.items()}

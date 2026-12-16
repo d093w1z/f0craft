@@ -87,3 +87,8 @@ def test_end_sec_counts_unplayed_notes():
     assert r["summary"]["missed"] == 0  # stopped early: the rest isn't expected
     r = score(track(MELODY), track(MELODY[:4], "user_take"), end_sec=4.0)
     assert r["summary"]["missed"] == 2  # the jam ran on past 3.0 and 3.5
+
+
+def test_self_paced_single_chord_has_no_tempo():
+    s = score(track([(60, 1.0), (64, 1.0), (67, 1.0)]), track([(60, 3.0), (64, 3.01), (67, 3.02)], "user_take"), mode="dtw_practice")["summary"]
+    assert s["matched"] == 3 and s["tempo_ratio"] is None and s["timing_ms"]["max_abs"] == pytest.approx(10)
