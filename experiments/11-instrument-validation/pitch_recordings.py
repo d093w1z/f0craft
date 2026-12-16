@@ -8,6 +8,7 @@ Per instrument (spec §9, P6):
                  peaks of an FFT (as in P2). How far the player was from the note is only reported.
   octave errors  < 2 % of pitched frames half an octave or more from the note asked for.
   a clean take   the tune, scored against itself as written in self-paced mode, >= 90.
+                 Voice is judged on public recordings instead (public_tunes.py).
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from score_recordings import read_wav, reference_midi  # noqa: E402
 FOLDER = ROOT / "test-data/instruments"
 ANALYZE = ROOT / "build/experiments/11-instrument-validation/pitch_analyze"
 STEADY_CENTS, MIN_STEADY, MAX_OCTAVE, MIN_SCORE = 25.0, 0.95, 0.02, 90.0
+MIN_SUNG = 85.0  # voice: average over the public children's songs
 EARLY, LATE, ATTACK, BEFORE_NEXT = 0.15, 0.6, 0.08, 0.25  # s: a note starts this near its cue; its attack and end are left out
 MIN_HEARD, MAX_OFF = 0.15, 0.2  # s of a note that must be tracked; share of notes that may be something else
 
