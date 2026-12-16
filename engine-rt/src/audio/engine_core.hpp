@@ -75,7 +75,7 @@ public:
     // external tools line engine samples up with their own wall-clock logs.
     virtual std::int64_t sample_to_epoch_us(std::uint64_t s) const = 0;
     // Latencies the system reports for the hardware, in samples (informational: calibration
-    // measures the real round trip).
+    // measures the real round trip). 0: not known.
     virtual std::uint32_t reported_capture_latency() const = 0;
     virtual std::uint32_t reported_playback_latency() const = 0;
 

@@ -33,7 +33,7 @@ inline int AAudioStream_getBufferSizeInFrames(AAudioStream*) { return 384; }
 inline int AAudioStream_getSampleRate(AAudioStream*) { return 48000; }
 inline int AAudioStream_getSharingMode(AAudioStream*) { return 0; }
 inline int AAudioStream_getPerformanceMode(AAudioStream*) { return 12; }
-inline int AAudioStream_getXRunCount(AAudioStream*) { return 0; }
+int AAudioStream_getXRunCount(AAudioStream*);
 inline int AAudioStream_getDeviceId(AAudioStream*) { return 1; }
 std::int64_t AAudioStream_getFramesWritten(AAudioStream*);
 std::int64_t AAudioStream_getFramesRead(AAudioStream*);

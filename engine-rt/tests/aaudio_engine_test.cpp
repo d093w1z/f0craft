@@ -22,6 +22,8 @@ AAudioStream *mic, *speaker;
 constexpr std::int64_t kTrip = 960;  // the pretend device's round trip: a sample played is recorded 20 ms later
 struct Midi { std::int64_t ns; std::vector<std::uint8_t> bytes; };
 std::deque<Midi> keys;
+bool mic_timed = true;
+int dropouts = 0;
 
 std::int64_t now_ns() {
     timespec ts;
@@ -76,6 +78,7 @@ aaudio_result_t AAudioStreamBuilder_openStream(AAudioStreamBuilder* b, AAudioStr
     return AAUDIO_OK;
 }
 std::int64_t AAudioStream_getFramesWritten(AAudioStream* s) { return s->written; }
+int AAudioStream_getXRunCount(AAudioStream* s) { return s == speaker ? dropouts : 0; }
 std::int64_t AAudioStream_getFramesRead(AAudioStream* s) { return s->read; }
 aaudio_result_t AAudioStream_read(AAudioStream* s, void* data, std::int32_t n, std::int64_t) {
     const auto k = std::int32_t(std::min<std::int64_t>(n, s->written - s->read));
@@ -83,6 +86,7 @@ aaudio_result_t AAudioStream_read(AAudioStream* s, void* data, std::int32_t n, s
     return k;
 }
 aaudio_result_t AAudioStream_getTimestamp(AAudioStream* s, int, std::int64_t* frame, std::int64_t* ns) {
+    if (s == mic && !mic_timed) return -1;
     *ns = now_ns();
     *frame = s == speaker ? s->written - kTrip / 2 : s->written + kTrip / 2 - 192;  // one half of the trip on each side
     return AAUDIO_OK;
@@ -109,13 +113,18 @@ int main() {
     const auto after = run(e, 10);
     assert(spread(after) == 0 && after[0] == home && e.lost_samples() == 1920 && e.clock() == 610 * 192 + 1920);
 
+    // A dropout the counter doesn't show is counted once.
+    dropouts = 1;
+    run(e, 10);
+    assert(e.lost_samples() == 1920 + 192);
+
     // The mic delivers nothing for three periods, then all of it: back in line within two seconds.
     play(192), play(192), play(192);
     mic->written += 3 * 192;
     run(e, 500);
     const auto back = run(e, 100);
     assert(spread(back) == 0 && std::abs(back[0] - home) <= 96);
-    assert(e.lost_samples() > 1920);
+    assert(e.lost_samples() > 1920 + 192);
 
     // A USB mic whose clock is 100 ppm faster or slower than the speaker's, for a minute each: what is
     // waiting stays bounded, and few samples are lost to keep it so.
@@ -153,5 +162,14 @@ int main() {
     assert(speaker->written == 0);
     run(e, 100);
     assert(e.clock() == before + 100 * 192 && spread(run(e, 100)) == 0);
+
+    // A phone that doesn't time its mic still says when things are heard.
+    mic_timed = false;
+    speaker->b.error(speaker, speaker->b.self2, -1);
+    e.reconnect();
+    run(e, 200);
+    e.reconnect();
+    assert(e.reported_capture_latency() == 0 && std::abs(double(e.reported_playback_latency()) - kTrip / 2) < 100);
+    assert(e.heard_at_epoch_us(e.clock()) > e.sample_to_epoch_us(e.clock()) && e.sample_to_epoch_us(e.clock()) > 0);
     std::puts("ok");
 }

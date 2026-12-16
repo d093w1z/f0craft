@@ -76,6 +76,7 @@ private:
     Mic mic_state_ = Mic::draining;
     std::uint32_t cushion_ = 0, waited_ = 0, window_ = 0;
     std::int64_t least_left_ = 0;
+    std::int32_t dropouts_ = 0;
 
     std::atomic<std::int64_t> out_base_{0}, in_base_{0};  // master sample minus the stream's own frame
     std::atomic<bool> synced_{false};

@@ -393,7 +393,9 @@ struct LiveSession::Impl {
     // MIDI only waits for the output half of the round trip (see finish_recording).
     std::int64_t midi_compensation(const Calibration& cal) const {
         const std::int64_t rtt = cal.state == "done" ? cal.round_trip_samples : 0;
-        return std::max<std::int64_t>(0, rtt - std::int64_t(eng.reported_capture_latency()));
+        const std::int64_t in = eng.reported_capture_latency(), out = eng.reported_playback_latency();
+        if (!in && out) return std::min(rtt, out);  // a phone that only times its output
+        return std::max<std::int64_t>(0, rtt - in);
     }
 
     // Sends the takes of the jam that just ended, on the song timeline (see session_take.hpp).

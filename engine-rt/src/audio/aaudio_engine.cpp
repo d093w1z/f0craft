@@ -75,7 +75,7 @@ bool AAudioEngine::start() {
     AAudioStream_setBufferSizeInFrames(out_.get(), 2 * burst);
     buffer_size_ = std::uint32_t(burst);
     cushion_ = std::uint32_t(std::max(AAudioStream_getFramesPerBurst(in_.get()), burst));
-    fresh_ = true, mic_state_ = Mic::draining, waited_ = 0;
+    fresh_ = true, mic_state_ = Mic::draining, waited_ = 0, dropouts_ = 0;
     for (auto* s : {in_.get(), out_.get()})
         if (const auto r = AAudioStream_requestStart(s); r != AAUDIO_OK) {
             error_ = AAudio_convertResultToText(r);
@@ -97,7 +97,11 @@ void AAudioEngine::process(float* out, std::uint32_t n) noexcept {
     if (fresh_) out_base_.store(std::int64_t(next_) - written, std::memory_order_release), fresh_ = false;  // new stream, same clock
     const auto at = std::uint64_t(std::max<std::int64_t>(out_base_.load(std::memory_order_relaxed) + written, std::int64_t(next_)));
     const auto lost = at - next_;
-    begin(n, lost);
+    // On some paths the counter doesn't move on after a dropout, and only this says there was one.
+    // How long it was isn't told: a period is counted.
+    const std::int32_t dropouts = AAudioStream_getXRunCount(out_.get()) + AAudioStream_getXRunCount(in_.get());
+    begin(n, lost ? lost : dropouts > dropouts_ ? n : 0);
+    dropouts_ = dropouts;
     if (mic_state_ == Mic::running) skip_mic(std::int64_t(lost));  // the mic went on meanwhile
     next_ = at + n;
     for (std::uint32_t done = 0; done < n;) {
@@ -154,17 +158,20 @@ void AAudioEngine::read_mic(std::uint64_t t0, std::uint32_t n) noexcept {
 void AAudioEngine::update_anchor() {
     std::int64_t out_frame, out_ns, in_frame, in_ns;
     if (!synced_.load(std::memory_order_acquire) || !in_ || !out_ ||
-        AAudioStream_getTimestamp(out_.get(), CLOCK_MONOTONIC, &out_frame, &out_ns) != AAUDIO_OK ||
-        AAudioStream_getTimestamp(in_.get(), CLOCK_MONOTONIC, &in_frame, &in_ns) != AAUDIO_OK)
+        AAudioStream_getTimestamp(out_.get(), CLOCK_MONOTONIC, &out_frame, &out_ns) != AAUDIO_OK)
         return;
     const double played = double(out_frame + out_base_.load(std::memory_order_acquire));
-    // What the mic was recording at that same moment, on the master clock: later than `played` by the round trip.
-    const double recorded = double(in_frame + in_base_.load(std::memory_order_acquire)) + double(out_ns - in_ns) * 1e-9 * kRate;
     const double played_now = played + double(now_ns(CLOCK_MONOTONIC) - out_ns) * 1e-9 * kRate;
     std::lock_guard lk(anchor_mu_);
     // The port's time is any steady moment before the sound is heard: fixed once per stream.
     const double out_latency = anchor_ ? anchor_->out_latency : std::max(0.0, double(clock()) - played_now);
-    anchor_ = Anchor{played, out_ns, out_latency, std::max(0.0, recorded - played - out_latency)};
+    double in_latency = 0;  // unknown: some phones don't time the mic on its fast path
+    if (AAudioStream_getTimestamp(in_.get(), CLOCK_MONOTONIC, &in_frame, &in_ns) == AAUDIO_OK) {
+        // What the mic was recording at that same moment, on the master clock: later than `played` by the round trip.
+        const double recorded = double(in_frame + in_base_.load(std::memory_order_acquire)) + double(out_ns - in_ns) * 1e-9 * kRate;
+        in_latency = std::max(0.0, recorded - played - out_latency);
+    }
+    anchor_ = Anchor{played, out_ns, out_latency, in_latency};
 }
 
 std::optional<AAudioEngine::Anchor> AAudioEngine::anchor() const {
@@ -258,7 +265,8 @@ std::string AAudioEngine::describe() const {
                (AAudioStream_getPerformanceMode(s) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY ? ", low latency" : ", NOT low latency") + ", dropouts " +
                std::to_string(AAudioStream_getXRunCount(s));
     };
-    return "out: " + one(out_.get()) + "; mic: " + one(in_.get());
+    const auto ms = [](std::uint32_t samples) { return samples ? std::to_string(samples * 1000 / kRate) + " ms" : std::string("unknown"); };
+    return "out: " + one(out_.get()) + ", delay " + ms(reported_playback_latency()) + "; mic: " + one(in_.get()) + ", delay " + ms(reported_capture_latency());
 }
 
 }  // namespace f0craft::audio

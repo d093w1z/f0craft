@@ -8,7 +8,7 @@ audio layer differs (`engine-rt/src/audio/aaudio_engine.*`), and scoring is in C
 | :--- | :--- | :--- |
 | Same notes and chords as on the desktop | `same_results.py build/android` | **Passed** on the phone: 2,731 notes and 1,586 s of chords, all the same |
 | Scores within 0.1 of the Python scorer | the same command; on the desktop, `core/scoring/test_cpp_scorer.py` | **Passed** on the phone: 1,494 takes, no difference |
-| Round trip calibrated within 5 ms | test app, "Measure the delay": five measurements, new audio streams each time | not run yet |
+| Round trip calibrated within 5 ms | test app, "Measure the delay": five measurements, new audio streams each time | **Passed:** 64.3 to 66.1 ms, 1.9 ms apart |
 | Pitch on screen in under 100 ms | test app, "Sound to screen" | not run yet |
 | 30 minutes with no dropouts | test app, "30 minutes without dropouts" | not run yet |
 
@@ -28,6 +28,10 @@ Found on the phone (OnePlus CPH2585, Android 16):
 
 - The mic is read in 16 bits. Asked for floating point, the phone gave a slow path: 20 ms at a time
   instead of 2 ms.
+- The phone doesn't time its mic on the fast path, only its speaker (30 ms). MIDI is placed by the
+  speaker's time there, and the round trip is measured with beeps as on the desktop.
+- A dropout doesn't always move the stream's counter on, so the system's own dropout count is
+  watched too.
 - Over Bluetooth headphones the system reports a round trip of about 315 ms, and the mic can't hear
   the beeps to measure it. The two beep checks need the phone's speaker.
 

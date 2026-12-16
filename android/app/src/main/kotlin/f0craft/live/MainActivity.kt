@@ -193,6 +193,9 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
         var startSample = -1L
         var tries = 0
         val late = mutableMapOf<Int, Double>()
+        var pitched = 0
+        var loudest = -120.0
+        var timed = false
         override fun start(e: Engine) {
             val wav = File(cacheDir, "beeps.wav")
             writeWav(wav, beeps + 1) { t ->
@@ -208,15 +211,19 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
                 val v = late.values.sorted()
                 val worst = v.lastOrNull() ?: Double.NaN
                 return done("delay: ${if (v.size >= beeps - 1 && worst < 100) "PASSED" else "FAILED"}, ${v.size} of $beeps beeps seen, " +
-                    "typically ${"%.0f".format(v.getOrElse(v.size / 2) { Double.NaN })} ms, at most ${"%.0f".format(worst)} ms")
+                    "typically ${"%.0f".format(v.getOrElse(v.size / 2) { Double.NaN })} ms, at most ${"%.0f".format(worst)} ms; " +
+                    "a pitch in $pitched updates, loudest ${loudest.roundToInt()} dB, output ${if (timed) "timed" else "NOT timed"}")
             }
             val jam = m.optJSONObject("jam") ?: return
             if (startSample < 0) startSample = m.getLong("sample_clock") - (jam.getDouble("elapsed_sec") * 48000).toLong()
             val heard = m.optJSONObject("audio_input") ?: return
+            loudest = maxOf(loudest, heard.getDouble("rms_db"))
             if (!heard.getBoolean("pitched")) return
+            pitched++
             val nowUs = System.currentTimeMillis() * 1000
             val from = e.heardAtUs(startSample)
             if (from == 0L) return
+            timed = true
             val k = ((nowUs - from) / 1_000_000).toInt()
             if (k !in 0 until beeps || k in late) return
             if (abs(1200 * kotlin.math.log2(heard.getDouble("freq_hz") / beepHz[k % 3])) > 50) return
