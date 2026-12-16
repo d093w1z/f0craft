@@ -1,7 +1,8 @@
 # Plan: phases 11 to 17, with an Android app
 
-**Status: draft.** Nothing here is in the specification's phase table until it is agreed.
-P1 to P10 are built; P6 still waits for guitar and keyboard recordings.
+**Status: agreed 16 December 2026.** The phases are in the specification's table (section 9), which
+decides when one is done; this is the reasoning behind them. P1 to P10 are built; P6 still waits for
+guitar and keyboard recordings.
 
 ## Summary
 
@@ -138,15 +139,7 @@ keep them together, offline, for any instrument.
 
 ## The phases
 
-| Phase | Deliverable | Done when |
-| :-- | :-- | :-- |
-| **P11 Install and start** | Top-level README; one command starts engine, API and interface; backup and restore; tests run automatically once there is a remote | A fresh clone plays the demo song by following only the README. A restored backup has every song, take and calibration |
-| **P12 Two machines** | API, database and analysis on the Proxmox server; login; audio sent as files rather than local paths | The practice loop works with the API on the server. Requests without a login are refused. Live playing goes on if the server stops, and takes made meanwhile arrive later |
-| **P13 Daily reliability** | Long sessions, devices unplugged, plain errors instead of crashes (a second engine on a taken port crashes today) | Two hours with no dropouts and no lost take. Unplugging and replugging a mic or keyboard recovers without a restart |
-| **P14 Engine on the phone** | Shared core split from JACK; Android audio and MIDI; C++ scorer; a bare test app | On your phone: the P6 and P8 recordings give the same notes and chords as the desktop; scores match Python's within 0.1; calibration within ±5 ms; pitch on screen in under 100 ms; 30 minutes with no dropouts |
-| **P15 Live app** | Everything under Required | In aeroplane mode: tune, play along with the demo song, get a score, hear it back. A call during a take loses nothing. P6's limits hold for takes made through the phone's own mic |
-| **P16 Songs and sync** | Library, import, analysis on the server, progress, drills | A song shared to the phone is analysed on the server and playable offline. Takes made offline on both devices all appear on both, none twice |
-| **P17 Analysis on the phone** | Tempo, key, chords and notes with no server; stems optional | On the P3 test songs: tempo within ±2 %, chords at least 80 %. A 4-minute song in under 2 minutes without stems. The app stays usable and marks results as "quick" |
+The specification's table has each phase's deliverable and exit criteria.
 
 Why this order:
 
