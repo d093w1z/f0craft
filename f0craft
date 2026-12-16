@@ -37,7 +37,7 @@ check_tools() {
 
 setup() {
     check_tools
-    uv sync --quiet
+    if [[ -d .venv ]]; then uv sync --quiet; else uv sync; fi  # the first time is a long download: show it
     cmake -S . -B build -G Ninja >/dev/null
     ninja -C build --quiet
     # npm ci deletes node_modules first: only when the lock file has changed
