@@ -1,0 +1,153 @@
+// AAudioEngine against a pretend phone: every mic sample carries its own number, so where the engine
+// puts it on the master clock shows whether the mic stays lined up with what is played.
+#include "audio/aaudio_engine.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <deque>
+#include <vector>
+
+using namespace f0craft::audio;
+
+struct AAudioStreamBuilder { int dir; DataCallback data; ErrorCallback error; void *self, *self2; };
+struct AAudioStream { AAudioStreamBuilder b; std::int64_t written = 0, read = 0; };
+
+namespace {
+AAudioStreamBuilder builder;
+AAudioStream *mic, *speaker;
+constexpr std::int64_t kTrip = 960;  // the pretend device's round trip: a sample played is recorded 20 ms later
+struct Midi { std::int64_t ns; std::vector<std::uint8_t> bytes; };
+std::deque<Midi> keys;
+
+std::int64_t now_ns() {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return std::int64_t(ts.tv_sec) * 1'000'000'000 + ts.tv_nsec;
+}
+
+void play(std::int32_t n) {
+    std::vector<float> out(std::size_t(n) * 2);
+    speaker->b.data(speaker, speaker->b.self, out.data(), n);
+    speaker->written += n;
+}
+
+// Master sample minus mic sample, for everything the engine has heard since the last call.
+std::vector<std::int64_t> offsets(EngineCore& e) {
+    std::vector<std::int64_t> out;
+    for (InputBlock b; e.input.pop(b);)
+        for (std::uint32_t i = 0; i < b.n; ++i)
+            if (b.s[i] > 0) out.push_back(std::int64_t(b.first_sample + i) - std::int64_t(std::lround(b.s[i])));
+    return out;
+}
+
+// Periods of 192, the mic's delivery a little early or late. `rate`: how much faster its clock runs.
+std::vector<std::int64_t> run(AAudioEngine& e, int periods, double rate = 1) {
+    std::vector<std::int64_t> all;
+    double owed = 0;
+    for (int i = 0; i < periods; ++i) {
+        owed += 192 * rate;
+        const auto k = std::int64_t(owed) - (i % 3 == 1 ? 60 : 0);
+        mic->written += k, owed -= double(k);
+        play(192);
+        for (auto o : offsets(e)) all.push_back(o);
+    }
+    mic->written += std::int64_t(owed);
+    return all;
+}
+std::int64_t spread(const std::vector<std::int64_t>& v) { return *std::max_element(v.begin(), v.end()) - *std::min_element(v.begin(), v.end()); }
+}  // namespace
+
+aaudio_result_t AAudio_createStreamBuilder(AAudioStreamBuilder** b) { return builder = {}, *b = &builder, AAUDIO_OK; }
+void AAudioStreamBuilder_setDirection(AAudioStreamBuilder* b, int d) { b->dir = d; }
+void AAudioStreamBuilder_setDataCallback(AAudioStreamBuilder* b, DataCallback f, void* self) { b->data = f, b->self = self; }
+void AAudioStreamBuilder_setErrorCallback(AAudioStreamBuilder* b, ErrorCallback f, void* self) { b->error = f, b->self2 = self; }
+aaudio_result_t AAudioStreamBuilder_openStream(AAudioStreamBuilder* b, AAudioStream** s) {
+    static std::deque<AAudioStream> streams;
+    *s = &streams.emplace_back(AAudioStream{*b});
+    (b->dir == AAUDIO_DIRECTION_INPUT ? mic : speaker) = *s;
+    return AAUDIO_OK;
+}
+std::int64_t AAudioStream_getFramesWritten(AAudioStream* s) { return s->written; }
+std::int64_t AAudioStream_getFramesRead(AAudioStream* s) { return s->read; }
+aaudio_result_t AAudioStream_read(AAudioStream* s, void* data, std::int32_t n, std::int64_t) {
+    const auto k = std::int32_t(std::min<std::int64_t>(n, s->written - s->read));
+    for (std::int32_t i = 0; i < k; ++i) static_cast<float*>(data)[i] = float(++s->read);
+    return k;
+}
+aaudio_result_t AAudioStream_getTimestamp(AAudioStream* s, int, std::int64_t* frame, std::int64_t* ns) {
+    *ns = now_ns();
+    *frame = s == speaker ? s->written - kTrip / 2 : s->written + kTrip / 2 - 192;  // one half of the trip on each side
+    return AAUDIO_OK;
+}
+ssize_t AMidiOutputPort_receive(const AMidiOutputPort*, std::int32_t* op, std::uint8_t* buf, std::size_t, std::size_t* size, std::int64_t* ns) {
+    if (keys.empty()) return 0;
+    *op = AMIDI_OPCODE_DATA, *size = keys.front().bytes.size(), *ns = keys.front().ns;
+    std::memcpy(buf, keys.front().bytes.data(), *size);
+    return keys.pop_front(), 1;
+}
+
+int main() {
+    AAudioEngine e;
+    mic->written = 5000;  // piled up before the first period
+    run(e, 100);
+    const auto steady = run(e, 500);
+    assert(steady.size() == 500 * 192 && spread(steady) == 0);
+    const auto home = steady[0];
+    assert(e.lost_samples() == 0 && e.input_drops() == 0);
+    assert(e.clock() == 600 * 192);
+
+    // The speaker missed ten periods, and both clocks went on: the mic stays in line at once.
+    speaker->written += 1920, mic->written += 1920;
+    const auto after = run(e, 10);
+    assert(spread(after) == 0 && after[0] == home && e.lost_samples() == 1920 && e.clock() == 610 * 192 + 1920);
+
+    // The mic delivers nothing for three periods, then all of it: back in line within two seconds.
+    play(192), play(192), play(192);
+    mic->written += 3 * 192;
+    run(e, 500);
+    const auto back = run(e, 100);
+    assert(spread(back) == 0 && std::abs(back[0] - home) <= 96);
+    assert(e.lost_samples() > 1920);
+
+    // A USB mic whose clock is 100 ppm faster or slower than the speaker's, for a minute each: what is
+    // waiting stays bounded, and few samples are lost to keep it so.
+    for (const double rate : {1.0001, 0.9999}) {
+        const auto lost = e.lost_samples();
+        for (int s = 0; s < 60; ++s) run(e, 250, rate);
+        assert(mic->written - mic->read <= 3 * 192);
+        std::printf("clock off by %+.0f ppm: %llu samples a minute lost\n", (rate - 1) * 1e6, static_cast<unsigned long long>(e.lost_samples() - lost));
+        assert(e.lost_samples() - lost < 2000);
+    }
+    run(e, 500);
+
+    // Where sounds are in time: the system's half trips add up, and a key is put where it went down.
+    e.reconnect();
+    const double trip = double(e.reported_capture_latency() + e.reported_playback_latency());
+    const double expect = double(kTrip) + double(mic->written - mic->read) - 192;  // and what waits in the mic stream
+    assert(std::abs(trip - expect) < 100);  // the two timestamps are taken a moment apart
+    AMidiDevice keyboard;
+    e.add_midi(1, &keyboard);
+    const auto t = now_ns();
+    keys.push_back({t - 10'000'000, {0x90, 60, 100, 0x90, 64, 90}});  // two messages in one block, 10 ms ago
+    keys.push_back({t, {0x80, 60, 0}});
+    e.poll_midi();
+    MidiEvent a, b, c;
+    assert(e.midi.pop(a) && e.midi.pop(b) && e.midi.pop(c) && a.d1 == 60 && b.d1 == 64 && (c.status & 0xF0) == 0x80);
+    assert(a.sample == b.sample && c.sample - a.sample >= 479 && c.sample - a.sample <= 481);
+    assert(std::abs(double(c.sample) - double(e.clock())) < 480);
+    e.remove_midi(1);
+    assert(e.reconnect() && !e.reconnect());  // told once that held keys will not be released
+
+    // Headphones plugged in: new streams, and the clock goes on from where it was.
+    const auto before = e.clock();
+    speaker->b.error(speaker, speaker->b.self2, -1);
+    e.reconnect();
+    assert(speaker->written == 0);
+    run(e, 100);
+    assert(e.clock() == before + 100 * 192 && spread(run(e, 100)) == 0);
+    std::puts("ok");
+}

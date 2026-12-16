@@ -103,9 +103,17 @@ if(TARGET f0craft_pitch)
 endif()
 
 # --- ... and on Linux ---
-if(ANDROID)
+if(ANDROID)  # the app's library: android/
+  add_library(f0craft_android SHARED src/apps/f0craft_android.cpp src/audio/aaudio_engine.cpp)
+  target_link_libraries(f0craft_android PRIVATE f0craft_session f0craft_scoring aaudio amidi)
+  target_compile_options(f0craft_android PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
   return()
 endif()
+add_executable(aaudio_engine_test tests/aaudio_engine_test.cpp src/audio/aaudio_engine.cpp)  # against a pretend phone
+target_include_directories(aaudio_engine_test PRIVATE tests/fake_android)
+target_link_libraries(aaudio_engine_test PRIVATE f0craft_session)
+target_compile_options(aaudio_engine_test PRIVATE -UNDEBUG -Wall -Wextra)
+add_test(NAME aaudio_engine_test COMMAND aaudio_engine_test)
 pkg_check_modules(JACK IMPORTED_TARGET GLOBAL jack)
 if(JACK_FOUND AND TARGET f0craft_session)
   add_executable(f0craft-rt src/apps/f0craft_rt.cpp src/audio/jack_engine.cpp)

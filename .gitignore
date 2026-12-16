@@ -7,3 +7,11 @@ experiments/*/out/
 compile_commands.json
 /*.f0c
 .venv-ml/
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/local.properties

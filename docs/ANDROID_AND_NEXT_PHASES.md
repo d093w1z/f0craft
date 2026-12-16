@@ -141,7 +141,7 @@ only some people want is offered on a **Features** page, each with its size, and
  | -------------- JNI --------------------- | sync  +-------------------------+
  | f0craft core (C++, shared with desktop): |
  |   trackers, takes, scorer, calibration   |
- | Oboe audio + native MIDI (Android only)  |
+ | AAudio + native MIDI (Android only)      |
  +------------------------------------------+
 ```
 
@@ -152,7 +152,8 @@ only some people want is offered on a **Features** page, each with its size, and
 - **Native screens, not the desktop page in a browser view.** The desktop interface is laid out for
   a wide window and talks to a separate engine process. The live drawing code is small to rewrite.
 - **The same rules hold:** no allocation, locks or file access in the audio callback; everything
-  timed by the sample counter; every note keeps its confidence and source (UMDS).
+  timed by the sample counter; every note keeps its confidence and source (UMDS). That is why the
+  audio layer uses AAudio directly: Oboe, planned at first, takes a lock in every read.
 - **Sync is simple because takes never change:** they are only added. If a song was edited in two
   places, both copies are kept and you choose.
 - **Android 10 or later,** proposed, for the native MIDI interface.

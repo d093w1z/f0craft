@@ -9,10 +9,10 @@
 // Takes wait in FOLDER until the interface has saved them (session/take_box.hpp). If the audio
 // server restarts, the engine starts itself again and waits for it.
 #include "audio/jack_engine.hpp"
+#include "audio/load_stereo.hpp"
 #include "net/ws_server.hpp"
 #include "session/live_session.hpp"
 
-#include <aubio/aubio.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -31,25 +31,6 @@ using namespace f0craft;
 namespace {
 
 volatile std::sig_atomic_t g_stop = 0;
-
-std::vector<float> load_stereo(const std::string& path, std::uint32_t sr) {
-    aubio_source_t* src = new_aubio_source(path.c_str(), sr, 1024);
-    if (!src) throw std::runtime_error("cannot open " + path);
-    const auto ch = aubio_source_get_channels(src);
-    fmat_t* buf = new_fmat(ch, 1024);
-    std::vector<float> out;
-    uint_t read = 0;
-    do {
-        aubio_source_do_multi(src, buf, &read);
-        for (uint_t i = 0; i < read; ++i) {
-            out.push_back(buf->data[0][i]);
-            out.push_back(buf->data[ch > 1 ? 1 : 0][i]);
-        }
-    } while (read == 1024);
-    del_fmat(buf);
-    del_aubio_source(src);
-    return out;
-}
 
 struct Args {
     std::uint16_t port = 9001;
@@ -114,7 +95,7 @@ int main(int argc, char** argv) try {
               << "/stream\n";
     {
         session::LiveSession live(*eng, {.instrument = args.instrument, .key = args.key, .takes = args.takes},
-                                  [&](const std::string& json) { ws.broadcast(json); }, load_stereo);
+                                  [&](const std::string& json) { ws.broadcast(json); }, audio::load_stereo);
         while (!g_stop && eng->alive()) {
             ws.poll(1, [&](std::string_view text) { live.command(text); });
             live.tick(ws.clients() > 0);

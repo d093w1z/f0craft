@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 #include <pthread.h>
+#include <sys/resource.h>
 
 #include <algorithm>
 #include <array>
@@ -355,8 +356,12 @@ struct LiveSession::Impl {
         links = eng.links();
         check_setup(links);
         dsp = std::thread([this] {
+#ifdef __ANDROID__
+            setpriority(PRIO_PROCESS, 0, -16);  // "audio": apps may not ask for SCHED_FIFO. 0: this thread
+#else
             sched_param p{.sched_priority = 10};  // below the audio callback; best effort
             pthread_setschedparam(pthread_self(), SCHED_FIFO, &p);
+#endif
             worker.run();
         });
     }
