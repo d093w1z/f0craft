@@ -127,9 +127,10 @@ protected:
     void set_rate(std::uint32_t sample_rate);
 
     // The callback, in this order. t0: master sample of the period's first frame. Outputs are
-    // overwritten. `lost`: samples the hardware moved on without us before this period.
+    // overwritten. `in` may be null where the mic comes separately, through push_input. `lost`: samples the hardware moved on without us before this period.
     void begin(std::uint32_t n, std::uint64_t lost) noexcept;
     void push_midi(const MidiEvent& m) noexcept;
+    void push_input(std::uint64_t first_sample, const float* in, std::uint32_t n) noexcept;
     void run(std::uint64_t t0, const float* in, float* l, float* r, std::uint32_t n) noexcept;
 
     std::atomic<bool> dead_{false};

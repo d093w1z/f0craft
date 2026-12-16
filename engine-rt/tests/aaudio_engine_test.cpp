@@ -40,13 +40,17 @@ void play(std::int32_t n) {
 // Master sample minus mic sample, for everything the engine has heard since the last call.
 std::vector<std::int64_t> offsets(EngineCore& e) {
     std::vector<std::int64_t> out;
-    for (InputBlock b; e.input.pop(b);)
+    static std::uint64_t placed = 0;
+    for (InputBlock b; e.input.pop(b);) {
+        assert(b.first_sample >= placed);  // nothing is placed twice
+        placed = b.first_sample + b.n;
         for (std::uint32_t i = 0; i < b.n; ++i)
             if (b.s[i] > 0) {  // the number is modulo 32768: take the one nearest to what has been read
                 const auto low = std::int64_t(std::lround(b.s[i] * 32768 / 8));
                 const auto at = mic->read - ((mic->read - low) % 32768 + 32768) % 32768;
                 out.push_back(std::int64_t(b.first_sample + i) - at);
             }
+    }
     return out;
 }
 
@@ -101,47 +105,58 @@ ssize_t AMidiOutputPort_receive(const AMidiOutputPort*, std::int32_t* op, std::u
 int main() {
     AAudioEngine e;
     mic->written = 5000;  // piled up before the first period
-    run(e, 100);
+    run(e, 250);
     const auto steady = run(e, 500);
-    assert(steady.size() >= 500 * 192 - 3 && spread(steady) == 0);  // all but the samples numbered 0
+    assert(steady.size() >= 500 * 192 - 63 && spread(steady) == 0);  // all but the samples numbered 0, and 60 still to come
     const auto home = steady[0];
     assert(e.lost_samples() == 0 && e.input_drops() == 0);
-    assert(e.clock() == 600 * 192);
+    assert(e.clock() == 750 * 192);
 
     // The speaker missed ten periods, and both clocks went on: the mic stays in line at once.
     speaker->written += 1920, mic->written += 1920;
     const auto after = run(e, 10);
-    assert(spread(after) == 0 && after[0] == home && e.lost_samples() == 1920 && e.clock() == 610 * 192 + 1920);
+    assert(spread(after) == 0 && after[0] == home && e.lost_samples() == 1920 && e.clock() == 760 * 192 + 1920);
 
     // A dropout the counter doesn't show is counted once.
     dropouts = 1;
     run(e, 10);
     assert(e.lost_samples() == 1920 + 192);
 
-    // The mic delivers nothing for three periods, then all of it: back in line within two seconds.
+    // The mic delivers nothing for three periods, then all of it: late, but all there and in its place.
+    const auto heard = mic->read;
     play(192), play(192), play(192);
     mic->written += 3 * 192;
-    run(e, 500);
-    const auto back = run(e, 100);
-    assert(spread(back) == 0 && std::abs(back[0] - home) <= 96);
-    assert(e.lost_samples() > 1920 + 192);
+    const auto late = run(e, 500);
+    assert(std::int64_t(late.size()) >= mic->read - heard - 4 && spread(late) == 0 && late[0] == home);
+    assert(e.lost_samples() == 1920 + 192);
 
-    // A USB mic whose clock is 100 ppm faster or slower than the speaker's, for a minute each: what is
+    // The other way round: the engine is called late, and then catches up. Seen on a real phone.
+    mic->written += 5 * 192;
+    for (int i = 0; i < 5; ++i) play(192);
+    const auto caught_up = run(e, 1000);
+    assert(spread(caught_up) == 0 && caught_up[0] == home && e.lost_samples() == 1920 + 192);
+
+    // The speaker stops for 20 ms without a word, so the mic is ahead for good: back in line in a few seconds.
+    mic->written += 960;
+    run(e, 2000);
+    const auto again = run(e, 100);
+    assert(spread(again) == 0 && std::abs(again[0] - (home - 960)) <= 150);
+
+    // A USB mic whose clock is 100 ppm faster or slower than the speaker's, for two minutes each: what is
     // waiting stays bounded, and few samples are lost to keep it so.
     for (const double rate : {1.0001, 0.9999}) {
         const auto lost = e.lost_samples();
-        for (int s = 0; s < 60; ++s) run(e, 250, rate);
+        for (int s = 0; s < 120; ++s) run(e, 250, rate);
         assert(mic->written - mic->read <= 3 * 192);
-        std::printf("clock off by %+.0f ppm: %llu samples a minute lost\n", (rate - 1) * 1e6, static_cast<unsigned long long>(e.lost_samples() - lost));
-        assert(e.lost_samples() - lost < 2000);
+        std::printf("clock off by %+.0f ppm: %llu samples lost in two minutes\n", (rate - 1) * 1e6, static_cast<unsigned long long>(e.lost_samples() - lost));
+        assert(e.lost_samples() > lost && e.lost_samples() - lost < 1000);
     }
     run(e, 500);
 
     // Where sounds are in time: the system's half trips add up, and a key is put where it went down.
     e.reconnect();
     const double trip = double(e.reported_capture_latency() + e.reported_playback_latency());
-    const double expect = double(kTrip) + double(mic->written - mic->read) - 192;  // and what waits in the mic stream
-    assert(std::abs(trip - expect) < 100);  // the two timestamps are taken a moment apart
+    assert(std::abs(trip - double(kTrip - 192)) < 200);  // the mic is kept in line to a burst; the timestamps are a moment apart
     AMidiDevice keyboard;
     e.add_midi(1, &keyboard);
     const auto t = now_ns();
@@ -160,14 +175,14 @@ int main() {
     speaker->b.error(speaker, speaker->b.self2, -1);
     e.reconnect();
     assert(speaker->written == 0);
-    run(e, 100);
-    assert(e.clock() == before + 100 * 192 && spread(run(e, 100)) == 0);
+    run(e, 250);
+    assert(e.clock() == before + 250 * 192 && spread(run(e, 100)) == 0);
 
     // A phone that doesn't time its mic still says when things are heard.
     mic_timed = false;
     speaker->b.error(speaker, speaker->b.self2, -1);
     e.reconnect();
-    run(e, 200);
+    run(e, 250);
     e.reconnect();
     assert(e.reported_capture_latency() == 0 && std::abs(double(e.reported_playback_latency()) - kTrip / 2) < 100);
     assert(e.heard_at_epoch_us(e.clock()) > e.sample_to_epoch_us(e.clock()) && e.sample_to_epoch_us(e.clock()) > 0);

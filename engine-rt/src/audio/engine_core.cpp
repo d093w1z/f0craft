@@ -50,19 +50,22 @@ void EngineCore::push_midi(const MidiEvent& m) noexcept {
     if (!midi.push(m)) midi_drops_.fetch_add(1, std::memory_order_relaxed);
 }
 
-void EngineCore::run(std::uint64_t t0, const float* in, float* l, float* r, std::uint32_t n) noexcept {
-    // Mic -> DSP worker.
+// Mic -> DSP worker.
+void EngineCore::push_input(std::uint64_t first_sample, const float* in, std::uint32_t n) noexcept {
     float peak = input_peak_.load(std::memory_order_relaxed);  // a reader's reset may lose one period: harmless
     for (std::uint32_t i = 0; i < n; ++i) peak = std::max(peak, std::abs(in[i]));
     input_peak_.store(peak, std::memory_order_relaxed);
     InputBlock blk;  // on the stack: 4 KB, fine for the RT thread
     for (std::uint32_t at = 0; at < n; at += blk.n) {
-        blk.first_sample = t0 + at;
+        blk.first_sample = first_sample + at;
         blk.n = std::min(n - at, kMaxBlock);
         std::memcpy(blk.s, in + at, blk.n * sizeof(float));
         if (!input.push(blk)) input_drops_.fetch_add(1, std::memory_order_relaxed);
     }
+}
 
+void EngineCore::run(std::uint64_t t0, const float* in, float* l, float* r, std::uint32_t n) noexcept {
+    if (in) push_input(t0, in, n);
     std::memset(l, 0, n * sizeof(float));
     std::memset(r, 0, n * sizeof(float));
     if (playing_.load(std::memory_order_acquire)) render_jam(t0, l, r, n);

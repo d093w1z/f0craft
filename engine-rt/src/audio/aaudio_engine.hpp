@@ -5,7 +5,7 @@
 //
 // The output stream's callback drives everything, and its frame counter is the master clock: after a
 // dropout it has moved on by what the hardware played without us. The mic is a second stream, read in
-// that callback, and kept a steady distance behind it.
+// that callback; its own frame counter, a fixed distance from the master clock, places its samples.
 #pragma once
 
 #include "audio/engine_core.hpp"
@@ -53,8 +53,7 @@ private:
     bool start();  // opens and starts both; false if a stream can't be had now
     void stop();
     void process(float* out, std::uint32_t n) noexcept;
-    void skip_mic(std::int64_t n) noexcept;
-    void read_mic(std::uint64_t t0, std::uint32_t n) noexcept;
+    void read_mic(std::uint32_t n) noexcept;
 
     // Where the hardware was at one moment, in master samples: playing `played` at time `at_ns`.
     struct Anchor { double played; std::int64_t at_ns; double out_latency, in_latency; };
@@ -71,19 +70,22 @@ private:
     std::atomic<bool> broken_{false};
 
     // Callback only.
-    enum class Mic { draining, filling, running };
+    enum class Mic { draining, settling, running };
     static constexpr std::uint32_t kPiece = kMaxBlock;
     std::array<float, kPiece> mic_{}, l_{}, r_{};
     std::array<std::int16_t, kPiece> raw_{};
     std::uint64_t next_ = 0;          // master sample after the last period
     bool fresh_ = true;               // first period of this stream
     Mic mic_state_ = Mic::draining;
-    std::uint32_t cushion_ = 0, waited_ = 0, window_ = 0;
-    std::int64_t least_left_ = 0;
+    std::uint32_t drift_ = 0, window_ = 0;
+    std::int64_t ahead_ = 0, skip_ = 0;
     std::int32_t dropouts_ = 0;
 
     std::atomic<std::int64_t> out_base_{0}, in_base_{0};  // master sample minus the stream's own frame
     std::atomic<bool> synced_{false};
+    // Of the lost samples, those that brought the mic back in line: it had lost some itself, or the
+    // speaker had paused without saying so.
+    std::atomic<std::int64_t> mic_missed_{0}, speaker_paused_{0};
     static_assert(std::atomic<std::int64_t>::is_always_lock_free);
 
     mutable std::mutex anchor_mu_;  // never taken by the callback

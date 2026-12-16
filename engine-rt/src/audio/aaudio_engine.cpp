@@ -74,8 +74,8 @@ bool AAudioEngine::start() {
     const int burst = AAudioStream_getFramesPerBurst(out_.get());
     AAudioStream_setBufferSizeInFrames(out_.get(), 2 * burst);
     buffer_size_ = std::uint32_t(burst);
-    cushion_ = std::uint32_t(std::max(AAudioStream_getFramesPerBurst(in_.get()), burst));
-    fresh_ = true, mic_state_ = Mic::draining, waited_ = 0, dropouts_ = 0;
+    drift_ = std::uint32_t(AAudioStream_getFramesPerBurst(in_.get()));
+    fresh_ = true, mic_state_ = Mic::draining, window_ = 0, skip_ = 0, dropouts_ = 0;
     for (auto* s : {in_.get(), out_.get()})
         if (const auto r = AAudioStream_requestStart(s); r != AAUDIO_OK) {
             error_ = AAudio_convertResultToText(r);
@@ -102,57 +102,62 @@ void AAudioEngine::process(float* out, std::uint32_t n) noexcept {
     const std::int32_t dropouts = AAudioStream_getXRunCount(out_.get()) + AAudioStream_getXRunCount(in_.get());
     begin(n, lost ? lost : dropouts > dropouts_ ? n : 0);
     dropouts_ = dropouts;
-    if (mic_state_ == Mic::running) skip_mic(std::int64_t(lost));  // the mic went on meanwhile
     next_ = at + n;
     for (std::uint32_t done = 0; done < n;) {
         const std::uint32_t k = std::min(n - done, kPiece);
-        read_mic(at + done, k);
-        run(at + done, mic_.data(), l_.data(), r_.data(), k);
+        run(at + done, nullptr, l_.data(), r_.data(), k);
         for (std::uint32_t i = 0; i < k; ++i) out[2 * (done + i)] = l_[i], out[2 * (done + i) + 1] = r_[i];
         done += k;
     }
+    read_mic(n);
 }
 
-void AAudioEngine::skip_mic(std::int64_t n) noexcept {
-    while (n > 0) {
-        const auto got = AAudioStream_read(in_.get(), raw_.data(), std::int32_t(std::min<std::int64_t>(n, kPiece)), 0);
-        if (got <= 0) break;
-        n -= got;
-    }
-}
-
-// Fills mic_ with the n samples that belong at t0. Once running, what is left in the mic stream after a
-// read stays between one and one and a half bursts, so the round trip stays what was measured.
-void AAudioEngine::read_mic(std::uint64_t t0, std::uint32_t n) noexcept {
+// Hands on whatever the mic has, at its own place on the master clock: its frame number plus a fixed
+// distance. Sound that comes late is then only late, and nothing is cut or filled in.
+void AAudioEngine::read_mic(std::uint32_t n) noexcept {
     AAudioStream* in = in_.get();
-    const auto waiting = [in] { return AAudioStream_getFramesWritten(in) - AAudioStream_getFramesRead(in); };
+    const auto read = [&] { return std::max(0, AAudioStream_read(in, raw_.data(), std::int32_t(kPiece), 0)); };
     if (mic_state_ == Mic::draining) {  // what piled up while the streams were starting
-        skip_mic(waiting());
-        if ((waited_ += n) > kRate / 5) mic_state_ = Mic::filling;
+        while (read() == std::int32_t(kPiece)) {}
+        if ((window_ += n) > kRate / 5) mic_state_ = Mic::settling, window_ = 0, ahead_ = INT64_MIN;
+        return;
     }
-    if (mic_state_ == Mic::filling && waiting() >= std::int64_t(n + cushion_)) {
-        skip_mic(waiting() - n - cushion_);
-        mic_state_ = Mic::running, window_ = 0, least_left_ = INT64_MAX;
-    }
-    std::int32_t got = 0;
-    if (mic_state_ == Mic::running) {
-        in_base_.store(std::int64_t(t0) - AAudioStream_getFramesRead(in), std::memory_order_release);
-        synced_.store(true, std::memory_order_release);
-        got = std::max(0, AAudioStream_read(in, raw_.data(), std::int32_t(n), 0));
-        for (std::int32_t i = 0; i < got; ++i) mic_[i] = float(raw_[i]) * gain_;
-        if (std::uint32_t(got) < n) begin(n, n - std::uint32_t(got));  // the mic fell behind: counted as lost
-        // A mic that fell behind, or whose clock runs faster than the speaker's, leaves more and more
-        // waiting: once a second, skip what was never needed.
-        least_left_ = std::min(least_left_, waiting());
-        if ((window_ += n) >= kRate) {
-            if (const auto extra = least_left_ - std::int64_t(cushion_); extra > std::int64_t(cushion_) / 2) {
-                skip_mic(extra);
-                begin(n, std::uint64_t(extra));
-            }
-            window_ = 0, least_left_ = INT64_MAX;
+    const std::int64_t base = in_base_.load(std::memory_order_relaxed);
+    const bool running = mic_state_ == Mic::running;
+    if (running)
+        for (std::int32_t got = int(kPiece); got == std::int32_t(kPiece);) {
+            const auto first = base + AAudioStream_getFramesRead(in);
+            got = read();
+            for (std::int32_t i = 0; i < got; ++i) mic_[i] = float(raw_[i]) * gain_;
+            const auto left_out = std::int32_t(std::min<std::int64_t>(skip_, got));
+            skip_ -= left_out;
+            if (got > left_out) push_input(std::uint64_t(first + left_out), mic_.data() + left_out, std::uint32_t(got - left_out));
         }
+    else
+        while (read() == std::int32_t(kPiece)) {}
+    // How far the mic's newest sample usually is ahead of the clock: the middle value, found by stepping
+    // towards each new one. A callback or a delivery that comes late, and then catches up, hardly moves it.
+    const auto now = (running ? base : 0) + AAudioStream_getFramesRead(in) - std::int64_t(next_);
+    if (ahead_ == INT64_MIN) ahead_ = now;
+    const int step = running ? 1 : 4;
+    ahead_ += now > ahead_ ? step : now < ahead_ ? -step : 0;
+    if ((window_ += n) < (running ? kRate : kRate / 2)) return;
+    window_ = 0;
+    if (!running) {
+        in_base_.store(-ahead_, std::memory_order_release);
+        synced_.store(true, std::memory_order_release);
+        mic_state_ = Mic::running;
+        ahead_ = 0;
+    } else if (std::abs(ahead_) > std::int64_t(drift_)) {
+        // The mic's clock isn't the speaker's (a USB mic), or one of them stopped for a while: step back in
+        // line. Stepping back, the places already filled can't be filled twice, so as many of the next
+        // samples are left out.
+        skip_ = std::max<std::int64_t>(0, ahead_);
+        in_base_.store(base - ahead_, std::memory_order_release);
+        begin(n, std::uint64_t(std::abs(ahead_)));
+        (ahead_ < 0 ? mic_missed_ : speaker_paused_).fetch_add(std::abs(ahead_), std::memory_order_relaxed);
+        ahead_ = 0;
     }
-    std::fill(mic_.begin() + got, mic_.begin() + n, 0.0f);
 }
 
 void AAudioEngine::update_anchor() {
@@ -266,7 +271,8 @@ std::string AAudioEngine::describe() const {
                std::to_string(AAudioStream_getXRunCount(s));
     };
     const auto ms = [](std::uint32_t samples) { return samples ? std::to_string(samples * 1000 / kRate) + " ms" : std::string("unknown"); };
-    return "out: " + one(out_.get()) + ", delay " + ms(reported_playback_latency()) + "; mic: " + one(in_.get()) + ", delay " + ms(reported_capture_latency());
+    return "out: " + one(out_.get()) + ", delay " + ms(reported_playback_latency()) + "; mic: " + one(in_.get()) + ", delay " + ms(reported_capture_latency()) + ", missed " + std::to_string(mic_missed_.load(std::memory_order_relaxed)) +
+           "; speaker paused " + std::to_string(speaker_paused_.load(std::memory_order_relaxed));
 }
 
 }  // namespace f0craft::audio

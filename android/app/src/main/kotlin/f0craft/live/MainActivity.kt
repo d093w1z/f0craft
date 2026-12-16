@@ -260,6 +260,7 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
         var from = -1L
         var told = 0L
         var lost0 = 0L
+        var lostBefore = 0L
         override fun start(e: Engine) = main.postDelayed({
             engine?.command("start_jam", JSONObject().put("duration_sec", 60).put("loop", true))
         }, 3000).let {}
@@ -270,6 +271,7 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
             if (from < 0) { from = clock; told = clock; lost0 = stats.getLong("lost_samples") }
             val lost = stats.getLong("lost_samples") - lost0
             val drops = stats.getLong("input_drops")
+            if (lost != lostBefore) { say("  lost ${lost - lostBefore} samples just now; ${e.describe()}"); lostBefore = lost }
             val min = (clock - from) / 48000.0 / 60
             if (clock - told >= 60 * 48000) { told = clock; say("  ${min.roundToInt()} min: lost $lost samples, $drops blocks; ${e.describe()}") }
             if (min >= minutes) {
