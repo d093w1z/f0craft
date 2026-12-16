@@ -310,6 +310,7 @@ struct LiveSession::Impl {
     std::optional<PitchOut> pitch;
     std::optional<ChordOut> chord;
     bool was_pitched = false;
+    float sent_midi = 0;  // the last pitch the interface was told
 
     // What was played during the current jam (spec §3.1 thread 3). Reserved up front; the IPC
     // thread isn't real-time, the reserve just avoids regrowth mid-session.
@@ -645,7 +646,9 @@ struct LiveSession::Impl {
         PitchOut p;
         while (pitch_q->pop(p)) {
             if (rec.active) rec.frames.push_back(p);
-            if (p.pitched != was_pitched) urgent = true;  // onsets/releases go out now, not on the tick
+            // Onsets, releases and another note go out now, not on the tick. Another note is often the
+            // same one put right: the first reading of an attack can be off.
+            if (p.pitched != was_pitched || (p.pitched && std::abs(p.midi_float - sent_midi) > 0.5f)) urgent = true;
             was_pitched = p.pitched;
             pitch = p;
         }
@@ -680,6 +683,7 @@ struct LiveSession::Impl {
         }
         if (!urgent && now < next_tick) return;
         next_tick = std::max(next_tick + kTick, now - kTick);
+        if (pitch) sent_midi = pitch->midi_float;
         if (!listening) return;
 
         const auto clk = eng.clock();

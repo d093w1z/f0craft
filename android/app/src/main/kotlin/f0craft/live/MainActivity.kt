@@ -245,7 +245,10 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
             timed = true
             val k = ((nowUs - from) / 1_000_000).toInt()
             if (k !in 0 until beeps || k in late) return
-            if (abs(1200 * kotlin.math.log2(heard.getDouble("freq_hz") / beepHz[k % 3])) > 50) return
+            if (abs(1200 * kotlin.math.log2(heard.getDouble("freq_hz") / beepHz[k % 3])) > 50) {
+                parts += "(%.0f Hz after %.0f)".format(heard.getDouble("freq_hz"), (nowUs - from) / 1000.0 - k * 1000)
+                return
+            }
             val frame = 1000.0 / display.refreshRate  // what is set now is shown with the next frame, at the earliest
             late[k] = (nowUs - from) / 1000.0 - k * 1000 + frame
             parts += "%.0f+%.0f".format(late[k]!! - frame - age(m, heard), age(m, heard))
