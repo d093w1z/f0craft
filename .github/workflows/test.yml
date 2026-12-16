@@ -1,0 +1,15 @@
+# The same checks as ./f0craft test, on a clean Ubuntu.
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - run: sudo apt-get update && sudo apt-get install -y g++ pkg-config libaubio-dev libasound2-dev libjack-jackd2-dev ffmpeg rubberband-cli
+      - run: curl -LsSf https://astral.sh/uv/install.sh | sh && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: ./f0craft test

@@ -7,7 +7,7 @@ GET /api/v1/songs (library), GET /api/v1/jobs (imports being analysed),
 GET /api/v1/jobs/{id} (audio analysis progress), POST /api/v1/jobs/{id}/cancel, GET /api/v1/songs/{id}/export.mid,
 GET /api/v1/lessons/{id}, GET /api/v1/hardware/calibration?device_uid=..., and import with
 a song_id form field to attach a MIDI file's tracks to an existing song (e.g. a melody
-reference for an analysed recording).
+reference for an analysed recording). The built interface (ui/dist) is served at /.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from typing import Literal
 import numpy as np
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from api import db
@@ -42,6 +43,7 @@ AUDIO = {".wav", ".flac", ".mp3", ".ogg", ".m4a", ".aac", ".opus"}
 MIDI = {".mid", ".midi"}
 UMDS = {".f0c", ".json"}
 SCORE = {".musicxml", ".mxl", ".xml"}
+UI = Path(__file__).resolve().parents[1] / "ui/dist"  # the built interface
 
 
 class SessionIn(BaseModel):
@@ -444,6 +446,8 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
             raise HTTPException(404, "no calibration stored for this device")
         return dict(row)
 
+    if UI.is_dir():  # last: every route above goes first
+        app.mount("/", StaticFiles(directory=UI, html=True))
     return app
 
 
