@@ -1,7 +1,7 @@
 // Turns captured MidiEvents into a UMDS user_take track. Runs off the RT thread.
 #pragma once
 
-#include "midi/alsa_midi_capture.hpp"
+#include "midi/midi_event.hpp"
 #include "schema/umds.hpp"
 
 #include <span>

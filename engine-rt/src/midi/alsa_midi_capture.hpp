@@ -3,6 +3,7 @@
 // a lock-free SPSC queue by a dedicated capture thread.
 #pragma once
 
+#include "midi/midi_event.hpp"
 #include "rt/spsc_queue.hpp"
 
 #include <atomic>
@@ -14,17 +15,6 @@
 typedef struct _snd_seq snd_seq_t;
 
 namespace f0craft::midi {
-
-enum class EventType : std::uint8_t { NoteOn, NoteOff, PitchWheel, Control };
-
-struct MidiEvent {
-    std::uint64_t sample_index;  // capture sample clock, see AlsaMidiCapture
-    EventType type;
-    std::uint8_t channel;
-    std::uint8_t note;      // NoteOn/NoteOff; Control: controller number
-    std::uint8_t velocity;  // NoteOn/NoteOff (release velocity for NoteOff); Control: value
-    std::int16_t bend;      // PitchWheel, -8192..8191
-};
 
 struct SourcePort {
     int client, port;

@@ -9,6 +9,7 @@
 //   burst:     everything is sent at once, as fast as the kernel accepts it (drops).
 //
 // Exit 0 only if no event was lost or altered and (scheduled) jitter < 5 ms.
+#include "midi/alsa_midi_capture.hpp"
 #include "midi/take_builder.hpp"
 
 #include <alsa/asoundlib.h>

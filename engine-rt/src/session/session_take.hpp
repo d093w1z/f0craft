@@ -7,7 +7,7 @@
 // scorer repeats the reference per pass. Anything played before origin (count-in) is dropped.
 #pragma once
 
-#include "audio/jack_engine.hpp"
+#include "audio/engine_core.hpp"
 #include "dsp/chord_tracker.hpp"
 #include "dsp/pitch_tracker.hpp"
 #include "dsp/richter.hpp"

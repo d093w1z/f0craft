@@ -5,6 +5,7 @@
 //                        [--bend-range SEMITONES] [--title TEXT]
 //
 // Without --source, every hardware MIDI port is subscribed. Ctrl-C ends the take.
+#include "midi/alsa_midi_capture.hpp"
 #include "midi/take_builder.hpp"
 
 #include <sys/mman.h>
