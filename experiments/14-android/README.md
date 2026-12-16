@@ -9,7 +9,7 @@ audio layer differs (`engine-rt/src/audio/aaudio_engine.*`), and scoring is in C
 | Same notes and chords as on the desktop | `same_results.py build/android` | **Passed** on the phone: 2,731 notes and 1,586 s of chords, all the same |
 | Scores within 0.1 of the Python scorer | the same command; on the desktop, `core/scoring/test_cpp_scorer.py` | **Passed** on the phone: 1,494 takes, no difference |
 | Round trip calibrated within 5 ms | test app, "Measure the delay": five measurements, new audio streams each time | **Passed:** 64.3 to 66.1 ms, 1.9 ms apart |
-| Pitch on screen in under 100 ms | test app, "Sound to screen" | **Not met yet:** typically 96 ms, at most 116 ms, before the tracker was made faster (below) |
+| Pitch on screen in under 100 ms | test app, "Sound to screen" | **Passed:** typically 78 ms, at most 94 ms, 15 of 15 beeps (120 Hz screen, battery saver off) |
 | 30 minutes with no dropouts | test app, "30 minutes without dropouts" | not run yet |
 
 Already checked on the desktop:
@@ -41,6 +41,9 @@ Found on the phone (OnePlus CPH2585, Android 16):
   newest sample first: 16 ms, with the same accuracy on the public voice and guitar recordings
   (octave errors 1.0% and 2.6%, scores 76 and 90). Notes are also placed closer to where they start:
   within 11 ms on test tones, where they were 8 to 20 ms late. The desktop gains the same.
+- The first reading or two of a beep can still be wrong (an A read as 529, then 469 Hz), for about
+  10 to 20 ms on the screen. The times above are to the right pitch.
+- Not measured again with battery saver on, where the screen adds about 12 ms.
 - Over Bluetooth headphones the system reports a round trip of about 315 ms, and the mic can't hear
   the beeps to measure it. The two beep checks need the phone's speaker.
 
