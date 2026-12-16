@@ -9,7 +9,7 @@ audio layer differs (`engine-rt/src/audio/aaudio_engine.*`), and scoring is in C
 | Same notes and chords as on the desktop | `same_results.py build/android` | **Passed** on the phone: 2,731 notes and 1,586 s of chords, all the same |
 | Scores within 0.1 of the Python scorer | the same command; on the desktop, `core/scoring/test_cpp_scorer.py` | **Passed** on the phone: 1,494 takes, no difference |
 | Round trip calibrated within 5 ms | test app, "Measure the delay": five measurements, new audio streams each time | **Passed:** 64.3 to 66.1 ms, 1.9 ms apart |
-| Pitch on screen in under 100 ms | test app, "Sound to screen" | **Not met yet:** typically 101 ms, at most 111 ms, and only 7 of 15 beeps seen, before the mic gain below |
+| Pitch on screen in under 100 ms | test app, "Sound to screen" | **Not met yet:** typically 96 ms, at most 116 ms, before the tracker was made faster (below) |
 | 30 minutes with no dropouts | test app, "30 minutes without dropouts" | not run yet |
 
 Already checked on the desktop:
@@ -35,8 +35,12 @@ Found on the phone (OnePlus CPH2585, Android 16):
 - The unprocessed mic is quiet: the beeps came in at -41 dB, just over the trackers' -45 dB gate, so
   some were missed and the rest recognised late. 18 dB is now added; a quiet room is then at -58 dB.
 - Battery saver holds the screen at 60 Hz: 113 ms typically and 142 ms at most, before the gain.
-- Of the delay, about 36 ms is the speaker and mic, 32 ms the tracker, 11 ms getting to the app (95%
+- Of the delay, about 36 ms is the speaker and mic, 16 ms the tracker, 11 ms getting to the app (95%
   under 19) and 8 ms one screen frame at 120 Hz. The app reports the parts for each beep.
+- The tracker took 32 ms to recognise a new note, and first read some wrong. It now gives YIN its frame
+  newest sample first: 16 ms, with the same accuracy on the public voice and guitar recordings
+  (octave errors 1.0% and 2.6%, scores 76 and 90). Notes are also placed closer to where they start:
+  within 11 ms on test tones, where they were 8 to 20 ms late. The desktop gains the same.
 - Over Bluetooth headphones the system reports a round trip of about 315 ms, and the mic can't hear
   the beeps to measure it. The two beep checks need the phone's speaker.
 

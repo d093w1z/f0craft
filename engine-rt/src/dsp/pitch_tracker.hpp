@@ -51,13 +51,13 @@ inline constexpr std::array<float, 13> kBandEdgesHz{60, 200, 400, 630, 920, 1270
 using BandLevels = std::array<float, kBandEdgesHz.size() - 1>;
 
 struct PitchFrame {
-    std::uint64_t sample_index;  // centre of the analysis frame
+    std::uint64_t sample_index;  // the moment the pitch belongs to
     float rms_db;                // band-passed frame RMS, dBFS
     bool pitched;
     float freq_hz;               // 0 when unpitched
     float midi_float;            // 69 + 12 log2(f / A4); 0 when unpitched
     float confidence;            // YIN periodicity, 0..1
-    BandLevels bands_db;         // around the frame's centre, before the band-pass; 0 without cfg.timbre
+    BandLevels bands_db;         // around sample_index, before the band-pass; 0 without cfg.timbre
 };
 
 class PitchTracker {

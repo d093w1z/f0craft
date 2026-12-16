@@ -43,6 +43,10 @@ constexpr float kAsHeardBias = 1.4f;  // the pitch as YIN heard it must be beate
 
 constexpr std::uint32_t kTimbreFrame = 1024;
 
+// How far before a frame's end its pitch belongs: YIN hears the newest half best. Measured with
+// wobbling tones from 110 to 880 Hz, where it is right within 3 ms.
+constexpr std::uint32_t kLabel = 640;
+
 struct Raw {
     std::uint64_t centre;
     float rms_db, confidence, midi;
@@ -53,7 +57,7 @@ struct Raw {
 
 struct PitchTracker::Impl {
     aubio_pitch_t* pitch = nullptr;
-    fvec_t* in = nullptr;
+    fvec_t* in = nullptr;  // the last frame of band-passed input, newest first
     fvec_t* out = nullptr;
     // 80 Hz HPF, then the band-pass as HP(180) + LP(3800): 4th order overall.
     Biquad dc, hp, lp;
@@ -63,7 +67,7 @@ struct PitchTracker::Impl {
     std::uint64_t samples = 0;
     std::array<Raw, 3> raw{};
     std::size_t n_raw = 0;
-    std::vector<float> recent, window;  // the last frame of band-passed input, oldest first; Hann
+    std::vector<float> window;  // Hann, frame_size
     std::vector<float> unfiltered, timbre_window;  // the last frame and a hop of input, oldest first; Hann
     aubio_fft_t* fft = nullptr;
     fvec_t* fft_in = nullptr;
@@ -87,14 +91,13 @@ PitchTracker::PitchTracker(PitchConfig cfg) : cfg_(cfg), impl_(std::make_unique<
     m.hops_per_frame = cfg.frame_size / cfg.hop_size;
     if (cfg.frame_size % cfg.hop_size || m.hops_per_frame > m.hop_energy.size())
         throw std::invalid_argument("frame_size must be a multiple of hop_size, at most 64 hops");
-    m.pitch = new_aubio_pitch(cfg.method, cfg.frame_size, cfg.hop_size, cfg.sample_rate);
-    m.in = new_fvec(cfg.hop_size);
+    m.pitch = new_aubio_pitch(cfg.method, cfg.frame_size, cfg.frame_size, cfg.sample_rate);
+    m.in = new_fvec(cfg.frame_size);
     m.out = new_fvec(1);
     if (!m.pitch || !m.in || !m.out) throw std::runtime_error("aubio pitch setup failed");
     aubio_pitch_set_unit(m.pitch, "Hz");
     aubio_pitch_set_silence(m.pitch, -120.0f);  // gating is ours, after the band-pass
     if (cfg.overlapping) {
-        m.recent.assign(cfg.frame_size, 0.0f);
         m.window.resize(cfg.frame_size);
         for (std::uint32_t i = 0; i < cfg.frame_size; ++i)
             m.window[i] = float(0.5 - 0.5 * std::cos(2 * std::numbers::pi * i / cfg.frame_size));
@@ -126,8 +129,8 @@ int PitchTracker::sounding_multiple(float hz) noexcept {
     for (std::size_t q = 1; q < amp.size() && hz * float(q) <= cfg_.band_hi_hz; ++q) {  // Goertzel
         const double c = 2 * std::cos(2 * std::numbers::pi * hz * double(q) / cfg_.sample_rate);
         double s1 = 0, s2 = 0;
-        for (std::size_t i = 0; i < m.recent.size(); ++i) {
-            const double s = double(m.recent[i] * m.window[i]) + c * s1 - s2;
+        for (std::size_t i = 0; i < m.window.size(); ++i) {
+            const double s = double(m.in->data[i] * m.window[i]) + c * s1 - s2;
             s2 = s1;
             s1 = s;
         }
@@ -150,7 +153,7 @@ void PitchTracker::band_levels(const float* hop, BandLevels& out) noexcept {
     auto& m = *impl_;
     std::copy(m.unfiltered.begin() + cfg_.hop_size, m.unfiltered.end(), m.unfiltered.begin());
     std::copy_n(hop, cfg_.hop_size, m.unfiltered.end() - cfg_.hop_size);
-    const float* at = m.unfiltered.data() + (cfg_.frame_size - kTimbreFrame) / 2;  // the emitted frame is one hop back
+    const float* at = m.unfiltered.data() + cfg_.frame_size - kLabel - kTimbreFrame / 2;  // the emitted frame is one hop back
     for (std::uint32_t i = 0; i < kTimbreFrame; ++i) m.fft_in->data[i] = at[i] * m.timbre_window[i];
     aubio_fft_do(m.fft, m.fft_in, m.spectrum);
     auto bin = [&](float hz) { return std::min(m.spectrum->length, uint_t(std::ceil(hz * kTimbreFrame / float(cfg_.sample_rate)))); };
@@ -165,10 +168,13 @@ bool PitchTracker::process(const float* hop, PitchFrame& frame) noexcept {
     auto& m = *impl_;
     BandLevels bands{};
     if (cfg_.timbre) band_levels(hop, bands);
+    // YIN compares the first half of a frame with what follows it. Given the frame backwards, newest
+    // sample first, it finds the same period, and a new note is heard once it fills the newest half.
+    std::copy_backward(m.in->data, m.in->data + cfg_.frame_size - cfg_.hop_size, m.in->data + cfg_.frame_size);
     double e = 0;
     for (std::uint32_t i = 0; i < cfg_.hop_size; ++i) {
         const double y = m.lp(m.hp(m.dc(hop[i])));
-        m.in->data[i] = static_cast<smpl_t>(y);
+        m.in->data[cfg_.hop_size - 1 - i] = static_cast<smpl_t>(y);
         e += y * y;
     }
     m.energy += e - m.hop_energy[m.e_head];
@@ -182,16 +188,12 @@ bool PitchTracker::process(const float* hop, PitchFrame& frame) noexcept {
     const float rms_db = 10.0f * std::log10(float(std::max(m.energy, 1e-20) / cfg_.frame_size));
     const bool pitched = rms_db >= cfg_.gate_dbfs && conf >= cfg_.min_confidence && hz > 0.0f;
 
-    if (cfg_.overlapping) {
-        std::copy(m.recent.begin() + cfg_.hop_size, m.recent.end(), m.recent.begin());
-        std::copy_n(m.in->data, cfg_.hop_size, m.recent.end() - cfg_.hop_size);
-        if (pitched) hz *= float(sounding_multiple(hz));
-    }
+    if (cfg_.overlapping && pitched) hz *= float(sounding_multiple(hz));
 
-    // Shift the 3-frame window; aubio's frame ends at `samples`, so its centre is frame/2 back.
+    // Shift the 3-frame window.
     m.raw[0] = m.raw[1];
     m.raw[1] = m.raw[2];
-    m.raw[2] = {m.samples > cfg_.frame_size / 2 ? m.samples - cfg_.frame_size / 2 : 0, rms_db, conf,
+    m.raw[2] = {m.samples > kLabel ? m.samples - kLabel : 0, rms_db, conf,
                 pitched ? 69.0f + 12.0f * std::log2(hz / cfg_.tuning_a4_hz) : 0.0f, pitched};
     if (++m.n_raw < 2) return false;
 

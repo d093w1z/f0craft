@@ -153,7 +153,7 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
 
     /** From the tracker having the last sound it needed to this moment, in ms. */
     private fun age(t: JSONObject, heard: JSONObject): Double {
-        val ready = heard.getLong("sample_index") + 1024 + 256  // a frame's centre; half a frame and one step later it is judged
+        val ready = heard.getLong("sample_index") + 640 + 256  // PitchTracker labels a frame 640 samples before its end, and waits one step of 256
         return (System.currentTimeMillis() * 1000 - t.getLong("epoch_us")) / 1000.0 + (t.getLong("sample_clock") - ready) / 48.0
     }
     private val ages = ArrayList<Double>()
