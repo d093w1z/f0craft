@@ -6,8 +6,8 @@ audio layer differs (`engine-rt/src/audio/aaudio_engine.*`), and scoring is in C
 
 | Exit criterion | How it is checked | Result |
 | :--- | :--- | :--- |
-| Same notes and chords as on the desktop | `same_results.py build/android` | phone: not run yet |
-| Scores within 0.1 of the Python scorer | the same command; on the desktop, `core/scoring/test_cpp_scorer.py` | phone: not run yet |
+| Same notes and chords as on the desktop | `same_results.py build/android` | **Passed** on the phone: 2,731 notes and 1,586 s of chords, all the same |
+| Scores within 0.1 of the Python scorer | the same command; on the desktop, `core/scoring/test_cpp_scorer.py` | **Passed** on the phone: 1,494 takes, no difference |
 | Round trip calibrated within 5 ms | test app, "Measure the delay": five measurements, new audio streams each time | not run yet |
 | Pitch on screen in under 100 ms | test app, "Sound to screen" | not run yet |
 | 30 minutes with no dropouts | test app, "30 minutes without dropouts" | not run yet |
@@ -23,6 +23,13 @@ Already checked on the desktop:
 
 "Sound to screen" counts from when the system says the speaker played the beep until the next screen
 frame after the app knew the pitch. The screen's own lighting-up time is not in it.
+
+Found on the phone (OnePlus CPH2585, Android 16):
+
+- The mic is read in 16 bits. Asked for floating point, the phone gave a slow path: 20 ms at a time
+  instead of 2 ms.
+- Over Bluetooth headphones the system reports a round trip of about 315 ms, and the mic can't hear
+  the beeps to measure it. The two beep checks need the phone's speaker.
 
 ## Building
 

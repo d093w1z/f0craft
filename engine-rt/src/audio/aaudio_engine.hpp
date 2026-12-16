@@ -70,6 +70,7 @@ private:
     enum class Mic { draining, filling, running };
     static constexpr std::uint32_t kPiece = kMaxBlock;
     std::array<float, kPiece> mic_{}, l_{}, r_{};
+    std::array<std::int16_t, kPiece> raw_{};
     std::uint64_t next_ = 0;          // master sample after the last period
     bool fresh_ = true;               // first period of this stream
     Mic mic_state_ = Mic::draining;

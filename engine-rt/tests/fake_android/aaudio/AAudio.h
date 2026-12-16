@@ -8,7 +8,7 @@ using aaudio_direction_t = int;
 using aaudio_input_preset_t = int;
 using aaudio_data_callback_result_t = int;
 enum { AAUDIO_OK = 0, AAUDIO_DIRECTION_OUTPUT = 0, AAUDIO_DIRECTION_INPUT, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY = 12, AAUDIO_SHARING_MODE_EXCLUSIVE = 0,
-       AAUDIO_FORMAT_PCM_FLOAT = 2, AAUDIO_CALLBACK_RESULT_CONTINUE = 0, AAUDIO_INPUT_PRESET_UNPROCESSED = 9 };
+       AAUDIO_FORMAT_PCM_I16 = 1, AAUDIO_FORMAT_PCM_FLOAT = 2, AAUDIO_CALLBACK_RESULT_CONTINUE = 0, AAUDIO_INPUT_PRESET_UNPROCESSED = 9 };
 using DataCallback = aaudio_data_callback_result_t (*)(AAudioStream*, void*, void*, std::int32_t);
 using ErrorCallback = void (*)(AAudioStream*, void*, aaudio_result_t);
 aaudio_result_t AAudio_createStreamBuilder(AAudioStreamBuilder**);

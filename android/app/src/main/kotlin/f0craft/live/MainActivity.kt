@@ -4,6 +4,8 @@ import android.Manifest.permission.RECORD_AUDIO
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.midi.MidiDeviceInfo
 import android.media.midi.MidiManager
 import android.os.Bundle
@@ -116,6 +118,12 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
     private fun begin(run: String, minutes: Int) {
         val e = engine ?: return
         if (check != null) return say("another check is still running")
+        if (run != "soak") {  // the mic must hear the beeps
+            val audio = getSystemService(AudioManager::class.java)
+            if (audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET })
+                return say("$run: disconnect Bluetooth first, so the beeps come from the phone's speaker")
+            if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) return say("$run: turn the media volume up to about half first")
+        }
         check = when (run) { "calibrate" -> Calibrate(); "delay" -> Delay(); "soak" -> Soak(minutes); else -> return }
         say("$run: started, input preset $preset")
         check?.start(e)

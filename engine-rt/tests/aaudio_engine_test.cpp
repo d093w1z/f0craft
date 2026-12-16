@@ -40,7 +40,11 @@ std::vector<std::int64_t> offsets(EngineCore& e) {
     std::vector<std::int64_t> out;
     for (InputBlock b; e.input.pop(b);)
         for (std::uint32_t i = 0; i < b.n; ++i)
-            if (b.s[i] > 0) out.push_back(std::int64_t(b.first_sample + i) - std::int64_t(std::lround(b.s[i])));
+            if (b.s[i] > 0) {  // the number is modulo 32768: take the one nearest to what has been read
+                const auto low = std::int64_t(std::lround(b.s[i] * 32768));
+                const auto at = mic->read - ((mic->read - low) % 32768 + 32768) % 32768;
+                out.push_back(std::int64_t(b.first_sample + i) - at);
+            }
     return out;
 }
 
@@ -75,7 +79,7 @@ std::int64_t AAudioStream_getFramesWritten(AAudioStream* s) { return s->written;
 std::int64_t AAudioStream_getFramesRead(AAudioStream* s) { return s->read; }
 aaudio_result_t AAudioStream_read(AAudioStream* s, void* data, std::int32_t n, std::int64_t) {
     const auto k = std::int32_t(std::min<std::int64_t>(n, s->written - s->read));
-    for (std::int32_t i = 0; i < k; ++i) static_cast<float*>(data)[i] = float(++s->read);
+    for (std::int32_t i = 0; i < k; ++i) static_cast<std::int16_t*>(data)[i] = std::int16_t(++s->read % 32768);
     return k;
 }
 aaudio_result_t AAudioStream_getTimestamp(AAudioStream* s, int, std::int64_t* frame, std::int64_t* ns) {
@@ -95,7 +99,7 @@ int main() {
     mic->written = 5000;  // piled up before the first period
     run(e, 100);
     const auto steady = run(e, 500);
-    assert(steady.size() == 500 * 192 && spread(steady) == 0);
+    assert(steady.size() >= 500 * 192 - 3 && spread(steady) == 0);  // all but the samples numbered 0
     const auto home = steady[0];
     assert(e.lost_samples() == 0 && e.input_drops() == 0);
     assert(e.clock() == 600 * 192);

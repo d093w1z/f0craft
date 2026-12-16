@@ -41,7 +41,7 @@ AAudioEngine::Stream AAudioEngine::open(aaudio_direction_t direction) {
     AAudioStreamBuilder_setDirection(b, direction);
     AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_EXCLUSIVE);  // shared if it can't be
-    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
+    AAudioStreamBuilder_setFormat(b, output ? AAUDIO_FORMAT_PCM_FLOAT : AAUDIO_FORMAT_PCM_I16);  // fast mic paths may take only 16 bits
     AAudioStreamBuilder_setSampleRate(b, kRate);
     AAudioStreamBuilder_setChannelCount(b, output ? 2 : 1);
     if (output) {
@@ -111,7 +111,7 @@ void AAudioEngine::process(float* out, std::uint32_t n) noexcept {
 
 void AAudioEngine::skip_mic(std::int64_t n) noexcept {
     while (n > 0) {
-        const auto got = AAudioStream_read(in_.get(), l_.data(), std::int32_t(std::min<std::int64_t>(n, kPiece)), 0);  // l_: free until run()
+        const auto got = AAudioStream_read(in_.get(), raw_.data(), std::int32_t(std::min<std::int64_t>(n, kPiece)), 0);
         if (got <= 0) break;
         n -= got;
     }
@@ -134,7 +134,8 @@ void AAudioEngine::read_mic(std::uint64_t t0, std::uint32_t n) noexcept {
     if (mic_state_ == Mic::running) {
         in_base_.store(std::int64_t(t0) - AAudioStream_getFramesRead(in), std::memory_order_release);
         synced_.store(true, std::memory_order_release);
-        got = std::max(0, AAudioStream_read(in, mic_.data(), std::int32_t(n), 0));
+        got = std::max(0, AAudioStream_read(in, raw_.data(), std::int32_t(n), 0));
+        for (std::int32_t i = 0; i < got; ++i) mic_[i] = float(raw_[i]) / 32768.0f;
         if (std::uint32_t(got) < n) begin(n, n - std::uint32_t(got));  // the mic fell behind: counted as lost
         // A mic that fell behind, or whose clock runs faster than the speaker's, leaves more and more
         // waiting: once a second, skip what was never needed.
