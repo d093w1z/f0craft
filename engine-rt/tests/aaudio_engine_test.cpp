@@ -43,7 +43,7 @@ std::vector<std::int64_t> offsets(EngineCore& e) {
     for (InputBlock b; e.input.pop(b);)
         for (std::uint32_t i = 0; i < b.n; ++i)
             if (b.s[i] > 0) {  // the number is modulo 32768: take the one nearest to what has been read
-                const auto low = std::int64_t(std::lround(b.s[i] * 32768));
+                const auto low = std::int64_t(std::lround(b.s[i] * 32768 / 8));
                 const auto at = mic->read - ((mic->read - low) % 32768 + 32768) % 32768;
                 out.push_back(std::int64_t(b.first_sample + i) - at);
             }

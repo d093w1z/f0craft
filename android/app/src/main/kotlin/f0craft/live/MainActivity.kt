@@ -129,7 +129,7 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
         }
         check = when (run) { "calibrate" -> Calibrate(); "delay" -> Delay(); "soak" -> Soak(minutes); else -> return }
         say("$run: started, input preset $preset")
-        ages.clear()
+        ages.clear(); levels.clear()
         check?.start(e)
     }
 
@@ -157,12 +157,15 @@ class MainActivity : Activity(), Choreographer.FrameCallback {
         return (System.currentTimeMillis() * 1000 - t.getLong("epoch_us")) / 1000.0 + (t.getLong("sample_clock") - ready) / 48.0
     }
     private val ages = ArrayList<Double>()
+    private val levels = ArrayList<Double>()
     private fun agesText() = ages.sorted().let { v ->
         if (v.isEmpty()) "none" else "tracker to app %.0f ms, 95%% under %.0f, at most %.0f; screen %.0f Hz, battery saver ${if (getSystemService(android.os.PowerManager::class.java).isPowerSaveMode) "ON" else "off"}".format(v[v.size / 2], v[v.size * 95 / 100], v.last(), display.refreshRate)
-    }.also { ages.clear() }
+    }.plus(levels.sorted().let { v -> if (v.isEmpty()) "" else "; level usually %.0f dB, 95%% under %.0f, loudest %.0f".format(v[v.size / 2], v[v.size * 95 / 100], v.last()) })
+        .also { ages.clear(); levels.clear() }
 
     private fun draw(t: JSONObject) {
         val heard = t.optJSONObject("audio_input")
+        if (check != null && heard != null) levels += heard.getDouble("rms_db")
         if (check != null && heard != null && t.getLong("epoch_us") > 0) ages += age(t, heard)
         val keys = t.getJSONArray("active_midi_notes")
         val note = if (heard?.getBoolean("pitched") == true) name(heard.getDouble("midi_float")) else "no pitch"

@@ -25,7 +25,7 @@ void AAudioEngine::CloseStream::operator()(AAudioStream* s) const {
     AAudioStream_close(s);  // returns once no callback is running
 }
 
-AAudioEngine::AAudioEngine(aaudio_input_preset_t preset) : EngineCore(kRate), preset_(preset) {
+AAudioEngine::AAudioEngine(aaudio_input_preset_t preset) : EngineCore(kRate), preset_(preset), gain_((preset == AAUDIO_INPUT_PRESET_UNPROCESSED ? 8.0f : 1.0f) / 32768.0f) {
     if (!start()) throw std::runtime_error("cannot open the phone's audio: " + error_);
 }
 
@@ -139,7 +139,7 @@ void AAudioEngine::read_mic(std::uint64_t t0, std::uint32_t n) noexcept {
         in_base_.store(std::int64_t(t0) - AAudioStream_getFramesRead(in), std::memory_order_release);
         synced_.store(true, std::memory_order_release);
         got = std::max(0, AAudioStream_read(in, raw_.data(), std::int32_t(n), 0));
-        for (std::int32_t i = 0; i < got; ++i) mic_[i] = float(raw_[i]) / 32768.0f;
+        for (std::int32_t i = 0; i < got; ++i) mic_[i] = float(raw_[i]) * gain_;
         if (std::uint32_t(got) < n) begin(n, n - std::uint32_t(got));  // the mic fell behind: counted as lost
         // A mic that fell behind, or whose clock runs faster than the speaker's, leaves more and more
         // waiting: once a second, skip what was never needed.

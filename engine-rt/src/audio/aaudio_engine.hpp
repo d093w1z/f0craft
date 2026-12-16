@@ -62,6 +62,10 @@ private:
     std::optional<Anchor> anchor() const;
 
     aaudio_input_preset_t preset_;
+    // "Unprocessed" is about 18 dB quieter than Android's recognition preset: made up for here, so that
+    // the trackers' level gate means the same as on the desktop.
+    // ponytail: one gain for every phone; set the gate from the room (P15) if phones differ much.
+    const float gain_;
     Stream in_, out_;
     std::string error_;
     std::atomic<bool> broken_{false};
