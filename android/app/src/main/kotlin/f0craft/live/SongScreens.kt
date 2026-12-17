@@ -52,8 +52,10 @@ class Practice(val song: Song, kind: Kind) {
     var to by mutableIntStateOf(song.bars.size)
     var loop by mutableStateOf(false)
     var click by mutableStateOf(false)
-    var mine by mutableFloatStateOf(if (song.parts.size > 1 || kind == Kind.CHORDS) 0.4f else 0.8f)
+    var mine by mutableFloatStateOf(if (song.recording != null) 0f else if (song.parts.size > 1 || kind == Kind.CHORDS) 0.4f else 0.8f)
     var others by mutableFloatStateOf(0.8f)
+    /** The recording itself, as it was played; in another key or at another speed the phone plays the parts it knows. */
+    val recorded get() = song.recording != null && steps == 0 && speed == 1f
     val start get() = if (from == 1) 0.0 else song.bars[from - 1].start
     val end get() = if (to == song.bars.size) song.end else song.endOf(to)
 }
@@ -67,9 +69,20 @@ fun SongsScreen(live: Live) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
             items(live.songs.all, { it.id }) { s ->
-                ListRow(s.title, listOf(s.artist, minutes(s.seconds.toDouble())).filter { it.isNotEmpty() }.joinToString(", ")) { live.practice = Practice(live.songs.open(s), live.kind) }
+                ListRow(s.title, listOf(s.artist, minutes(s.seconds.toDouble())).filter { it.isNotEmpty() }.joinToString(", ")) {
+                    val song = live.songs.open(s)
+                    if (song.parts.isEmpty()) live.tell("No notes or chords were found in ${s.title}, so there is nothing to play along to.") else live.practice = Practice(song, live.kind)
+                }
             }
-            item { Muted(if (live.songs.all.isEmpty()) "No songs yet. Add a MIDI file or a MusicXML score from this phone." else "Open a song to play along. You can add MIDI files and MusicXML scores.", Modifier.padding(vertical = 16.dp)) }
+            items(live.elsewhere, { "there " + it.id }) { e -> ListRow(e.title, "On the server only. Tap to get it.") { live.fetch(e) } }
+            item {
+                val what = if (live.server != null) "recordings, MIDI files and MusicXML scores" else "MIDI files and MusicXML scores"
+                Column(Modifier.padding(vertical = 16.dp), Arrangement.spacedBy(8.dp)) {
+                    for (j in live.coming) Text(if (j.percent == null) "${j.title}: waits for the server" else "${j.title}: being analysed, ${j.percent} %")
+                    if (live.server != null) live.away?.let { Muted("$it Songs and takes on this phone work as always.") }
+                    Muted(if (live.songs.all.isEmpty()) "No songs yet. You can add $what." else "Open a song to play along. You can add $what.")
+                }
+            }
         }
         Act(if (live.importing) "Adding the song" else "Add a song", Modifier.fillMaxWidth().padding(bottom = 10.dp), !live.importing) { pick.launch(arrayOf("*/*")) }  // few phones know the types of scores
     }
@@ -143,6 +156,8 @@ private fun SongSettings(live: Live, p: Practice, back: () -> Unit) {
             }
             if (live.silent) Muted("Without headphones the song is silent while you play, so that only you are scored. Wired headphones let you hear it.")
             if (live.bluetooth) Muted("Bluetooth headphones are late, and not always equally. Wired ones are better for this.")
+            if (song.recording != null && !p.recorded) Muted("In another key or at another speed you hear the parts F0Craft found, not the recording.")
+            if (song.chordsOnly && live.kind != Kind.CHORDS) Muted("Only the chords of this recording are known. Choose Chords to be scored.")
             if (live.kind == Kind.CHORDS && song.chords.isEmpty()) Muted("This song has no chords written, so a take can't be scored.")
 
             Heading("You play")
@@ -178,9 +193,9 @@ private fun SongSettings(live: Live, p: Practice, back: () -> Unit) {
             Heading("Volume")
             Text("Your part")
             Slider(p.mine, { p.mine = it }, Modifier.semantics { contentDescription = "Your part's volume" })
-            if (song.parts.size > 1) {
-                Text("The other parts")
-                Slider(p.others, { p.others = it }, Modifier.semantics { contentDescription = "The other parts' volume" })
+            if (song.parts.size > 1 || p.recorded) {
+                Text(if (p.recorded) "The recording" else "The other parts")
+                Slider(p.others, { p.others = it }, Modifier.semantics { contentDescription = if (p.recorded) "The recording's volume" else "The other parts' volume" })
             }
             val before = live.takes.all.filter { it.song == song.item.id && it.score != null }
             if (before.isNotEmpty()) {
@@ -192,7 +207,7 @@ private fun SongSettings(live: Live, p: Practice, back: () -> Unit) {
                     Text("${t.score}", style = MaterialTheme.typography.titleLarge)
                 }
             }
-            DeleteAct("Delete this song", "Delete ${song.item.title}?", "The song is removed from this phone. Your takes of it stay.") { live.songs.delete(song.item); back() }
+            DeleteAct("Delete this song", "Delete ${song.item.title}?", "The song is removed from this phone. Your takes of it stay." + if (live.server != null) " It also stays on the server." else "") { live.delete(song.item); back() }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Act("Hear it", Modifier.weight(1f).height(60.dp), live.running) { live.play(p, listen = true) }

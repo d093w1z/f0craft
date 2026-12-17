@@ -8,7 +8,7 @@ On a computer connected to such a server, the first form runs api/relay.py inste
 Additions to the spec's endpoint table, needed by the practice loop:
 GET /api/v1/songs (library), GET /api/v1/jobs (imports being analysed),
 GET /api/v1/jobs/{id} (audio analysis progress), POST /api/v1/jobs/{id}/cancel, GET /api/v1/songs/{id}/export.mid,
-GET /api/v1/songs/{id}/audio (the recording), GET /api/v1/lessons/{id}, GET /api/v1/hardware/calibration?device_uid=..., and import with
+GET /api/v1/songs/{id}/audio (the recording), GET /api/v1/sync (what a phone compares itself with), GET /api/v1/lessons/{id}, GET /api/v1/hardware/calibration?device_uid=..., and import with
 a song_id form field to attach a MIDI file's tracks to an existing song (e.g. a melody
 reference for an analysed recording). The built interface (ui/dist) is served at /.
 """
@@ -27,6 +27,7 @@ import subprocess
 import sys
 import uuid
 from contextlib import closing
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
@@ -66,6 +67,8 @@ class SessionIn(BaseModel):
     loop_end_sec: float | None = None
     end_sec: float | None = None  # continuous song time when the jam stopped
     playback_rate: float = 1.0
+    transpose: int = Field(0, ge=-72, le=72)  # half steps the part was moved by, when it was played in another key or octave
+    played_at: datetime | None = None  # a take made without the server arrives later; None: now
     telemetry: dict | None = None  # engine-side context (latency compensation etc.), kept with the report
 
 
@@ -142,6 +145,24 @@ def stretched_file(files: Path, audio_path: str, rate: float) -> str:
             raise HTTPException(422, f"could not stretch {src.name}: {e}")
         tmp.rename(path)
     return str(path)
+
+
+def transposed(t: Track, by: int) -> Track:
+    """The part as it was played, for scoring. Raises ValueError if a note leaves the MIDI range."""
+    if not by:
+        return t
+    d = t.model_dump()
+    for n in d["notes"]:
+        n["pitch_midi"] += by
+    for ch in d["chords"]:
+        for k in ("root", "bass"):
+            if ch[k]:
+                ch[k] = PITCHES[(PITCHES_AT[ch[k][0]] + {"#": 1, "b": -1}.get(ch[k][1:], 0) + by) % 12]
+    return Track.model_validate(d)
+
+
+PITCHES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+PITCHES_AT = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 
 
 def database(db_path: Path):
@@ -261,6 +282,8 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         try:
             if ext in UMDS:
                 doc = UMDSDocument.model_validate_json(stored.read_bytes())
+                if c.execute("SELECT 1 FROM songs WHERE song_id=?", (str(doc.song_id),)).fetchone():
+                    return {"song_id": str(doc.song_id)}  # sent again, as a phone does that missed the answer: what is here stays
                 return {"song_id": db.put_document(c, doc, None)}
             if ext in MIDI:
                 return {"song_id": db.put_document(c, document_from_midi(stored, title), None)}
@@ -313,11 +336,27 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         return out
 
     @app.get("/api/v1/songs/{song_id}")
-    def get_song(song_id: str, c=Depends(conn)):
+    def get_song(song_id: str, takes: bool = True, c=Depends(conn)):
         doc = db.get_document(c, song_id)
         if not doc:
             raise HTTPException(404, "song not found")
-        return json.loads(doc.model_dump_json())
+        d = json.loads(doc.model_dump_json())
+        if not takes:
+            d["tracks"] = [t for t in d["tracks"] if t["role"] != "user_take"]
+        return d
+
+    @app.get("/api/v1/sync")
+    def sync(c=Depends(conn)):
+        """What is here, for a phone to fetch and send what is missing. `revision` changes when the song's parts do."""
+        songs = []
+        for r in c.execute("SELECT song_id, title, audio_path, document_payload FROM songs ORDER BY created_at"):
+            h = hashlib.sha256(r["document_payload"].encode())
+            for t in c.execute("SELECT umds_payload FROM tracks WHERE song_id=? AND role != 'user_take' ORDER BY rowid", (r["song_id"],)):
+                h.update(t["umds_payload"].encode())
+            songs.append({"song_id": r["song_id"], "title": r["title"], "revision": h.hexdigest()[:16],
+                          "recording": bool(r["audio_path"]) and Path(r["audio_path"]).is_file()})
+        return {"songs": songs, "takes": [r[0] for r in c.execute("SELECT session_id FROM practice_sessions ORDER BY created_at")],
+                "jobs": active_jobs(c)}
 
     @app.get("/api/v1/songs/{song_id}/export.mid")
     def export_midi(song_id: str, tracks: str | None = None, c=Depends(conn)):
@@ -344,12 +383,26 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         return {"audio_path": guide_file(files, row["umds_payload"])}
 
     @app.get("/api/v1/songs/{song_id}/audio")
-    def song_audio(song_id: str, c=Depends(conn)):
-        """The song's recording as a file, for a computer or phone that plays it."""
+    def song_audio(song_id: str, wav: bool = False, c=Depends(conn)):
+        """The song's recording as a file, for a computer or phone that plays it. wav: 48 kHz stereo, decoded
+        as for the analysis, so that its times fit: decoders differ in how much silence they leave at the start."""
         row = c.execute("SELECT audio_path FROM songs WHERE song_id=?", (song_id,)).fetchone()
         if not row or not row["audio_path"] or not Path(row["audio_path"]).is_file():
             raise HTTPException(404, "this song has no recording" if row else "song not found")
-        return FileResponse(row["audio_path"])
+        if not wav:
+            return FileResponse(row["audio_path"])
+        path = files / f"wav_{uuid.UUID(song_id).hex}.wav"  # a song's recording never changes
+        if not path.exists():
+            tmp = path.with_suffix(f".{uuid.uuid4().hex}.part")
+            try:
+                subprocess.run(["ffmpeg", "-v", "error", "-i", row["audio_path"], "-ar", "48000", "-ac", "2", "-f", "wav", str(tmp)],
+                               check=True, capture_output=True)
+                tmp.rename(path)
+            except subprocess.CalledProcessError as e:
+                raise HTTPException(422, f"ffmpeg could not read the recording: {e.stderr.decode(errors='replace')[-200:]}")
+            finally:
+                tmp.unlink(missing_ok=True)
+        return FileResponse(path)
 
     @app.get("/api/v1/songs/{song_id}/peaks")
     def song_peaks(song_id: str, c=Depends(conn)):
@@ -416,16 +469,21 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
             raise HTTPException(422, json.loads(e.json())[:5])
         loop = (s.loop_start_sec, s.loop_end_sec) if s.loop_start_sec is not None and s.loop_end_sec else None
         ref = Track.model_validate_json(ref_row["umds_payload"])
+        at = min(s.played_at.astimezone(timezone.utc).isoformat(timespec="seconds"), db.now()) if s.played_at else db.now()
         if s.instrument == "chords":
             if s.mode != "jam_sync":
                 raise HTTPException(422, "chords are scored with the track, not self-paced")
             if not ref.chords:  # a part without its own chords is played over the song's
                 ref = next((t for t in db.get_document(c, s.song_id).tracks if t.chords and t.role != "user_take"), ref)
             try:
-                report = score_chords(ref, take, loop, s.end_sec)
+                report = score_chords(transposed(ref, s.transpose), take, loop, s.end_sec)
             except ValueError as e:
                 raise HTTPException(422, str(e))
         else:
+            try:
+                ref = transposed(ref, s.transpose)
+            except ValueError:
+                raise HTTPException(422, "moved that far, the part has notes that don't exist")
             report = score(ref, take, s.mode, s.instrument, loop, end_sec=s.end_sec)
         report["telemetry"] = s.telemetry
         summ = report["summary"]
@@ -442,7 +500,7 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
                       " report_payload, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                       (session_id, s.song_id, s.reference_track_id, take.track_id, s.mode, s.playback_rate,
                        summ["composite_score"], summ["note_accuracy"], summ["timing_ms"]["mean_abs"] or 0.0, cents,
-                       json.dumps(report), db.now()))
+                       json.dumps(report), at))
             c.execute("COMMIT")
         except BaseException as e:
             c.execute("ROLLBACK")

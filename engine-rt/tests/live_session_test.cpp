@@ -45,7 +45,8 @@ int main() {
     HandEngine eng;
     std::vector<json> said;
     const auto folder = std::filesystem::temp_directory_path() / ("f0craft-test-" + std::to_string(getpid()));
-    session::LiveSession s(eng, {.takes = folder}, [&](const std::string& m) { said.push_back(json::parse(m)); }, {});
+    session::LiveSession s(eng, {.takes = folder}, [&](const std::string& m) { said.push_back(json::parse(m)); },
+                           [](const std::string&, std::uint32_t) { return std::vector<float>(48000, 0.25f); });  // any file: half a second of it
     auto command = [&](const char* text) {
         said.clear();
         s.command(text);
@@ -94,6 +95,15 @@ int main() {
     int up = 0;
     for (std::size_t i = on + 4800; i < on + 4800 + 9600; ++i) up += x[i - 1] < 0 && x[i] >= 0;
     assert(std::abs(up - 88) <= 1);  // 0.2 s of 440 Hz
+
+    // A recording with the part beside it: the first is the file, the second can be turned down by itself.
+    assert(command(R"({"type":"command","action":"set_mix","params":{"recording":1,"part":0}})"));
+    eng.played.clear();
+    assert(command(R"({"type":"command","action":"start_jam","params":{"audio_path":"x.wav","synth":{"backing":[],"part":[[69,0.1,0.2,90]]}}})"));
+    hear(0, 60);
+    assert(command(R"({"type":"command","action":"stop_jam"})"));
+    assert(std::count_if(x.begin(), x.end(), [](float v) { return std::abs(v - 0.25f * 0.8f) < 1e-3f; }) > 9000);
+    assert(command(R"({"type":"command","action":"set_mix","params":{"recording":1,"part":1}})"));
 
     // A take with its sound: the file begins where the jam did plus the round trip, and a dropout leaves the rest in place.
     assert(command(R"({"type":"command","action":"set_calibration","params":{"round_trip_samples":960}})"));

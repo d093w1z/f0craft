@@ -129,6 +129,17 @@ class ScreensTest {
     @Test fun tools() { phone(MINE, 1.35f); val l = live(); draw("tools", l) { ToolsScreen(l) } }
     @Test fun metronome() { phone(MINE, 1.35f); val l = live(); draw("metronome", l) { MetronomeScreen(l) } }
     @Test fun setup() { phone(MINE, 1.35f); val l = live(); l.play(Kind.GUITAR, null) { null }; draw("setup", l) { SetupScreen(l) } }
+    @Test fun welcome() { phone(MINE, 1.35f); val l = live(); draw("welcome", l) { Welcome(l) } }
+    @Test fun welcomeLargest() { phone("w360dp-h592dp-xhdpi", 2f); val l = live(); draw("welcome-largest", l) { Welcome(l) } }
+    @Test fun setupWhole() { phone("w423dp-h1900dp-408dpi", 1.35f); val l = live(); l.away = "The server 192.168.1.20 isn't answering."; l.play(Kind.GUITAR, null) { null }; draw("setup-whole", l) { SetupScreen(l) } }
+    @Test fun setupConnected() {
+        phone("w423dp-h1900dp-408dpi", 1.35f)
+        RuntimeEnvironment.getApplication().getSharedPreferences("settings", 0).edit().putString("server host", "homelab").putString("server code", "a".repeat(32)).commit()
+        val l = live(); l.play(Kind.GUITAR, null) { null }
+        l.songs.show(song().item)
+        l.coming = listOf(Coming("Voice note.ogg", null), Coming("Autumn Leaves.mp3", 40)); l.elsewhere = listOf(Elsewhere("2", "Blue Bossa")); l.away = "The server homelab isn't answering."
+        draw("setup-connected", l) { androidx.compose.foundation.layout.Column { Box(Modifier.weight(0.4f)) { SongsScreen(l) }; Box(Modifier.weight(0.6f)) { SetupScreen(l) } } }
+    }
     @Test fun report() {
         phone(MINE, 1.35f)
         val notes = JSONArray()

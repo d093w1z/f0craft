@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Only for the player's own server, if they connect one (Server.kt). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-feature android:name="android.hardware.microphone" />
     <uses-feature android:name="android.software.midi" android:required="false" />
-    <!-- Nothing here uses the network. Backup off: takes are the player's own recordings. -->
+    <!-- Backup off: takes are the player's own recordings. -->
     <application android:label="F0Craft" android:icon="@mipmap/icon" android:allowBackup="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|uiMode|smallestScreenSize">
@@ -26,10 +29,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="audio/midi" />
-                <data android:mimeType="audio/mid" />
-                <data android:mimeType="audio/x-midi" />
-                <data android:mimeType="audio/sp-midi" />
+                <data android:mimeType="audio/*" />
                 <data android:mimeType="application/vnd.recordare.musicxml" />
                 <data android:mimeType="application/vnd.recordare.musicxml+xml" />
                 <data android:mimeType="application/octet-stream" />

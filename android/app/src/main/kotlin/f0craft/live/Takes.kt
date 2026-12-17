@@ -6,6 +6,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.time.OffsetDateTime
 
 class Take(val id: String, val at: Long, val kind: Kind?, val key: String, val seconds: Int, val notes: Int, val title: String, val score: Int?, val sound: File,
     val song: String = "", val how: String = "")  // of a take with a song: the song's id, and the part, instrument, speed and bars
@@ -58,6 +59,24 @@ class Takes(private val folder: File) {
         all.add(0, read(id, j))
         return true
     }
+
+    fun forServer(t: Take): JSONObject? = File(folder, "${t.id}.take.json").takeIf { it.exists() }?.let { sessionOf(JSONObject(it.readText()), t.at) }
+
+    /** A take of another device, from the server's report of it: its notes and score, but no sound. Off the main thread; [show] it on that. */
+    fun received(r: JSONObject, title: String): Take {
+        val id = r.getString("session_id")
+        val report = r.getJSONObject("report")
+        val about = report.optJSONObject("telemetry")
+        val inst = about?.optJSONObject("instrument")
+        val rate = r.optDouble("playback_rate", 1.0)
+        val how = about?.optString("how")?.ifEmpty { null } ?: listOfNotNull(Kind.entries.find { it.id == inst?.optString("kind") }?.label ?: "Computer", if (rate != 1.0) "${Math.round(rate * 100)} % speed" else null).joinToString(", ")
+        write("$id.report.json", report)
+        val j = JSONObject().put("at", OffsetDateTime.parse(r.getString("created_at")).toInstant().toEpochMilli()).put("kind", inst?.optString("kind") ?: "").put("key", inst?.optString("key") ?: "")
+            .put("seconds", 0).put("notes", report.getJSONObject("summary").let { it.getInt("matched") + it.getInt("extra") }).put("title", title).put("song", r.getString("song_id")).put("how", how).put("score", Report(report).score)
+        write(id + LIST, j)
+        return read(id, j)
+    }
+    fun show(t: Take) { if (all.none { it.id == t.id }) all.add(all.indexOfFirst { it.at < t.at }.let { if (it < 0) all.size else it }, t) }
 
     private fun write(name: String, j: JSONObject) = File(folder, name).writeWhole(j.toString().toByteArray())
 

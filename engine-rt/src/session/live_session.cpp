@@ -543,6 +543,7 @@ struct LiveSession::Impl {
                 std::size_t frames = 0;
                 // Or notes for the built-in synth, [midi, start_sec, duration_sec, velocity] in song seconds:
                 // any rate without stretching. "backing" is played like the recording, "part" like part_path.
+                // With audio_path too, the recording is the backing.
                 const json synth = params.value("synth", json(nullptr));
                 const auto notes = [&](const char* which) {
                     std::vector<audio::SynthNote> out;
@@ -557,7 +558,7 @@ struct LiveSession::Impl {
                 if (!synth.is_null()) {
                     const double d = params.value("duration_sec", 0.0);
                     if (!(d >= 0 && d / rate <= 3600)) return reply(false, "duration_sec is up to 3600");
-                    jp.stereo = audio::render_notes(notes("backing"), std::uint32_t(sr), std::size_t(d / rate * sr));
+                    jp.stereo = path.empty() ? audio::render_notes(notes("backing"), std::uint32_t(sr), std::size_t(d / rate * sr)) : load(path, std::uint32_t(sr));
                     jp.part = audio::render_notes(notes("part"), std::uint32_t(sr));
                     frames = std::max(jp.stereo.size(), jp.part.size()) / 2;
                 } else if (!path.empty()) {

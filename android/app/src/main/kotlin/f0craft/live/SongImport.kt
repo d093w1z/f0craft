@@ -25,11 +25,12 @@ private fun <T> List<T>.json() = JSONArray().also { a -> forEach { a.put(it) } }
 
 fun importSong(data: ByteArray, filename: String): JSONObject {
     val title = filename.substringBeforeLast('.').ifEmpty { "Song" }
-    return if (data.size >= 4 && String(data, 0, 4, Charsets.ISO_8859_1) == "MThd") MidiSong(data).document(title) else Score(data).document(title)
+    return (if (data.size >= 4 && String(data, 0, 4, Charsets.ISO_8859_1) == "MThd") MidiSong(data).document(title) else Score(data).document(title))
+        .put("song_id", UUID.nameUUIDFromBytes(data).toString())  // the same file is the same song, also after installing the app anew
 }
 
 private fun document(title: String, artist: String?, seconds: Double, type: String, tempo: JSONObject?, key: JSONObject?, meter: JSONObject?, tracks: List<JSONObject>) = obj(
-    "schema_version" to "1.0.0", "generator" to "f0craft-android", "song_id" to UUID.randomUUID().toString(),
+    "schema_version" to "1.0.0", "generator" to "f0craft-android", "song_id" to "",
     "metadata" to obj("title" to title, "artist" to artist, "duration_sec" to seconds, "source_type" to type, "source_uri" to null, "sample_rate" to 48000),
     "global_analysis" to obj("tempo" to tempo, "key" to key, "time_signature" to meter), "tracks" to tracks.json())
 

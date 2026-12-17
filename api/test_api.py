@@ -365,3 +365,42 @@ def test_a_take_sent_twice_is_stored_once(client):
     first, again = (api.post("/api/v1/sessions", json=body) for _ in range(2))
     assert first.status_code == 201 and first.json() == again.json() and first.json()["session_id"] == body["take_id"]
     assert len(api.get(f"/api/v1/sessions?song_id={song_id}").json()) == 1
+
+
+def test_sync_for_a_phone(client):
+    api, tmp = client
+    with SPEC_EXAMPLE.open("rb") as f:
+        song_id = api.post("/api/v1/songs/import", files={"file": ("x.f0c", f)}).json()["song_id"]
+        f.seek(0)
+        r = api.post("/api/v1/songs/import", files={"file": ("x.f0c", f)})  # its answer was lost: sent again
+    assert r.status_code == 201 and r.json()["song_id"] == song_id
+    was = api.get("/api/v1/sync").json()
+    assert [(s["song_id"], s["recording"]) for s in was["songs"]] == [(song_id, False)] and was["takes"] == was["jobs"] == []
+
+    # A take in another key is judged by the part in that key, and keeps the time it was played.
+    write_midi(tmp / "m.mid", MELODY)
+    with (tmp / "m.mid").open("rb") as f:
+        mid = api.post("/api/v1/songs/import", files={"file": ("m.mid", f)}).json()["song_id"]
+    rev = {s["song_id"]: s["revision"] for s in api.get("/api/v1/sync").json()["songs"]}
+    body = {"song_id": mid, "reference_track_id": "midi_ch1", "take_id": "6a3b9c1e-0000-4000-8000-000000000001",
+            "user_take": take([(p + 14, t) for p, t in MELODY]), "transpose": 14, "played_at": "2026-12-01T18:30:00+05:30"}
+    r = api.post("/api/v1/sessions", json=body)
+    assert r.status_code == 201 and r.json()["summary"]["matched"] == 5, r.text
+    assert api.get("/api/v1/sessions", params={"song_id": mid}).json()[0]["created_at"] == "2026-12-01T13:00:00+00:00"
+    assert api.post("/api/v1/sessions", json=body | {"transpose": 72, "take_id": None}).status_code == 422
+    now = api.get("/api/v1/sync").json()
+    assert now["takes"] == [body["take_id"]]
+    assert {s["song_id"]: s["revision"] for s in now["songs"]} == rev  # a take doesn't change the song
+    notes = api.get(f"/api/v1/songs/{mid}", params={"takes": False}).json()["tracks"]
+    assert [t["track_id"] for t in notes] == ["midi_ch1"]
+    api.patch(f"/api/v1/songs/{mid}/tracks/midi_ch1", json={"notes": notes[0]["notes"][1:]})
+    assert {s["song_id"]: s["revision"] for s in api.get("/api/v1/sync").json()["songs"]}[mid] != rev[mid]
+
+
+def test_chords_in_another_key():
+    from api.main import transposed
+    from core.schema.umds import Track
+    t = Track.model_validate({"track_id": "c", "role": "chords", "instrument": "x", "provenance": "algorithmic", "chords": [
+        {"chord_id": "a", "symbol": "Am/G", "root": "A", "quality": "min", "bass": "G", "start_sec": 0.0, "end_sec": 1.0, "confidence": 1.0, "source": "x"}]})
+    (c,) = transposed(t, 3).chords
+    assert (c.root, c.bass) == ("C", "Bb")

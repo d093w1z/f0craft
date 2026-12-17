@@ -13,6 +13,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -293,7 +295,7 @@ fun TakesScreen(live: Live) {
     if (live.takes.all.isEmpty()) return Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) { Muted("No takes yet. Press Record on the Play tab, or play along with a song.") }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp)) {
         items(live.takes.all, { it.id }) { t ->
-            ListRow(t.title.ifEmpty { name(t) }, listOfNotNull(if (t.title.isNotEmpty()) name(t) else t.kind?.label, minutes(t.seconds.toDouble())).joinToString(", "),
+            ListRow(t.title.ifEmpty { name(t) }, listOfNotNull(if (t.title.isNotEmpty()) name(t) else t.kind?.label, if (t.seconds > 0) minutes(t.seconds.toDouble()) else null).joinToString(", "),
                 t.score?.let { "$it" }, t.score?.let { "Score $it of 100" }) { open = t.id }
         }
     }
@@ -330,9 +332,10 @@ private fun TakeScreen(live: Live, t: Take, name: String, back: () -> Unit) {
         BackTitle(t.title.ifEmpty { name }, back)
         Muted(listOfNotNull(if (t.title.isNotEmpty()) name else null, t.how.ifEmpty { t.kind?.label }, if (t.notes > 0) "${t.notes} ${if (t.kind == Kind.CHORDS) "chords" else "notes"} heard" else null).joinToString(", "))
         if (t.seconds > 0) LinearProgressIndicator({ if (playing) (live.elapsed / t.seconds).toFloat().coerceIn(0f, 1f) else 0f }, Modifier.fillMaxWidth().height(6.dp), color = c.text, trackColor = c.raised, drawStopIndicator = {})
-        Act(if (playing) "■ Stop ${minutes(live.elapsed)}" else "▶ Hear it, ${minutes(t.seconds.toDouble())}", Modifier.fillMaxWidth(), live.running, c.play) { if (playing) live.stop() else live.hear(t) }
+        if (!t.sound.exists()) Muted("Played on another device. Only its notes and score are shared, not its sound.")
+        else Act(if (playing) "■ Stop ${minutes(live.elapsed)}" else "▶ Hear it, ${minutes(t.seconds.toDouble())}", Modifier.fillMaxWidth(), live.running, c.play) { if (playing) live.stop() else live.hear(t) }
         if (report != null) ReportView(report)
-        if (!playing) DeleteAct("Delete this take", "Delete this take?", "Its sound and notes are removed from this phone for good.") { live.takes.delete(t); back() }
+        if (!playing) DeleteAct("Delete this take", "Delete this take?", "Its sound and notes are removed from this phone for good." + if (live.server != null && t.song.isNotEmpty()) " Its score stays on the server." else "") { live.delete(t); back() }
     }
 }
 
@@ -496,10 +499,52 @@ fun SetupScreen(live: Live) {
             Text("High contrast", style = MaterialTheme.typography.titleLarge)
             Switch(live.highContrast, null)
         }
-        Muted("Nothing F0Craft hears leaves this phone.")
+        ServerSetup(live)
+        Muted(if (live.server == null) "Nothing F0Craft hears leaves this phone." else "The sound of your takes stays on this phone. Songs, recordings you add to be analysed, and the notes and scores of your takes of songs go to your server, and nowhere else.")
         TextButton({ licences = true }) { Text("Licences") }
     }
 }
+
+@Composable
+private fun ServerSetup(live: Live) = Column(Modifier.fillMaxWidth().padding(top = 16.dp), Arrangement.spacedBy(10.dp)) {
+    val c = LocalColours.current
+    Text("Your server", style = MaterialTheme.typography.titleLarge)
+    val s = live.server
+    if (s != null) {
+        Text("Connected to ${s.host}")
+        Muted(when {
+            live.syncing -> "Comparing songs and takes."
+            live.away != null -> "${live.away} Everything on this phone works as always, and is sent when the server can be used."
+            live.recordingsWait -> "Songs and takes are up to date. Recordings are fetched on Wi-Fi."
+            else -> "Songs and takes are up to date."
+        })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Act("Compare now", Modifier.weight(1f), !live.syncing) { live.syncNow() }
+            Act("Disconnect", Modifier.weight(1f)) { live.disconnect() }
+        }
+        return@Column
+    }
+    Muted("Optional. With F0Craft's server on a computer of yours, songs and takes are shared with it, and it finds the notes and chords in recordings.")
+    var address by rememberSaveable { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
+    OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Address, such as 192.168.1.20") }, singleLine = true,
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
+    OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth(), label = { Text("Code, from ./f0craft code on it") }, maxLines = 2,
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password))
+    live.away?.let { Text(it, color = c.error) }
+    Act(if (live.connecting) "Connecting" else "Connect", Modifier.fillMaxWidth(), !live.connecting && address.isNotBlank() && code.isNotBlank()) { live.connect(address, code) }
+}
+
+/** Once, the first time: what is optional can be had later. */
+@Composable
+fun Welcome(live: Live) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
+    Text("How will you use F0Craft?", style = MaterialTheme.typography.titleLarge)
+    Act("Just play", Modifier.fillMaxWidth().height(60.dp), fill = LocalColours.current.play) { live.welcome() }
+    Muted("Tuner, metronome, takes, and playing along with MIDI files and scores. Nothing else is needed.")
+    Act("Use my server too", Modifier.fillMaxWidth().height(60.dp)) { live.welcome(); live.tab = Tab.SETUP }
+    Muted("Shares songs and takes with your computer, and analyses recordings. It needs F0Craft's server on a computer of yours. You can do this later in Setup.")
+}
+
 private const val GATE = -45.0  // PitchConfig::gate_dbfs
 
 @Composable

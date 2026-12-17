@@ -23,7 +23,7 @@ from pathlib import Path
 from api import db
 from api.login import connection, data_dir
 
-MADE_AGAIN = ("stretch_", "guide_", "peaks_")
+MADE_AGAIN = ("stretch_", "guide_", "peaks_", "wav_")
 KEPT = {"songs": "songs", "practice_sessions": "takes", "lessons": "lessons", "hardware_profiles": "calibrations"}
 
 

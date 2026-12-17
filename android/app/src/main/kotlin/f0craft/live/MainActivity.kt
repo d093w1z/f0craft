@@ -60,8 +60,8 @@ class MainActivity : ComponentActivity() {
         if (uri?.scheme == "content") live.import(uri)  // never a file: path, which could name one of the app's own
     }
 
-    override fun onStart() { super.onStart(); allowed = live.allowed; live.open() }
-    override fun onStop() { live.close(); super.onStop() }
+    override fun onStart() { super.onStart(); allowed = live.allowed; live.open(); live.watch(true) }
+    override fun onStop() { live.watch(false); live.close(); super.onStop() }
 }
 
 enum class Tab(val label: String) { PLAY("Play"), SONGS("Songs"), TAKES("Takes"), TOOLS("Tools"), SETUP("Setup") }
@@ -74,6 +74,7 @@ fun App(live: Live, allowed: Boolean, ask: () -> Unit) {
     Column(Modifier.fillMaxSize().background(c.app).safeDrawingPadding()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (!allowed) Permission(ask)
+            else if (!live.welcomed && live.server == null) Welcome(live)
             else when (tab) {
                 Tab.PLAY -> PlayScreen(live)
                 Tab.TAKES -> TakesScreen(live)
@@ -83,7 +84,7 @@ fun App(live: Live, allowed: Boolean, ask: () -> Unit) {
             }
         }
         // While a song plays its notes have the whole screen, and no tab can be hit by accident.
-        if (live.doing == Live.SONG && tab == Tab.SONGS) return@Column
+        if (live.doing == Live.SONG && tab == Tab.SONGS || allowed && !live.welcomed && live.server == null) return@Column
         live.problem?.let { Text(it, Modifier.fillMaxWidth().background(c.panel).padding(16.dp, 10.dp), color = c.error) }
         Row(Modifier.fillMaxWidth().background(c.panel).selectableGroup()) {
             for (t in Tab.entries) {

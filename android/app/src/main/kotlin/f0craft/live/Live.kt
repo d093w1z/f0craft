@@ -11,6 +11,7 @@ import android.media.midi.MidiDeviceInfo
 import android.media.midi.MidiManager
 import android.os.Handler
 import android.os.Looper
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.OpenableColumns
@@ -29,6 +30,11 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+
+private val RECORDINGS = mapOf("wav" to "audio/x-wav", "flac" to "audio/flac", "mp3" to "audio/mpeg", "ogg" to "audio/ogg", "m4a" to "audio/mp4", "aac" to "audio/aac", "opus" to "audio/opus")  // what api/main.py takes
+internal fun isRecording(name: String, type: String?) = name.substringAfterLast('.', "").lowercase() in RECORDINGS ||
+    type != null && type.startsWith("audio/") && "mid" !in type && name.substringAfterLast('.', "").lowercase() !in setOf("mid", "midi", "kar")
+internal fun ending(type: String?) = "." + (RECORDINGS.entries.find { it.value == type }?.key ?: if (type?.contains("wav") == true) "wav" else if (type?.contains("flac") == true) "flac" else "mp3")  // ffmpeg looks inside anyway
 
 class Harp(val hole: Int, val draw: Boolean, val bend: Int, val unsure: Boolean)
 
@@ -74,6 +80,15 @@ class Live(private val app: Context) {
     var countIn by mutableStateOf(0); private set               // beats left before the song starts
     var report by mutableStateOf<Report?>(null)                 // of the take that has just ended
     var importing by mutableStateOf(false); private set
+    // The player's own server, if they have one (Sync.kt).
+    var server by mutableStateOf(settings.getString("server host", null)?.let { Server(it, settings.getInt("server port", 8000), settings.getString("server code", "")!!) }); private set
+    var syncing by mutableStateOf(false); private set
+    var away by mutableStateOf<String?>(null); internal set     // why the server can't be used now
+    var connecting by mutableStateOf(false); private set
+    var coming by mutableStateOf(emptyList<Coming>()); internal set
+    var elsewhere by mutableStateOf(emptyList<Elsewhere>()); internal set
+    var recordingsWait by mutableStateOf(false); private set    // for a connection that doesn't cost
+    var welcomed by mutableStateOf(settings.getBoolean("welcomed", false)); private set
     var speaker by mutableStateOf(false); internal set          // sound comes from the phone itself
     val takes = Takes(File(app.filesDir, "library/takes"))
     val songs = Songs(File(app.filesDir, "library/songs"))
@@ -82,6 +97,7 @@ class Live(private val app: Context) {
     var outputName by mutableStateOf(""); private set
     var bluetooth by mutableStateOf(false); private set
     val keyboards = mutableStateListOf<MidiDeviceInfo>()
+    private val sync = Sync(songs, takes, File(app.filesDir, "library/outbox")) { main.post(it) }
 
     // --- what the player chose ---
     private var kindNow by mutableStateOf(Kind.entries.find { it.id == settings.getString("kind", null) } ?: Kind.GUITAR)
@@ -221,7 +237,7 @@ class Live(private val app: Context) {
         if (kind == Kind.HARMONICA) for (n in part.notes) harpSpot(n.pitch, key)?.let {
             expected.put(JSONObject().put("start_sec", n.start).put("end_sec", n.start + n.dur).put("hole", it.hole).put("breath", if (it.draw) "draw" else "blow").put("bend", it.bend))
         }
-        start(SONG, JSONObject().put("synth", JSONObject().put("backing", notes((song.parts - p.part).map { it.moved(p.steps) })).put("part", notes(listOf(part)))).put("duration_sec", song.end)
+        start(SONG, JSONObject().apply { if (p.recorded) put("audio_path", song.recording!!.path) }.put("synth", JSONObject().put("backing", notes(if (p.recorded) emptyList() else (song.parts - p.part).map { it.moved(p.steps) })).put("part", notes(listOf(part)))).put("duration_sec", song.end)
             .put("loop_start_sec", p.start).put("loop_end_sec", p.end).put("loop", p.loop).put("playback_rate", p.speed.toDouble()).put("expected", expected)
             .put("bpm", song.bpm).put("beats_per_bar", song.beats).put("beat_offset_sec", song.bars[0].start).put("metronome_enabled", p.click && song.steady).put("count_in", song.bpm > 0)
             .put("record", !listen).put("record_sound", !listen).put("tag", JSONObject().put("kind", SONG).put("song_id", song.item.id).put("track_id", part.id).put("title", song.item.title)
@@ -238,6 +254,7 @@ class Live(private val app: Context) {
         val part = song.parts.find { it.id == tag.getString("track_id") }?.moved(tag.optInt("steps") + 12 * tag.optInt("octave")) ?: return
         val how = Kind.entries.find { it.id == m.getJSONObject("instrument").getString("kind") }
         val take = m.getJSONObject("takes").optJSONObject(if (how == Kind.KEYBOARD) "midi" else "audio") ?: run { problem = "Nothing was heard, so there is no score."; return }
+        if (song.chordsOnly && how != Kind.CHORDS) { problem = "The take is saved. This song has only its chords: choose Chords under You play to be scored."; return }
         val ref = if (how == Kind.CHORDS) song.chordTrack?.let { movedChords(it, tag.optInt("steps")) } ?: run { problem = "This song has no chords to compare with."; return } else part.json
         val jam = m.getJSONObject("jam")
         val job = JSONObject().put("ref", ref).put("take", take).put("instrument", when (how) { Kind.KEYBOARD -> "midi"; Kind.CHORDS -> "chords"; else -> "audio" })
@@ -246,15 +263,32 @@ class Live(private val app: Context) {
             val r = Engine.score(job)
             main.post {
                 if (r.has("error")) problem = "The take is saved, but it could not be scored: ${r.getString("error")}."
-                else try { takes.addReport(m.getString("take_id"), r); report = Report(r) } catch (e: IOException) { problem = "The score could not be saved. Is the phone's storage full?" }
+                else try { takes.addReport(m.getString("take_id"), r); report = Report(r); syncNow() } catch (e: IOException) { problem = "The score could not be saved. Is the phone's storage full?" }
             }
         }
     }
 
     /** A file the player chose: opened once it is read, unless a song is playing by then. */
-    fun import(uri: Uri) = import({ if (doing != SONG) { report = null; practice = Practice(songs.open(it), kind); tab = Tab.SONGS } }) {
-        val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Song"
-        (app.contentResolver.openInputStream(uri) ?: throw IOException("nothing to read")).use { it.readSong() to name }
+    fun import(uri: Uri) {
+        importing = true; problem = null
+        thread {  // the other app answers these, and can be slow
+            val found = runCatching {
+                val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Song"
+                val open = { app.contentResolver.openInputStream(uri) ?: throw IOException("nothing to read") }
+                if (!isRecording(name, app.contentResolver.getType(uri))) return@runCatching name to open
+                if (server == null) throw Unreadable("F0Craft's server finds the notes and chords in recordings. Connect yours in Setup, or add a MIDI file or a MusicXML score.")
+                // The server tells by the name's ending what it gets; some apps leave that out.
+                open().use { sync.send(if (isRecording(name, null)) name else name + ending(app.contentResolver.getType(uri)), it) }
+                null
+            }
+            main.post {
+                found.onFailure { importing = false; Log.w("F0Craft", "file not read", it); problem = if (it is Unreadable) it.message else "The file could not be read." }
+                    .onSuccess { f ->
+                        if (f == null) { importing = false; tab = Tab.SONGS; practice = practice?.takeIf { doing == SONG }; coming = waitingNow(); syncNow() }
+                        else import({ if (doing != SONG) { report = null; practice = Practice(songs.open(it), kind); tab = Tab.SONGS }; syncNow() }) { f.second().use { it.readSong() } to f.first }
+                    }
+            }
+        }
     }
     /** [read] gives the file and its name; it runs off the main thread. */
     private fun import(added: (SongItem) -> Unit, read: () -> Pair<ByteArray, String>) {
@@ -276,6 +310,66 @@ class Live(private val app: Context) {
             import({}) { app.assets.open("ode-to-joy.musicxml").use { it.readBytes() } to "Ode to Joy" }
         }
     }
+
+    // --- the player's server ---
+
+    private fun waitingNow() = sync.waiting().map { Coming(it.name, null) }
+
+    fun connect(address: String, code: String) {
+        val s = try { Server.of(address, code) } catch (e: Unreadable) { away = e.message; return }
+        connecting = true; away = null
+        thread {
+            val r = runCatching { s.get("/sync") }
+            main.post {
+                connecting = false
+                r.onFailure { away = if (it is IOException) it.message else "The server gave an answer F0Craft doesn't know. Are both up to date?" }.onSuccess {
+                    settings.edit().putString("server host", s.host).putInt("server port", s.port).putString("server code", s.code).putStringSet("removed", emptySet()).apply()
+                    server = s
+                    syncNow()
+                }
+            }
+        }
+    }
+    fun disconnect() {
+        settings.edit().remove("server host").remove("server port").remove("server code").apply()
+        server = null; away = null; elsewhere = emptyList(); coming = emptyList(); recordingsWait = false
+    }
+    fun welcome() { settings.edit().putBoolean("welcomed", true).apply(); welcomed = true }
+
+    private val removed get() = settings.getStringSet("removed", emptySet())!!
+    private fun remove(id: String, gone: Boolean) = settings.edit().putStringSet("removed", if (gone) removed + id else removed - id).apply()
+    /** From this phone only: what the server has stays there, and isn't fetched again unless it is asked for. */
+    fun delete(s: SongItem) { if (server != null) { remove(s.id, true); elsewhere = elsewhere + Elsewhere(s.id, s.title) }; songs.delete(s) }
+    fun delete(t: Take) { if (server != null) remove(t.id, true); takes.delete(t) }
+    fun fetch(e: Elsewhere) { remove(e.id, false); elsewhere = elsewhere - e; syncNow() }
+
+    private val next = Runnable { syncNow() }
+    private var again = false
+    /** Compares with the server, and again every so often while the app is open. Not while something plays or records: that needs the phone. */
+    fun syncNow() {
+        main.removeCallbacks(next)
+        val s = server ?: return
+        if (!watching) return
+        if (syncing) { again = true; return }
+        if (doing.isNotEmpty()) { main.postDelayed(next, 5000); return }
+        syncing = true
+        val free = !app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+        val gone = removed.toSet()
+        thread(priority = Thread.MIN_PRIORITY) {
+            val r = runCatching { sync.run(s, gone, free) { if (doing.isNotEmpty() || server !== s) throw Paused() } }
+            main.post {
+                syncing = false
+                if (server !== s) { if (server != null) syncNow(); return@post }
+                r.onSuccess { away = null; coming = it.coming; elsewhere = it.elsewhere.filter { e -> e.id in removed }; recordingsWait = it.recordingsWait; it.failed?.let { f -> problem = f } }
+                    .onFailure { if (it !is Paused) { Log.w("F0Craft", "not synced", it); away = if (it is Away) it.message else "The server gave an answer F0Craft doesn't know. Are both up to date?" }; coming = waitingNow() }
+                if (again) { again = false; syncNow() } else main.postDelayed(next, if (r.isFailure) 20_000 else if (coming.isNotEmpty()) 3_000 else 60_000)
+            }
+        }
+    }
+    private class Paused : Exception()
+    private var watching = false
+    /** While the app is on screen. */
+    fun watch(on: Boolean) { watching = on; if (on) syncNow() else main.removeCallbacks(next) }
 
     // --- delay ---
 
