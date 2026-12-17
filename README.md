@@ -3,7 +3,7 @@
 Learn and practise music with your own instrument: guitar, voice, piano, harmonica and others, through
 a microphone or a MIDI keyboard. F0Craft shows your pitch or chords as you play, plays songs to play
 along with at any speed from half to 1.25x, scores your takes and makes exercises from what went
-wrong. Everything runs on your own computer.
+wrong. Everything runs on your own computer, or on it and a server of yours.
 
 ## Install
 
@@ -58,6 +58,61 @@ F0Craft runs; stop it before you restore.
     ./f0craft backup                  # to your home folder, or name a file
     ./f0craft restore BACKUP.zip      # what it replaces is kept beside it
 
+## Library on a server
+
+Songs, takes and the analysis of recordings can be on a computer that is always on, while you play on
+this one. If the server is off, you can still play the songs you opened before; your takes are kept and
+scored when it is back.
+
+**1. On the server** (Debian, Ubuntu or Arch; no sound card needed). Install
+[uv](https://docs.astral.sh/uv/getting-started/installation/) and, on Debian and Ubuntu:
+
+    sudo apt install git g++ ffmpeg rubberband-cli openssl
+
+Get F0Craft as above, then start it and leave it running:
+
+    ./f0craft serve
+
+In a second terminal there, show the code your computers connect with. Keep it secret: it is the login.
+
+    ./f0craft code
+
+**2. Move your library, if you have one.** On your computer, with F0Craft running or not:
+
+    ./f0craft backup library.zip
+
+Copy the file to the server, stop `serve` there, run `./f0craft restore library.zip`, and start it again.
+
+**3. On your computer,** with F0Craft stopped. It asks for the code:
+
+    ./f0craft connect SERVER        # its name or address; SERVER:PORT if not 8000
+    ./f0craft
+
+From then on, make backups on the server. `./f0craft disconnect` goes back to the library on your computer,
+which is left as it was.
+
+- **Analysis:** `./f0craft setup --server --analysis` on the server adds it (see Optional, above).
+- **Tutor:** it uses Ollama on the server. To use another computer's, set
+  `F0CRAFT_OLLAMA_URL=http://COMPUTER:11434` before `serve`; Ollama must accept connections from it.
+- **From outside your home:** use a VPN such as WireGuard. Don't open the port to the internet.
+
+To start it with the server, save this as `/etc/systemd/system/f0craft.service`, with your user name and
+folder, and run `sudo systemctl enable --now f0craft`:
+
+    [Unit]
+    Description=F0Craft library
+    Wants=network-online.target
+    After=network-online.target
+
+    [Service]
+    User=YOU
+    Environment=PATH=/home/YOU/.local/bin:/usr/local/bin:/usr/bin:/bin
+    ExecStart=/home/YOU/f0craft/f0craft serve
+    Restart=on-failure
+
+    [Install]
+    WantedBy=multi-user.target
+
 ## If something is wrong
 
 | You see | Do this |
@@ -66,6 +121,8 @@ F0Craft runs; stop it before you restore.
 | `port 8000 is in use` | It is already running: open <http://127.0.0.1:8000>, or stop the other one |
 | No sound, or "No microphone connected" | Choose the devices in **Setup**; check that PipeWire runs: `systemctl --user status pipewire` |
 | You unplugged the microphone or keyboard | Plug it back in: it is used again within a second or two, also in the middle of a song |
+| "The server ... isn't answering" | Check that it is on and `./f0craft serve` runs there. The page carries on by itself |
+| "... isn't the server this computer was connected to" | It was set up again: run `./f0craft code` there and `./f0craft connect` here |
 | "The take is kept" | Nothing is lost: it is scored when F0Craft runs again |
 | Notes count as late although they weren't | Calibrate again in **Setup**: each pair of microphone and output has its own delay |
 

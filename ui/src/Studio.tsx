@@ -1,7 +1,7 @@
 // The studio (spec §6.1.2-4): transport across the top, the song browser on the left, the
 // arrangement in the middle, and a dock with takes, the coach and progress along the bottom.
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { api, API_URL, ApiError, type Drill, type Job, type Lesson, type Report, type SessionRow, type Song } from './api'
+import { api, API_URL, ApiError, serverAway, type Drill, type Job, type Lesson, type Report, type SessionRow, type Song } from './api'
 import type { Instrument, Panel, Readout, StudioPart } from './App'
 import Arrangement, { type Beat, type Loop, type PartTrack } from './Arrangement'
 import ImportDoc, { importProgress, importStatus, type Import } from './ImportDoc'
@@ -53,6 +53,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
 }) {
   const [songs, setSongs] = useState<Song[] | null>(null)
   const [apiError, setApiError] = useState('')
+  const [away, setAway] = useState('')  // why the server's library is shown from copies
   const [songId, setSongId] = useState(() => localStorage.getItem('f0craft.song') ?? '')
   const [trackId, setTrackId] = useState('')
   const [mode, setMode] = useState<'jam_sync' | 'dtw_practice'>('jam_sync')
@@ -98,14 +99,15 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     api<Song[]>('/songs').then((list) => {
       setSongs(list)
       setApiError('')
+      setAway(serverAway)
       if (select) setSongId(select)
-    }, () => setApiError('The library is not running. Start F0Craft with ./f0craft; this page then carries on.'))
+    }, (e) => setApiError(e instanceof ApiError ? e.message : 'The library is not running. Start F0Craft with ./f0craft; this page then carries on.'))
   useEffect(() => { load() }, [])
   useEffect(() => {  // it was stopped or is still starting: look again until it is there
-    if (!apiError) return
+    if (!apiError && !away) return
     const t = window.setInterval(() => load(), 3000)
     return () => window.clearInterval(t)
-  }, [apiError])
+  }, [apiError, away])
 
   const loadHistory = (id = songId) =>
     id ? api<SessionRow[]>(`/sessions?song_id=${id}`).then(setHistory, () => {}) : setHistory([])
@@ -190,7 +192,8 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
         saved(true)
         return show('failed', `Scoring failed: ${e.message}`)
       }
-      show('scoring', status ? 'The library reported an error. The take is kept; trying again…'
+      show('scoring', status === 503 ? `${e.message} The take is kept and will be scored when the server can be used.`
+        : status ? 'The library reported an error. The take is kept; trying again…'
         : 'The library is not running. The take is kept and will be scored when it is back.')
       window.setTimeout(store, 4000)
     })
@@ -257,14 +260,14 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     } catch (e) {
       return failed('Could not make the guide track', e)
     }
-    if (speed !== 1) {
-      setPreparing(`Preparing the song at ${Math.round(speed * 100)}%…`)
+    if (speed !== 1 || song.audio_path) {  // at full speed too: it fetches a recording that is on a server
+      setPreparing(speed === 1 ? 'Getting the recording…' : `Preparing the song at ${Math.round(speed * 100)}%…`)
       const stretched = (p: string) => p ? api<{ audio_path: string }>('/stretch', { method: 'POST', json: { audio_path: p, rate: speed }, signal: ac.signal })
         .then((r) => r.audio_path) : Promise.resolve('')
       try {
         [path, partPath] = await Promise.all([stretched(path), stretched(partPath)])
       } catch (e) {
-        return failed('Could not change the speed', e)
+        return failed(speed === 1 ? 'Could not get the recording' : 'Could not change the speed', e)
       } finally {
         setPreparing('')
       }
@@ -448,6 +451,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
               title={browserOpen ? 'Hide the song list' : 'Show the song list'}>{browserOpen ? '‹' : '›'}</button>
           </div>
           {browserOpen && <>
+            {away && !apiError && <p className="error pad" role="status">{away} You can play the songs opened before; takes are kept and scored later.</p>}
             {apiError ? <p className="error pad">{apiError}</p> : (
               <ul className="songs">
                 {imports.map((i) => (

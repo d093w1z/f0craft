@@ -10,14 +10,19 @@ usage() {
 usage: ./f0craft [command]
 
   start [engine options]   build what changed, start everything and open the browser (default)
-  setup [--analysis]       build only; --analysis adds stems, notes and better chords for
+  setup [--server] [--analysis]
+                           build only, or only what serve needs; --analysis adds stems, notes and better chords for
                            recordings (a 7 GB download)
+  serve                    keep the library for your other computers: on a server, instead of start
+  code                     on the server: the code that connects a computer to it
+  connect HOST[:PORT]      use the library on that server; disconnect goes back to this computer's
   test                     the engine, API and interface tests
   backup [file.zip]        save every song, take, lesson and calibration
   restore file.zip         bring a backup back; the data it replaces is kept beside it
 
 Settings, as environment variables:
   F0CRAFT_DATA          where your data is        (~/.local/share/f0craft)
+  F0CRAFT_CONFIG        the login to the server   (~/.config/f0craft)
   F0CRAFT_API_PORT      the interface and API     (8000)
   F0CRAFT_ENGINE_PORT   the engine                (9001)
   F0CRAFT_NO_BROWSER=1  don't open the browser
@@ -27,23 +32,27 @@ T
 die() { echo "f0craft: $*" >&2; exit 1; }
 
 check_tools() {
-    local missing=()
-    for c in uv node npm g++ pkg-config ffmpeg rubberband; do command -v "$c" >/dev/null || missing+=("$c"); done
-    if command -v pkg-config >/dev/null; then
+    local missing=() tools=(uv node npm g++ pkg-config ffmpeg rubberband)
+    [[ ${1:-} != --server ]] || tools=(uv g++ ffmpeg rubberband openssl)
+    for c in "${tools[@]}"; do command -v "$c" >/dev/null || missing+=("$c"); done
+    if [[ ${1:-} != --server ]] && command -v pkg-config >/dev/null; then
         for m in aubio jack alsa; do pkg-config --exists "$m" || missing+=("$m (library)"); done
     fi
     ((${#missing[@]} == 0)) || die "missing: $(IFS=,; echo "${missing[*]}"). README.md lists the packages to install."
 }
 
 setup() {
-    check_tools
+    local server=
+    if [[ ${1:-} == --server ]]; then server=$1; shift; fi
+    check_tools $server
     if [[ -d .venv ]]; then uv sync --quiet; else uv sync; fi  # the first time is a long download: show it
+    if [[ ${1:-} == --analysis ]]; then analysis; fi
+    [[ -z $server ]] || return 0
     cmake -S . -B build -G Ninja >/dev/null
     ninja -C build --quiet
     # npm ci deletes node_modules first: only when the lock file has changed
     [[ ui/node_modules/.package-lock.json -nt ui/package-lock.json ]] || (cd ui && npm ci --no-audit --no-fund && touch node_modules/.package-lock.json)
     (cd ui && npm run --silent build -- --logLevel warn)
-    if [[ ${1:-} == --analysis ]]; then analysis; fi
 }
 
 analysis() {
@@ -78,6 +87,7 @@ start() {
     "${jack[@]}" build/engine-rt/f0craft-rt --port "$ENGINE_PORT" \
         --takes "${F0CRAFT_DATA:-$HOME/.local/share/f0craft}/takes-waiting" "$@" & pids+=($!)
     F0CRAFT_API_PORT=$API_PORT python -m api.main & pids+=($!)
+    [[ ! -f ${F0CRAFT_CONFIG:-$HOME/.config/f0craft}/connection.json ]] || echo "The library is on your server (./f0craft disconnect: use this computer's)."
     for _ in {1..150}; do
         kill -0 "${pids[@]}" 2>/dev/null || break
         if listening "$API_PORT" && listening "$ENGINE_PORT"; then
@@ -94,6 +104,13 @@ start() {
     die "the engine or the API stopped, so the other was stopped too. The reason is above."
 }
 
+serve() {
+    ! listening "$API_PORT" || die "port $API_PORT is in use. F0Craft may already be running."
+    setup --server
+    echo "Connect a computer with: ./f0craft connect THIS_SERVER:$API_PORT  (the code: ./f0craft code)"
+    F0CRAFT_API_PORT=$API_PORT exec python -m api.main --serve
+}
+
 run_tests() {
     setup
     ctest --test-dir build --output-on-failure
@@ -105,6 +122,8 @@ cmd=${1:-start}; shift || true
 case $cmd in
     start) start "$@" ;;
     setup) setup "$@"; echo "Ready: ./f0craft starts it." ;;
+    serve) serve ;;
+    code|connect|disconnect) [[ -x .venv/bin/python ]] || uv sync --quiet; exec .venv/bin/python -m api.login "$cmd" "$@" ;;
     test) run_tests ;;
     backup|restore) [[ -x .venv/bin/python ]] || uv sync --quiet; exec .venv/bin/python -m api.backup "$cmd" "$@" ;;
     help|-h|--help) usage ;;

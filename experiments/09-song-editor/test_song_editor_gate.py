@@ -60,7 +60,7 @@ def measure() -> dict:
     res: dict = {}
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        c = TestClient(create_app(tmp / "data", tutor=scripted_tutor))
+        c = TestClient(create_app(tmp / "data", tutor=scripted_tutor), base_url="http://localhost")
         _, mid, _ = make_song(tmp)
         with mid.open("rb") as f:
             song = c.post("/api/v1/songs/import", files={"file": ("tune.mid", f)}).json()["song_id"]

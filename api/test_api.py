@@ -27,7 +27,7 @@ def fake_tutor(doc, reference, report, inst, difficulty, track_prefix):
 
 @pytest.fixture
 def client(tmp_path):
-    return TestClient(create_app(tmp_path, tutor=fake_tutor)), tmp_path
+    return TestClient(create_app(tmp_path, tutor=fake_tutor), base_url="http://localhost"), tmp_path
 
 
 def write_midi(path: Path, notes: list[tuple[int, float]], bpm: float = 120):
@@ -225,7 +225,7 @@ def test_a_restart_fails_unfinished_imports(client):
     with sqlite3.connect(tmp / "f0craft.sqlite") as c:
         c.execute("INSERT INTO import_jobs (job_id, filename, state, created_at) VALUES ('j', 'a.mp3', 'running', 'x')")
     assert [j["job_id"] for j in api.get("/api/v1/jobs").json()] == ["j"]
-    restarted = TestClient(create_app(tmp, tutor=fake_tutor))
+    restarted = TestClient(create_app(tmp, tutor=fake_tutor), base_url="http://localhost")
     assert restarted.get("/api/v1/jobs/j").json()["error"].startswith("Interrupted")
     assert restarted.get("/api/v1/jobs").json() == []
 

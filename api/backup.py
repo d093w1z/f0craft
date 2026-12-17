@@ -21,13 +21,10 @@ from datetime import datetime
 from pathlib import Path
 
 from api import db
+from api.login import connection, data_dir
 
 MADE_AGAIN = ("stretch_", "guide_", "peaks_")
 KEPT = {"songs": "songs", "practice_sessions": "takes", "lessons": "lessons", "hardware_profiles": "calibrations"}
-
-
-def data_dir() -> Path:
-    return Path(os.environ.get("F0CRAFT_DATA", "~/.local/share/f0craft")).expanduser().absolute()
 
 
 def stamp() -> str:
@@ -110,6 +107,8 @@ def main() -> None:
     sub.add_parser("restore").add_argument("file", type=Path)
     a = p.parse_args()
     try:
+        if server := connection():  # else this would save the old library, and seem to have saved the one in use
+            raise ValueError(f"this computer's library is on {server.host}: run it there, or ./f0craft disconnect first.")
         if a.cmd == "backup":
             got, before = backup(data_dir(), a.file), None
             print(f"Saved to {a.file} ({a.file.stat().st_size / 1e6:.0f} MB)")

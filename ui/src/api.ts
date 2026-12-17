@@ -7,11 +7,16 @@ export class ApiError extends Error {
   constructor(message: string, status: number) { super(message); this.status = status }
 }
 
+// Why the server the library is on can't be used, when what was asked for came from the copies on this
+// computer; '' when all is well.
+export let serverAway = ''
+
 export async function api<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const { json, ...rest } = init ?? {}
   const res = await fetch(API_URL + path, json === undefined ? rest
     : { ...rest, body: JSON.stringify(json), headers: { 'Content-Type': 'application/json' } })
   const body = await res.json().catch(() => null)
+  serverAway = res.headers.get('X-F0Craft-Away') ?? ''
   if (!res.ok) {
     const detail = body?.detail
     throw new ApiError(typeof detail === 'string' ? detail : `${res.status} ${res.statusText}`, res.status)

@@ -1,11 +1,14 @@
 """f0craft-api (spec §4.2): library, sessions, scoring, tutor, calibration over f0craft.sqlite.
 
     python -m api.main            # http://127.0.0.1:8000, data in $F0CRAFT_DATA (~/.local/share/f0craft)
+    python -m api.main --serve    # for other computers: https on every address, with a login (api/login.py)
+
+On a computer connected to such a server, the first form runs api/relay.py instead.
 
 Additions to the spec's endpoint table, needed by the practice loop:
 GET /api/v1/songs (library), GET /api/v1/jobs (imports being analysed),
 GET /api/v1/jobs/{id} (audio analysis progress), POST /api/v1/jobs/{id}/cancel, GET /api/v1/songs/{id}/export.mid,
-GET /api/v1/lessons/{id}, GET /api/v1/hardware/calibration?device_uid=..., and import with
+GET /api/v1/songs/{id}/audio (the recording), GET /api/v1/lessons/{id}, GET /api/v1/hardware/calibration?device_uid=..., and import with
 a song_id form field to attach a MIDI file's tracks to an existing song (e.g. a melody
 reference for an analysed recording). The built interface (ui/dist) is served at /.
 """
@@ -17,9 +20,11 @@ import io
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
+import sys
 import uuid
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
@@ -27,12 +32,14 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from api import db
+from api.login import connection, data_dir as default_data_dir, server_login
 from core import instruments, progress, render, stretch
 from core.midi_file import document_from_midi, midi_from_document, tracks_from_midi
 from core.musicxml_file import document_from_musicxml
@@ -82,8 +89,94 @@ class CalibrationIn(BaseModel):
     input_latency_offset_ms: float = Field(gt=0)  # the calibrated round trip
 
 
-def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
-    data = Path(data_dir or os.environ.get("F0CRAFT_DATA", "~/.local/share/f0craft")).expanduser()
+def only_this_computer(app: FastAPI) -> None:
+    """Without a login, only pages served from this computer may use the API: not a site that is open in
+    the browser and posts to localhost, nor one whose name has been pointed at 127.0.0.1."""
+    here = re.compile(r"(https?://)?(localhost|127\.0\.0\.1)(:\d+)?")
+
+    @app.middleware("http")
+    async def check(request: Request, call_next):
+        for name in ("host", "origin"):
+            if (v := request.headers.get(name)) and not here.fullmatch(v):
+                return JSONResponse({"detail": f"{name} {v} is not this computer"}, 403)
+        return await call_next(request)
+
+    app.add_middleware(CORSMiddleware, allow_origin_regex=here.pattern, allow_methods=["*"], allow_headers=["*"],
+                       expose_headers=["X-F0Craft-Away"])
+
+
+def serve_page(app: FastAPI) -> None:
+    if UI.is_dir():  # call it last: every route before it goes first
+        app.mount("/", StaticFiles(directory=UI, html=True))
+
+
+def guide_file(files: Path, payload: str) -> str:
+    """A WAV of the part (a track's JSON) played by a plain synth; made once per content."""
+    path = files / f"guide_{hashlib.sha256(payload.encode()).hexdigest()[:16]}.wav"
+    if not path.exists():
+        track = Track.model_validate_json(payload)
+        if not track.notes:
+            raise HTTPException(422, "this part has no notes")
+        tmp = path.with_suffix(".part")
+        render.write_wav(tmp, render.render(track))
+        tmp.rename(path)  # never serve a half-written file
+    return str(path)
+
+
+def stretched_file(files: Path, audio_path: str, rate: float) -> str:
+    """The audio at another tempo, pitch kept; made once per file and rate."""
+    if rate == 1.0:
+        return audio_path
+    src = Path(audio_path)
+    if not src.is_file():
+        raise HTTPException(404, f"no audio file at {audio_path}")
+    st = src.stat()
+    tag = hashlib.sha256(f"{src.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+    path = files / f"stretch_{tag}_{rate:.2f}.wav"
+    if not path.exists():
+        tmp = path.with_suffix(".part")
+        try:
+            stretch.stretch(src, tmp, rate)
+        except Exception as e:
+            tmp.unlink(missing_ok=True)
+            raise HTTPException(422, f"could not stretch {src.name}: {e}")
+        tmp.rename(path)
+    return str(path)
+
+
+def database(db_path: Path):
+    """The dependency that gives an endpoint its connection."""
+    def conn():
+        c = db.connect(db_path)
+        try:
+            yield c
+        finally:
+            c.close()
+    return conn
+
+
+def calibration_routes(app: FastAPI, db_path: Path) -> None:
+    conn = database(db_path)
+
+    @app.put("/api/v1/hardware/calibration")
+    def put_calibration(cal: CalibrationIn, c=Depends(conn)):
+        c.execute("INSERT INTO hardware_profiles VALUES (?,?,?,?,?,?) ON CONFLICT (device_uid) DO UPDATE SET"
+                  " device_name=excluded.device_name, sample_rate=excluded.sample_rate, buffer_size=excluded.buffer_size,"
+                  " input_latency_offset_ms=excluded.input_latency_offset_ms, calibrated_at=excluded.calibrated_at",
+                  (cal.device_uid, cal.device_name, cal.sample_rate, cal.buffer_size, cal.input_latency_offset_ms, db.now()))
+        return cal.model_dump() | {"calibrated_at": db.now()}
+
+    @app.get("/api/v1/hardware/calibration")
+    def get_calibration(device_uid: str, c=Depends(conn)):
+        row = c.execute("SELECT * FROM hardware_profiles WHERE device_uid=?", (device_uid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "no calibration stored for this device")
+        return dict(row)
+
+
+def create_app(data_dir: Path | None = None, tutor=None, password: str | None = None) -> FastAPI:
+    """With a password, every request must carry it and the page isn't served: that runs beside the engine."""
+    data = Path(data_dir or default_data_dir())
     files = data / "files"
     files.mkdir(parents=True, exist_ok=True)
     db_path = data / "f0craft.sqlite"
@@ -94,16 +187,19 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
     if tutor is None:
         from core.tutor.lesson import make_lesson as tutor
 
-    app = FastAPI(title="f0craft-api")
-    app.add_middleware(CORSMiddleware, allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
-                       allow_methods=["*"], allow_headers=["*"])
+    if password:
+        app = FastAPI(title="f0craft-api", docs_url=None, redoc_url=None, openapi_url=None)
 
-    def conn():
-        c = db.connect(db_path)
-        try:
-            yield c
-        finally:
-            c.close()
+        @app.middleware("http")
+        async def login(request: Request, call_next):
+            if not secrets.compare_digest(request.headers.get("authorization", "").encode(), f"Bearer {password}".encode()):
+                return JSONResponse({"detail": "this server needs a login"}, 401, {"WWW-Authenticate": "Bearer"})
+            return await call_next(request)
+    else:
+        app = FastAPI(title="f0craft-api")
+        only_this_computer(app)
+    conn = database(db_path)
+    calibration_routes(app, db_path)
 
     cancelled: set[str] = set()  # jobs asked to stop: the next progress report raises Cancelled
 
@@ -245,15 +341,15 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
         row = c.execute("SELECT umds_payload FROM tracks WHERE song_id=? AND track_id=?", (song_id, track_id)).fetchone()
         if not row:
             raise HTTPException(404, "track not found")
-        path = files / f"guide_{hashlib.sha256(row['umds_payload'].encode()).hexdigest()[:16]}.wav"
-        if not path.exists():
-            track = Track.model_validate_json(row["umds_payload"])
-            if not track.notes:
-                raise HTTPException(422, "this part has no notes")
-            tmp = path.with_suffix(".part")
-            render.write_wav(tmp, render.render(track))
-            tmp.rename(path)  # never serve a half-written file
-        return {"audio_path": str(path)}
+        return {"audio_path": guide_file(files, row["umds_payload"])}
+
+    @app.get("/api/v1/songs/{song_id}/audio")
+    def song_audio(song_id: str, c=Depends(conn)):
+        """The song's recording as a file, for a computer or phone that plays it."""
+        row = c.execute("SELECT audio_path FROM songs WHERE song_id=?", (song_id,)).fetchone()
+        if not row or not row["audio_path"] or not Path(row["audio_path"]).is_file():
+            raise HTTPException(404, "this song has no recording" if row else "song not found")
+        return FileResponse(row["audio_path"])
 
     @app.get("/api/v1/songs/{song_id}/peaks")
     def song_peaks(song_id: str, c=Depends(conn)):
@@ -279,23 +375,8 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
     @app.post("/api/v1/stretch")
     def stretch_audio(body: StretchIn):
         """The audio at another tempo, pitch kept, for f0craft-rt's playback_rate; cached per file and rate."""
-        if body.rate == 1.0:
-            return {"audio_path": body.audio_path}
-        src = Path(body.audio_path)
-        if not src.is_file():
-            raise HTTPException(404, f"no audio file at {body.audio_path}")
-        st = src.stat()
-        tag = hashlib.sha256(f"{src.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
-        path = files / f"stretch_{tag}_{body.rate:.2f}.wav"
-        if not path.exists():
-            tmp = path.with_suffix(".part")
-            try:
-                stretch.stretch(src, tmp, body.rate)
-            except Exception as e:
-                tmp.unlink(missing_ok=True)
-                raise HTTPException(422, f"could not stretch {src.name}: {e}")
-            tmp.rename(path)
-        return {"audio_path": str(path)}
+        path = str(files / Path(body.audio_path).name) if password else body.audio_path  # no other file of the server's
+        return {"audio_path": stretched_file(files, path, body.rate)}
 
     @app.patch("/api/v1/songs/{song_id}/tracks/{track_id}")
     def patch_track(song_id: str, track_id: str, body: dict, c=Depends(conn)):
@@ -443,27 +524,21 @@ def create_app(data_dir: Path | None = None, tutor=None) -> FastAPI:
             raise HTTPException(404, "lesson not found")
         return {"lesson_id": lesson_id, "session_id": row["session_id"]} | json.loads(row["lesson_payload"])
 
-    @app.put("/api/v1/hardware/calibration")
-    def put_calibration(cal: CalibrationIn, c=Depends(conn)):
-        c.execute("INSERT INTO hardware_profiles VALUES (?,?,?,?,?,?) ON CONFLICT (device_uid) DO UPDATE SET"
-                  " device_name=excluded.device_name, sample_rate=excluded.sample_rate, buffer_size=excluded.buffer_size,"
-                  " input_latency_offset_ms=excluded.input_latency_offset_ms, calibrated_at=excluded.calibrated_at",
-                  (cal.device_uid, cal.device_name, cal.sample_rate, cal.buffer_size, cal.input_latency_offset_ms, db.now()))
-        return cal.model_dump() | {"calibrated_at": db.now()}
-
-    @app.get("/api/v1/hardware/calibration")
-    def get_calibration(device_uid: str, c=Depends(conn)):
-        row = c.execute("SELECT * FROM hardware_profiles WHERE device_uid=?", (device_uid,)).fetchone()
-        if not row:
-            raise HTTPException(404, "no calibration stored for this device")
-        return dict(row)
-
-    if UI.is_dir():  # last: every route above goes first
-        app.mount("/", StaticFiles(directory=UI, html=True))
+    if not password:
+        serve_page(app)
     return app
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(create_app(), host="127.0.0.1", port=int(os.environ.get("F0CRAFT_API_PORT", "8000")))
+    port = int(os.environ.get("F0CRAFT_API_PORT", "8000"))
+    if sys.argv[1:] == ["--serve"]:
+        login = server_login()
+        uvicorn.run(create_app(password=login.password), host="0.0.0.0", port=port, ssl_certfile=login.cert)
+    elif server := connection():
+        from api.relay import create_relay
+
+        uvicorn.run(create_relay(default_data_dir(), server), host="127.0.0.1", port=port)
+    else:
+        uvicorn.run(create_app(), host="127.0.0.1", port=port)

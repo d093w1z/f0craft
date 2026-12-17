@@ -338,7 +338,10 @@ Rate: `60 Hz` (`16.67 ms` tick) during active capture/playback.
 | `POST` | `/api/v1/sessions` | Submit completed `user_take` UMDS + raw telemetry from `f0craft-rt` for scoring. |
 | `GET` | `/api/v1/sessions/{session_id}/report` | Retrieve note-by-note error breakdown, timing drift, and bend accuracy. |
 | `POST` | `/api/v1/tutor/lesson` | Generate grounded arrangement, drills, and targeted feedback from a `session_id`. |
-| `PUT` | `/api/v1/hardware/calibration` | Store/retrieve `input_latency_offset_ms` per audio interface ID. |
+| `PUT` | `/api/v1/hardware/calibration` | Store/retrieve `input_latency_offset_ms` per audio interface ID. Stays on the computer with the interface. |
+| `GET` | `/api/v1/songs/{song_id}/audio` | The song's recording as a file. |
+
+On a server (`./f0craft serve`) the API is HTTPS only and every request needs `Authorization: Bearer <password>`. A workstation reaches it through a relay on `127.0.0.1` (`api/relay.py`), which holds the login and keeps copies for when the server is away.
 
 ---
 
