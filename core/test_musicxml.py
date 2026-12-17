@@ -50,6 +50,12 @@ def test_notes_pickup_chord_voices_and_ties(tmp_path):
     assert all(x.velocity is None and x.confidence == 1 for x in t.notes)
 
 
+def test_rest_at_the_end_of_a_bar_counts(tmp_path):
+    rest = "<note><rest/><duration>{}</duration></note>"
+    d = read(tmp_path, score([ATTRS.format(f=0, b=4, x="") + TEMPO.format(60) + n("C4", 2) + rest.format(6), n("D4", 8)]))
+    assert heard(d.tracks[1]) == [(60, 0, 1), (62, 4, 4)]
+
+
 def test_tempo_changes_inside_a_bar_move_every_part(tmp_path):
     d = read(tmp_path, score(
         [ATTRS.format(f=0, b=4, x="") + TEMPO.format(120) + n("C4", 4) + TEMPO.format(60) + n("D4", 4), n("E4", 8)],
@@ -77,7 +83,7 @@ def test_transposing_part_sounds_at_concert_pitch(tmp_path):
 def test_chords_sections_and_percussion(tmp_path):
     h = "<harmony><root><root-step>{}</root-step><root-alter>{}</root-alter></root><kind>{}</kind>{}</harmony>"
     mark = "<direction><direction-type><rehearsal>{}</rehearsal></direction-type></direction>"
-    drum = "<note><unpitched/><duration>8</duration></note>"
+    drum = "<note><unpitched/><duration>4</duration></note>"  # no <divisions> here: in quarter notes
     d = read(tmp_path, score(
         [ATTRS.format(f=-1, b=4, x="") + TEMPO.format(60) + mark.format("Verse") + h.format("F", 0, "major", "") + n("F4", 4)
          + h.format("B", -1, "dominant", "<bass><bass-step>D</bass-step></bass>") + n("B4", 4, alter=-1),

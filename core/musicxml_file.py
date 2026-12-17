@@ -193,6 +193,7 @@ def _read_part(part: ET.Element, measures: list[Measure], info: dict) -> list[li
                 dur = duration(x)
                 if x.find("chord") is None:  # else it sounds with the note before it
                     onset, at = at, at + dur
+                    end = max(end, at)  # here too: a bar can end in a rest
                 if (p := x.find("pitch")) is None:
                     continue  # rest or percussion
                 step = p.findtext("step")
