@@ -41,6 +41,7 @@ struct JamParams {
     double bpm = 0;                   // beat grid for clicks; 0 = none
     bool click = true;                // clicks while the song plays; the count-in clicks whenever bpm > 0
     double beat_offset_sec = 0;       // song time of a beat (first downbeat)
+    int beats_per_bar = 0;            // the first beat of each bar clicks higher and louder; 0 = all alike
     float gain = 0.8f;
     // Song seconds per played second: 0.5 plays at half speed. The audio is already stretched to
     // match (pitch kept, off the audio thread); every field above is in played frames.

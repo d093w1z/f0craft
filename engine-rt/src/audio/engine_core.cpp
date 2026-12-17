@@ -123,7 +123,9 @@ void EngineCore::render_jam(std::uint64_t t0, float* l, float* r, std::uint32_t 
             const double phase = std::fmod(song - j.beat_offset_sec * sample_rate_, beat);
             const double k = phase < 0 ? phase + beat : phase;
             if (k < click_len) {
-                const float c = 0.3f * float(std::sin(2 * std::numbers::pi * 1500.0 * k / sample_rate_)) *
+                const auto nth = std::int64_t(std::floor((song - j.beat_offset_sec * sample_rate_) / beat));
+                const bool first = j.beats_per_bar > 1 && nth % j.beats_per_bar == 0;
+                const float c = (first ? 0.45f : 0.3f) * float(std::sin(2 * std::numbers::pi * (first ? 2250.0 : 1500.0) * k / sample_rate_)) *
                                 float(1.0 - k / click_len);
                 l[i] += c;
                 r[i] += c;

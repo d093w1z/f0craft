@@ -524,7 +524,9 @@ struct LiveSession::Impl {
                 jp.click = click;
                 jp.loop = params.value("loop", false);
                 jp.beat_offset_sec = params.value("beat_offset_sec", 0.0) / rate;
-                const double count_in = lead && jp.bpm > 0 ? 4 * 60.0 / jp.bpm : 0.0;  // one bar of clicks
+                jp.beats_per_bar = params.value("beats_per_bar", 0);
+                if (jp.beats_per_bar < 0 || jp.beats_per_bar > 16) return reply(false, "beats_per_bar must be 1 to 16");
+                const double count_in = lead && jp.bpm > 0 ? (jp.beats_per_bar ? jp.beats_per_bar : 4) * 60.0 / jp.bpm : 0.0;  // one bar of clicks
                 jp.start_sample = eng.clock() + std::uint64_t((0.1 + count_in) * sr);
                 {
                     // expected: [{start_sec, end_sec, hole, breath: "blow"|"draw", bend}] in song seconds.

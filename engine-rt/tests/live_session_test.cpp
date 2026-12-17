@@ -28,10 +28,12 @@ struct HandEngine : audio::EngineCore {
             const auto t0 = clock();
             begin(256, 0);
             run(t0, in, l, r, 256);
+            played.insert(played.end(), l, l + 256);
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     }
     float phase = 0;
+    std::vector<float> played;
 };
 
 int main() {
@@ -41,7 +43,7 @@ int main() {
     auto command = [&](const char* text) {
         said.clear();
         s.command(text);
-        return said.at(0)["ok"].get<bool>();
+        return said.back()["ok"].get<bool>();
     };
     auto hear = [&](float hz, int periods) {
         for (int i = 0; i < periods; ++i) eng.hear(hz, 1), s.tick(true);
@@ -59,5 +61,21 @@ int main() {
         }
     assert(first && (*first)["settled"] == false && (*last)["settled"] == true);
     assert(std::abs((*last)["midi_float"].get<double>() - 69) < 0.02);
+
+    // A metronome in three, 400 beats a minute: every third click is higher, also where the loop begins again.
+    eng.played.clear();
+    assert(command(R"({"type":"command","action":"start_jam","params":{"duration_sec":0.9,"loop":true,"bpm":400,"beats_per_bar":3,"metronome_enabled":true,"count_in":false}})"));
+    hear(0, 640);
+    const auto& x = eng.played;
+    std::vector<int> crossings;  // of each click
+    for (std::size_t i = 0; i < x.size(); ++i)
+        if (x[i] != 0) {
+            int n = 0;
+            for (std::size_t k = i + 1; k < i + 470; ++k) n += k < x.size() && x[k] * x[k - 1] < 0;
+            crossings.push_back(n), i += 2400;
+        }
+    assert(crossings.size() >= 15);
+    for (std::size_t i = 0; i < 15; ++i) assert((crossings[i] > 35) == (i % 3 == 0));
+    assert(command(R"({"type":"command","action":"stop_jam"})"));
     std::puts("ok");
 }
