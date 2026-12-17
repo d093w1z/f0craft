@@ -3,11 +3,15 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <numbers>
 #include <thread>
+#include <unistd.h>
 
 using namespace f0craft;
 using nlohmann::json;
@@ -32,6 +36,7 @@ struct HandEngine : audio::EngineCore {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     }
+    void skip(std::uint64_t n) { begin(256, n); float l[256], r[256], in[256]{}; run(clock() + n, in, l, r, 256); }
     float phase = 0;
     std::vector<float> played;
 };
@@ -39,7 +44,8 @@ struct HandEngine : audio::EngineCore {
 int main() {
     HandEngine eng;
     std::vector<json> said;
-    session::LiveSession s(eng, {}, [&](const std::string& m) { said.push_back(json::parse(m)); }, {});
+    const auto folder = std::filesystem::temp_directory_path() / ("f0craft-test-" + std::to_string(getpid()));
+    session::LiveSession s(eng, {.takes = folder}, [&](const std::string& m) { said.push_back(json::parse(m)); }, {});
     auto command = [&](const char* text) {
         said.clear();
         s.command(text);
@@ -77,5 +83,40 @@ int main() {
     assert(crossings.size() >= 15);
     for (std::size_t i = 0; i < 15; ++i) assert((crossings[i] > 35) == (i % 3 == 0));
     assert(command(R"({"type":"command","action":"stop_jam"})"));
+
+    // Song notes played by the engine at half speed: an A from 0.1 s of the song sounds from 0.2 s, at its own pitch.
+    eng.played.clear();
+    assert(command(R"({"type":"command","action":"start_jam","params":{"playback_rate":0.5,"synth":{"backing":[],"part":[[69,0.1,0.2,90]]}}})"));
+    hear(0, 130);
+    assert(command(R"({"type":"command","action":"stop_jam"})"));
+    const auto on = std::size_t(std::find_if(x.begin(), x.end(), [](float v) { return std::abs(v) > 1e-3f; }) - x.begin());
+    assert(std::abs(double(on) - 0.3 * 48000) < 600);
+    int up = 0;
+    for (std::size_t i = on + 4800; i < on + 4800 + 9600; ++i) up += x[i - 1] < 0 && x[i] >= 0;
+    assert(std::abs(up - 88) <= 1);  // 0.2 s of 440 Hz
+
+    // A take with its sound: the file begins where the jam did plus the round trip, and a dropout leaves the rest in place.
+    assert(command(R"({"type":"command","action":"set_calibration","params":{"round_trip_samples":960}})"));
+    const auto begin = eng.clock();
+    assert(command(R"({"type":"command","action":"start_jam","params":{"duration_sec":10,"record_sound":true,"tag":{"kind":"free"}}})"));
+    hear(0, 40);
+    eng.skip(5000);
+    hear(0, 40);
+    const auto note = eng.clock();
+    hear(442, 80);
+    said.clear();
+    s.command(R"({"type":"command","action":"stop_jam"})");
+    const auto take = said.at(0);
+    assert(take["type"] == "session_take" && take["takes"]["audio"]["notes"].size() == 1);
+    std::ifstream in(take["sound_path"].get<std::string>(), std::ios::binary);
+    const std::string wav(std::istreambuf_iterator<char>(in), {});
+    std::uint32_t bytes;
+    std::memcpy(&bytes, wav.data() + 40, 4);
+    assert(wav.size() == 44 + bytes && bytes > 70'000);
+    std::size_t at = 0;
+    for (std::int16_t v = 0; !v; ++at) std::memcpy(&v, wav.data() + 44 + 2 * at, 2);
+    // The jam starts 0.1 s after the command, give or take the period the engine was in.
+    assert(std::abs(double(note) - double(begin + 4800 + 960) - double(at)) < 600);
+    std::filesystem::remove_all(folder);
     std::puts("ok");
 }

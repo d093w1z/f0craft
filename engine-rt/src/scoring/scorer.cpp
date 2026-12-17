@@ -411,4 +411,17 @@ json score_chords(const Track& ref, const Track& take, const Options& o) {
             {"notes", notes}, {"extra_notes", extra}};
 }
 
+std::string score_json(const std::string& job) {
+    try {
+        const auto j = json::parse(job);
+        Options o{.mode = j.value("mode", "jam_sync"), .instrument = j.value("instrument", "midi")};
+        if (j.contains("loop") && !j["loop"].is_null()) o.loop = {j["loop"][0].get<double>(), j["loop"][1].get<double>()};
+        if (j.contains("end_sec") && !j["end_sec"].is_null()) o.end_sec = j["end_sec"].get<double>();
+        const auto ref = j.at("ref").get<umds::Track>(), take = j.at("take").get<umds::Track>();
+        return (o.instrument == "chords" ? score_chords(ref, take, o) : score(ref, take, o)).dump();
+    } catch (const std::exception& e) {
+        return json{{"error", e.what()}}.dump();
+    }
+}
+
 }  // namespace f0craft::scoring

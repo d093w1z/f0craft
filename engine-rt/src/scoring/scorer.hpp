@@ -23,5 +23,7 @@ struct Options {
 nlohmann::json score(const umds::Track& ref, const umds::Track& take, const Options& opt);
 // Uses loop, end_sec and tolerance_ms. Throws std::invalid_argument if the song has no chords.
 nlohmann::json score_chords(const umds::Track& ref, const umds::Track& take, const Options& opt);
+// {"ref", "take", "mode", "instrument" (or "chords"), "loop", "end_sec"} in, the report or {"error"} out.
+std::string score_json(const std::string& job);
 
 }  // namespace f0craft::scoring

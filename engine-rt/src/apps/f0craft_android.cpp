@@ -2,6 +2,7 @@
 // sends the same JSON commands and gets the same JSON back as over the WebSocket.
 #include "audio/aaudio_engine.hpp"
 #include "audio/load_stereo.hpp"
+#include "scoring/scorer.hpp"
 #include "session/live_session.hpp"
 
 #include <amidi/AMidi.h>
@@ -123,5 +124,9 @@ JNIEXPORT void JNICALL Java_f0craft_live_Engine_addMidi(JNIEnv* env, jobject, jl
     if (AMidiDevice* d = nullptr; AMidiDevice_fromJava(env, device, &d) == AMEDIA_OK) live(h)->add_midi(id, d);
 }
 JNIEXPORT void JNICALL Java_f0craft_live_Engine_removeMidi(JNIEnv*, jobject, jlong h, jint id) { live(h)->remove_midi(id); }
+// A take against a part, both UMDS tracks: the same report as the desktop's. {"error": ...} if it can't be scored.
+JNIEXPORT jbyteArray JNICALL Java_f0craft_live_Engine_00024Companion_score(JNIEnv* env, jobject, jbyteArray job) {
+    return bytes(env, scoring::score_json(text(env, job)));
+}
 
 }  // extern "C"
