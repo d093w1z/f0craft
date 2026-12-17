@@ -1,0 +1,21 @@
+# F0Craft's server. Copy this file to a folder on the server, then there:
+#
+#   docker compose up -d                                  start it, also after every restart of the computer
+#   docker compose exec f0craft ./f0craft code            the code to connect a computer or phone with
+#   docker compose pull && docker compose up -d           update it
+#   docker compose logs -f                                what it is doing
+#
+# Backup and restore are in the README. Don't open the port to the internet: use a VPN.
+services:
+  f0craft:
+    image: ghcr.io/d093w1z/f0craft-server:latest
+    restart: unless-stopped
+    init: true
+    ports: ["8000:8000"]
+    volumes: ["library:/data"]
+    environment:
+      F0CRAFT_ANALYSIS: 0  # 1: also find the notes of each part in recordings; 3 GB more, and minutes per song
+      # The tutor, if another computer runs Ollama:
+      # F0CRAFT_OLLAMA_URL: http://192.168.1.10:11434
+volumes:
+  library:

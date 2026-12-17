@@ -38,7 +38,7 @@
             </intent-filter>
         </activity>
         <!-- P14's checks, started over USB; see CheckActivity.kt. -->
-        <activity android:name=".CheckActivity" android:exported="true" android:launchMode="singleTop"
+        <activity android:name=".CheckActivity" android:exported="${checks}" android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|uiMode|smallestScreenSize" />
     </application>
 </manifest>

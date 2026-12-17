@@ -1,0 +1,9 @@
+*
+!api/*.py
+!core
+!f0craft
+!pyproject.toml
+!uv.lock
+!.python-version
+!server/start.sh
+**/__pycache__

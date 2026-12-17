@@ -58,16 +58,20 @@ setup() {
 analysis() {
     [[ -x .venv-ml/bin/python ]] || uv venv -p 3.11 .venv-ml
     VIRTUAL_ENV=$PWD/.venv-ml uv pip sync core/analysis/ml-env.txt
-    [[ ! -f ~/vamp/nnls-chroma.so ]] || return 0
+    [[ -f ~/vamp/nnls-chroma.so ]] || chordino ~/vamp
+}
+
+chordino() {  # the chord finder, into this folder
     command -v git >/dev/null || die "missing: git"
+    g++ -fsyntax-only -xc++ - <<< '#include <boost/tokenizer.hpp>' 2>/dev/null || die "missing: Boost's headers (libboost-dev, or boost on Arch)"
     local d; d=$(mktemp -d)
     git -C "$d" clone --quiet --depth 1 https://github.com/vamp-plugins/vamp-plugin-sdk
     git -C "$d" clone --quiet --depth 1 https://github.com/c4dm/nnls-chroma
     (cd "$d/nnls-chroma" && g++ -std=c++11 -O3 -fPIC -shared -I../vamp-plugin-sdk -I../vamp-plugin-sdk/src/vamp-sdk/ext \
         plugins.cpp NNLSBase.cpp NNLSChroma.cpp Chordino.cpp chromamethods.cpp Tuning.cpp viterbi.cpp nnls.c \
         ../vamp-plugin-sdk/src/vamp-sdk/{PluginAdapter,RealTime,FFT}.cpp -Wl,--version-script=vamp-plugin.map -o nnls-chroma.so)
-    mkdir -p ~/vamp
-    cp "$d"/nnls-chroma/nnls-chroma.{so,cat,n3} ~/vamp/
+    mkdir -p "$1"
+    cp "$d"/nnls-chroma/nnls-chroma.{so,cat,n3} "$1"
     rm -rf "$d"
 }
 
@@ -125,6 +129,7 @@ case $cmd in
     serve) serve ;;
     code|connect|disconnect) [[ -x .venv/bin/python ]] || uv sync --quiet; exec .venv/bin/python -m api.login "$cmd" "$@" ;;
     test) run_tests ;;
+    chordino) chordino "$1" ;;  # for the Dockerfile
     backup|restore) [[ -x .venv/bin/python ]] || uv sync --quiet; exec .venv/bin/python -m api.backup "$cmd" "$@" ;;
     help|-h|--help) usage ;;
     *) usage >&2; exit 2 ;;
