@@ -64,7 +64,7 @@ class ScreensTest {
                 .put("calibration", JSONObject().put("state", "done").put("source", "stored").put("round_trip_ms", 64.6).put("round_trip_samples", 3100).put("spread_ms", 0.2)))
         }
     }
-    private fun melody(song: Song) = { t: Double -> song.parts[0].notes.find { t >= it.start + 0.03 && t < it.start + it.dur - 0.05 }?.let { it.pitch + 0.08 * sin(t * 30) } }
+    private fun melody(part: SongPart) = { t: Double -> part.notes.find { t >= it.start + 0.03 && t < it.start + it.dur - 0.05 }?.let { it.pitch + 0.08 * sin(t * 30) } }
 
     private fun song(name: String, kind: Kind, playing: Boolean, contrast: Boolean = false, until: Double = 5.1) {
         val live = live(kind).also { it.highContrast = contrast }
@@ -72,7 +72,7 @@ class ScreensTest {
         live.practice = Practice(s, kind)
         live.speaker = !playing
         // The fifth note a tone flat, the sixth left out: how wrong and missed look.
-        if (playing) live.play(kind, until, until) { t -> melody(s)(t)?.let { if (t > 2.4 && t < 3.0) it - 2 else if (t > 3.0 && t < 3.6) null else it } }
+        if (playing) live.play(kind, until, until) { t -> melody(live.mine!!)(t)?.let { if (t > 2.4 && t < 3.0) it - 2 else if (t > 3.0 && t < 3.6) null else it } }
         if (playing && kind == Kind.GUITAR) s.parts[0].notes.filter { it.start + 0.2 < until }.forEachIndexed { i, n -> assertEquals("note $i", i !in 4..5, n.id in live.hits) }
         draw(name, live) { SongScreen(live, live.practice!!) {} }
     }
@@ -87,6 +87,26 @@ class ScreensTest {
     @Test fun songSmallPhone() { phone("w360dp-h592dp-xhdpi", 1f); song("song-small", Kind.HARMONICA, true) }
     @Test fun songChords() { phone(MINE, 1.35f); song("song-chords", Kind.CHORDS, true) }
     @Test fun settingsLargest() { phone(MINE, 2f); song("settings-largest", Kind.HARMONICA, false) }
+    @Test fun songBass() {
+        phone(MINE, 1.35f)
+        val l = live(Kind.HARMONICA)
+        val p = Practice(song(), Kind.HARMONICA).also { it.part = it.song.parts[1]; it.steps = 2 }
+        l.practice = p
+        val was = p.part.notes
+        assertEquals(0, unplayable(l.mine!!.notes.map { it.pitch }, Kind.HARMONICA, "C"))
+        assertEquals(was.map { it.pitch + 2 + 12 * l.octave }, l.mine!!.json.getJSONArray("notes").objects().map { it.getInt("pitch_midi") })  // what is scored
+        l.play(Kind.HARMONICA, 5.1, 5.1) { t -> l.mine!!.notes.find { t >= it.start && t < it.start + it.dur }?.pitch?.toDouble() }
+        assertEquals(true, was[0].id in l.hits)
+        draw("song-bass", l) { SongScreen(l, p) {} }
+    }
+    @Test fun songSettings() {
+        phone("w423dp-h2100dp-408dpi", 1.35f)
+        val l = live(Kind.HARMONICA)
+        l.practice = Practice(song(), Kind.HARMONICA).also { it.part = it.song.parts[1]; it.steps = 1 }
+        l.takes.all.addAll(listOf(74 to "Melody, Harmonica", 61 to "Melody, Harmonica, 75 % speed, bars 1 to 8").map { (score, how) ->
+            Take("$score", 1797515488055, Kind.HARMONICA, "C", 38, 60, "Ode to Joy", score, File("x"), "1", how) })
+        draw("song-settings", l) { SongScreen(l, l.practice!!) {} }
+    }
     @Test fun songCountIn() {
         phone(MINE, 1.35f)
         val l = live(Kind.GUITAR)

@@ -1,7 +1,6 @@
 package f0craft.live
 
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
@@ -35,6 +34,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
@@ -44,6 +44,9 @@ import kotlin.math.roundToInt
 /** A song being practised and how: kept while other tabs are looked at. */
 class Practice(val song: Song, kind: Kind) {
     var part by mutableStateOf(song.parts.first())
+    var steps by mutableIntStateOf(0)         // half steps the whole song is moved by
+    var octave by mutableStateOf<Int?>(null)  // octaves the player's part is moved by; null: as suits the instrument
+    val chords by derivedStateOf { song.chords.map { SongChord(pretty(movedChord(it.symbol, steps)), it.start, it.end) } }
     var speed by mutableFloatStateOf(1f)
     var from by mutableIntStateOf(1)  // bars, both played
     var to by mutableIntStateOf(song.bars.size)
@@ -58,12 +61,8 @@ class Practice(val song: Song, kind: Kind) {
 @Composable
 fun SongsScreen(live: Live) {
     live.practice?.let { p -> return SongScreen(live, p) { live.report = null; if (live.doing == Live.SONG) live.stop(); live.practice = null } }
-    val app = LocalContext.current
     val pick = rememberLauncherForActivityResult(OpenDocument()) { uri: Uri? ->
-        if (uri != null) live.import {
-            val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Song"
-            app.contentResolver.openInputStream(uri)!!.use { it.readSong() to name }
-        }
+        if (uri != null) live.import(uri)
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
@@ -103,13 +102,13 @@ internal fun SongScreen(live: Live, p: Practice, back: () -> Unit) {
 /** What is due at [t] and what follows, written for the instrument: the big word, and how to play it. */
 private class Due(val id: String, val word: String, val how: String, val start: Double, val end: Double)
 private fun due(live: Live, p: Practice): List<Due> =
-    if (live.kind == Kind.CHORDS && p.song.chords.isNotEmpty()) p.song.chords.mapIndexed { i, h -> Due("chord $i", h.symbol, "", h.start, h.end) }
-    else p.part.notes.map { Due(it.id, label(it.pitch, live), how(it.pitch, live), it.start, it.start + it.dur) }
+    if (live.kind == Kind.CHORDS && p.chords.isNotEmpty()) p.chords.mapIndexed { i, h -> Due("chord $i", h.symbol, "", h.start, h.end) }
+    else live.mine!!.notes.map { Due(it.id, label(it.pitch, live), how(it.pitch, live), it.start, it.start + it.dur) }
 
 @Composable
 private fun NowNext(live: Live, p: Practice, t: Double, narrow: Boolean) {
     val c = LocalColours.current
-    val all = remember(p.part, live.kind, live.key) { due(live, p) }
+    val all = remember(live.mine, p.chords, live.kind, live.key) { due(live, p) }
     val i = all.indexOfLast { it.start <= t && t < it.end }.let { if (it >= 0) it else all.indexOfFirst { n -> n.start > t } }
     val now = all.getOrNull(i)
     val next = all.getOrNull(i + 1)
@@ -149,10 +148,23 @@ private fun SongSettings(live: Live, p: Practice, back: () -> Unit) {
             Heading("You play")
             Act(live.kind.label + if (live.kind == Kind.HARMONICA) " in ${pretty(live.key)}" else "", Modifier.fillMaxWidth()) { choosing = true }
             if (song.parts.size > 1) FlowRow(Modifier.selectableGroup(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
-                for (x in song.parts) Choice(x.name, x === p.part) { p.part = x; live.report = null }
+                for (x in song.parts) Choice(x.name, x === p.part) { p.part = x; p.octave = null; live.report = null }
+            }
+            if (live.kind != Kind.CHORDS) {
+                val o = live.octave
+                Stepper(if (o == 0) "Octave: as written" else "Octave: ${abs(o)} octave${if (abs(o) > 1) "s" else ""} ${if (o > 0) "higher" else "lower"}", "octave", o > -5, o < 5) { p.octave = o + it; live.report = null }
+                if (p.octave == null && o != 0) Muted("Moved to where your instrument plays it best.")
+                val pitches = live.mine!!.notes.map { it.pitch }
+                val not = unplayable(pitches, live.kind, live.key)
+                if (not > 0) Text("$not of its ${pitches.size} notes " + when (live.kind) {
+                    Kind.HARMONICA -> "are not on a ${pretty(live.key)} harmonica." + bestHarp(pitches, live.key).let { if (it == live.key) "" else " ${if (it in listOf("A", "Ab", "E", "Eb", "F", "F#")) "An" else "A"} ${pretty(it)} harmonica suits it better." }
+                    Kind.GUITAR -> "are not on a guitar in standard tuning."
+                    else -> "are not on the keyboard."
+                })
             }
 
             Heading("Practice")
+            Stepper(if (p.steps == 0) "Key: as written" else "Key: ${abs(p.steps)} half step${if (abs(p.steps) > 1) "s" else ""} ${if (p.steps > 0) "higher" else "lower"}", "key", p.steps > -11, p.steps < 11) { p.steps += it; live.report = null }
             Text(if (p.speed == 1f) "Speed: as written" else "Speed: ${(p.speed * 100).roundToInt()} %")
             Slider(p.speed, { p.speed = (it * 20).roundToInt() / 20f }, Modifier.semantics { contentDescription = "Speed" }, valueRange = 0.5f..1.25f)
             if (song.bars.size > 1) {
@@ -170,6 +182,16 @@ private fun SongSettings(live: Live, p: Practice, back: () -> Unit) {
                 Text("The other parts")
                 Slider(p.others, { p.others = it }, Modifier.semantics { contentDescription = "The other parts' volume" })
             }
+            val before = live.takes.all.filter { it.song == song.item.id && it.score != null }
+            if (before.isNotEmpty()) {
+                Heading("Your takes")
+                val best = before.maxOf { it.score!! }
+                Muted("Best $best of 100, from ${before.size} take${if (before.size > 1) "s" else ""}.")
+                for (t in before.take(5)) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text(t.how); Muted(takeDate(LocalContext.current, t)) }
+                    Text("${t.score}", style = MaterialTheme.typography.titleLarge)
+                }
+            }
             DeleteAct("Delete this song", "Delete ${song.item.title}?", "The song is removed from this phone. Your takes of it stay.") { live.songs.delete(song.item); back() }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -177,6 +199,14 @@ private fun SongSettings(live: Live, p: Practice, back: () -> Unit) {
             Act(if (live.report == null) "▶ Start" else "▶ Again", Modifier.weight(1.6f).height(60.dp), live.running, c.play) { live.play(p) }
         }
     }
+}
+
+/** One step down, what it is now, one step up. */
+@Composable
+private fun Stepper(now: String, what: String, down: Boolean, up: Boolean, move: (Int) -> Unit) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Act("−", Modifier.semantics { contentDescription = "Lower the $what" }, down) { move(-1) }
+    Text(now, Modifier.weight(1f), textAlign = TextAlign.Center)
+    Act("+", Modifier.semantics { contentDescription = "Raise the $what" }, up) { move(1) }
 }
 
 @Composable
@@ -189,11 +219,11 @@ private fun Toggle(label: String, on: Boolean, change: (Boolean) -> Unit) =
 @Composable
 private fun Lane(live: Live, p: Practice, modifier: Modifier) {
     val c = LocalColours.current
-    val part = p.part
+    val part = live.mine!!
     val measure = rememberTextMeasurer(128)
-    val chords = live.kind == Kind.CHORDS && p.song.chords.isNotEmpty()
+    val chords = live.kind == Kind.CHORDS && p.chords.isNotEmpty()
     val tab = live.kind == Kind.GUITAR && !chords && part.notes.all { guitarSpot(it.pitch) != null }  // as guitarists read it: strings and frets
-    val all = remember(part, live.kind, live.key) { due(live, p) }
+    val all = remember(part, p.chords, live.kind, live.key) { due(live, p) }
     val pitch = remember(part) { part.notes.associate { it.id to it.pitch } }
     val lo = remember(part) { part.notes.minOf { it.pitch } - 1 }
     val hi = remember(part) { max(part.notes.maxOf { it.pitch } + 1, lo + 8) }
@@ -205,7 +235,7 @@ private fun Lane(live: Live, p: Practice, modifier: Modifier) {
         val now = if (on) live.songTime ?: p.start else p.start
         fun text(s: String, size: Float, color: Color) = measure.measure(s, TextStyle(fontFamily = FONT, fontSize = (size / density / fontScale).sp, fontWeight = FontWeight.Bold, color = color), maxLines = 1, softWrap = false)
         val foot = 26.dp.toPx()
-        val top = (if (p.song.chords.isEmpty() || chords) 4 else 34).dp.toPx()
+        val top = (if (p.chords.isEmpty() || chords) 4 else 34).dp.toPx()
         val gutter = if (tab) 28.dp.toPx() else 0f
         // Wide enough that most notes have room for their name, and never less than two seconds ahead.
         val perSec = (46.dp.toPx() / max(short, 0.05).toFloat()).coerceIn(size.width / 6, size.width / 2.8f)
@@ -225,7 +255,7 @@ private fun Lane(live: Live, p: Practice, modifier: Modifier) {
             drawLine(c.control, Offset(x(b.start), top), Offset(x(b.start), size.height), 1.dp.toPx())
             drawText(text("${b.number}", 15.dp.toPx(), c.muted), topLeft = Offset(x(b.start) + 4.dp.toPx(), size.height - foot + 2.dp.toPx()))
         }
-        if (!chords) for (k in p.song.chords) if (x(k.end) > 0 && x(k.start) < size.width)
+        if (!chords) for (k in p.chords) if (x(k.end) > 0 && x(k.start) < size.width)
             drawText(text(k.symbol, 20.dp.toPx(), if (now >= k.start && now < k.end) c.text else c.muted), topLeft = Offset(max(x(k.start) + 4.dp.toPx(), gutter + 4.dp.toPx()), 4.dp.toPx()))
         drawLine(c.text, Offset(line, top), Offset(line, size.height - foot), 3.dp.toPx())
 

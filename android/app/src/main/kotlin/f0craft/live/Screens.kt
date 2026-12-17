@@ -281,11 +281,14 @@ internal fun InstrumentChoice(live: Live, done: () -> Unit) {
 
 internal fun minutes(s: Double) = "%d:%02d".format(s.toInt() / 60, s.toInt() % 60)
 
+internal fun takeDate(app: android.content.Context, t: Take): String =
+    DateUtils.formatDateTime(app, t.at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH)
+
 @Composable
 fun TakesScreen(live: Live) {
     var open by remember { mutableStateOf<String?>(null) }
     val app = LocalContext.current
-    fun name(t: Take) = DateUtils.formatDateTime(app, t.at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH)
+    fun name(t: Take) = takeDate(app, t)
     live.takes.all.find { it.id == open }?.let { return TakeScreen(live, it, name(it)) { open = null } }
     if (live.takes.all.isEmpty()) return Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) { Muted("No takes yet. Press Record on the Play tab, or play along with a song.") }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp)) {
@@ -325,7 +328,7 @@ private fun TakeScreen(live: Live, t: Take, name: String, back: () -> Unit) {
     val report = remember(t) { live.takes.report(t) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp, 10.dp), Arrangement.spacedBy(12.dp)) {
         BackTitle(t.title.ifEmpty { name }, back)
-        Muted(listOfNotNull(if (t.title.isNotEmpty()) name else null, t.kind?.label, if (t.notes > 0) "${t.notes} ${if (t.kind == Kind.CHORDS) "chords" else "notes"} heard" else null).joinToString(", "))
+        Muted(listOfNotNull(if (t.title.isNotEmpty()) name else null, t.how.ifEmpty { t.kind?.label }, if (t.notes > 0) "${t.notes} ${if (t.kind == Kind.CHORDS) "chords" else "notes"} heard" else null).joinToString(", "))
         if (t.seconds > 0) LinearProgressIndicator({ if (playing) (live.elapsed / t.seconds).toFloat().coerceIn(0f, 1f) else 0f }, Modifier.fillMaxWidth().height(6.dp), color = c.text, trackColor = c.raised, drawStopIndicator = {})
         Act(if (playing) "■ Stop ${minutes(live.elapsed)}" else "▶ Hear it, ${minutes(t.seconds.toDouble())}", Modifier.fillMaxWidth(), live.running, c.play) { if (playing) live.stop() else live.hear(t) }
         if (report != null) ReportView(report)
@@ -461,6 +464,7 @@ fun SetupScreen(live: Live) {
         val quiet = live.quietDb
         Text(when {
             quiet == null -> "Keep quiet for three seconds to check the room."
+            live.humHz > 0 && quiet > GATE - 15 -> "There is a ${live.humHz} Hz hum from the mains. Unplug the charger, or move away from lamps and amplifiers."
             quiet < GATE - 10 -> "The room is quiet enough. Notes count from the line on."
             quiet < GATE -> "The room is a little noisy. Soft notes may be missed."
             else -> "The room is too noisy: it is louder than soft notes. Move away from fans and traffic, or closer to your instrument."

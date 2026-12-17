@@ -22,8 +22,39 @@ internal fun File.writeWhole(data: ByteArray) {
 class SongItem(val id: String, val title: String, val artist: String, val seconds: Int, val at: Long)
 
 class SongNote(val id: String, val pitch: Int, val start: Double, val dur: Double, val velocity: Int)
-class SongPart(val id: String, val name: String, val notes: List<SongNote>, val json: JSONObject)
+class SongPart(val id: String, val name: String, val notes: List<SongNote>, val json: JSONObject) {
+    /** [by] half steps higher. Notes keep their ids, so that marks and reports fit both. */
+    fun moved(by: Int): SongPart = if (by == 0) this else SongPart(id, name, notes.map { SongNote(it.id, it.pitch + by, it.start, it.dur, it.velocity) },
+        JSONObject(json.toString()).also { j -> for (n in j.getJSONArray("notes").objects()) n.put("pitch_midi", n.getInt("pitch_midi") + by) })
+}
 class SongChord(val symbol: String, val start: Double, val end: Double)
+
+/** "Am/G" [by] half steps higher: the root and the bass move, the rest is the kind of chord. */
+fun movedChord(symbol: String, by: Int) = if (by.mod(12) == 0) symbol else Regex("(^|/)([A-G])([#b♯♭]?)").replace(symbol) { m ->
+    val pc = "C D EF G A B".indexOf(m.groupValues[2]) + when (m.groupValues[3]) { "#", "♯" -> 1; "b", "♭" -> -1; else -> 0 }
+    m.groupValues[1] + PITCH_CLASSES[(pc + by).mod(12)]
+}
+private val PITCH_CLASSES = listOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+fun movedChords(track: JSONObject, by: Int) = if (by.mod(12) == 0) track else JSONObject(track.toString()).also { j ->
+    for (c in j.getJSONArray("chords").objects()) for (k in listOf("symbol", "root", "bass")) if (c.has(k) && !c.isNull(k)) c.put(k, movedChord(c.getString(k), by))
+}
+
+/** How badly notes suit an instrument: those it doesn't have count most, then bends and the far end of the neck. */
+private fun trouble(pitch: Int, kind: Kind, key: String): Int = when (kind) {
+    Kind.HARMONICA -> harpSpot(pitch, key)?.let { if (it.bend < 0) 5 else 0 } ?: 100
+    Kind.GUITAR -> guitarSpot(pitch)?.let { if (it.second > 12) 1 else 0 } ?: 100
+    Kind.KEYBOARD -> if (pitch in 21..108) 0 else 100
+    else -> 0
+}
+/** The whole octaves to move notes by so that [kind] plays them best: none, unless that helps. */
+fun bestOctave(pitches: List<Int>, kind: Kind, key: String): Int =
+    (-5..5).sortedBy { abs(it) }.minBy { o -> pitches.sumOf { trouble(it + 12 * o, kind, key) } }
+fun unplayable(pitches: List<Int>, kind: Kind, key: String) = pitches.count { trouble(it, kind, key) == 100 }
+/** The harmonica that has the most of these notes, with as few bends as can be; [key] itself unless another is better. */
+fun bestHarp(pitches: List<Int>, key: String): String = (listOf(key) + HARP_KEYS).minBy { k ->
+    val o = bestOctave(pitches, Kind.HARMONICA, k)
+    pitches.sumOf { trouble(it + 12 * o, Kind.HARMONICA, k) }
+}
 class Bar(val number: Int, val start: Double)
 
 /** A song opened to be played: what its UMDS document says, as the screens need it. */

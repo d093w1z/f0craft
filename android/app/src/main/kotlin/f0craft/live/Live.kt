@@ -11,8 +11,11 @@ import android.media.midi.MidiDeviceInfo
 import android.media.midi.MidiManager
 import android.os.Handler
 import android.os.Looper
+import android.net.Uri
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.util.Log
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -47,6 +50,7 @@ class Live(private val app: Context) {
     private var engine: Engine? = null
 
     // --- what the screens show ---
+    var tab by mutableStateOf(Tab.PLAY)
     var running by mutableStateOf(false); internal set
     var problem by mutableStateOf<String?>(null); private set
     /** The note to show: goes on for a second after it ends, marked by [sounding]. */
@@ -58,6 +62,7 @@ class Live(private val app: Context) {
     val trail = ArrayDeque<Heard?>()  // the last seconds, null where a note ended; drawn when [clock] changes
     var clock by mutableStateOf(0L); private set
     var levelDb by mutableStateOf(-120.0); private set
+    var humHz by mutableStateOf(0); private set                // 50 or 60: the mains are most of what is heard
     var quietDb by mutableStateOf<Double?>(null); private set  // the quietest of the last three seconds
     var chord by mutableStateOf<Chord?>(null); private set
     var keys by mutableStateOf(emptyList<Int>()); private set
@@ -177,6 +182,9 @@ class Live(private val app: Context) {
     // --- songs ---
 
     var practice by mutableStateOf<Practice?>(null)
+    val octave by derivedStateOf { practice?.let { p -> p.octave ?: bestOctave(p.part.notes.map { it.pitch + p.steps }, kind, key) } ?: 0 }
+    /** The part being practised, as it is to be played: in the key chosen, in an octave the instrument has. */
+    val mine by derivedStateOf { practice?.let { it.part.moved(it.steps + 12 * octave) } }
     /** The notes of the part that were played right in this pass, by id, as it goes; the score comes later and is stricter. */
     val hits = mutableStateMapOf<String, Boolean>()
 
@@ -184,8 +192,8 @@ class Live(private val app: Context) {
         val p = practice?.takeIf { !listening } ?: return
         if (t < hitsAt) hits.clear()  // the next pass of a loop
         hitsAt = t
-        if (kind == Kind.CHORDS) p.song.chords.forEachIndexed { i, h -> if (t >= h.start && t < h.end && chord?.symbol == h.symbol) hits["chord $i"] = true }
-        else for (n in p.part.notes) {
+        if (kind == Kind.CHORDS) p.chords.forEachIndexed { i, h -> if (t >= h.start && t < h.end && chord?.let { movedChord(it.symbol, 1) == movedChord(h.symbol, 1) } == true) hits["chord $i"] = true }  // C♯ is D♭
+        else for (n in mine!!.notes) {
             if (n.start > t) break
             if (n.id in hits) continue
             val right = if (kind == Kind.KEYBOARD) t < n.start + n.dur && n.pitch in keys
@@ -205,7 +213,7 @@ class Live(private val app: Context) {
     fun play(p: Practice, listen: Boolean = false) {
         listening = listen
         val song = p.song
-        val part = p.part
+        val part = mine!!
         report = null; hits.clear()
         mixSong(p)
         val notes = { ps: List<SongPart> -> JSONArray().also { a -> for (p in ps) for (n in p.notes) a.put(JSONArray().put(n.pitch).put(n.start).put(n.dur).put(n.velocity)) } }
@@ -213,10 +221,12 @@ class Live(private val app: Context) {
         if (kind == Kind.HARMONICA) for (n in part.notes) harpSpot(n.pitch, key)?.let {
             expected.put(JSONObject().put("start_sec", n.start).put("end_sec", n.start + n.dur).put("hole", it.hole).put("breath", if (it.draw) "draw" else "blow").put("bend", it.bend))
         }
-        start(SONG, JSONObject().put("synth", JSONObject().put("backing", notes(song.parts - part)).put("part", notes(listOf(part)))).put("duration_sec", song.end)
+        start(SONG, JSONObject().put("synth", JSONObject().put("backing", notes((song.parts - p.part).map { it.moved(p.steps) })).put("part", notes(listOf(part)))).put("duration_sec", song.end)
             .put("loop_start_sec", p.start).put("loop_end_sec", p.end).put("loop", p.loop).put("playback_rate", p.speed.toDouble()).put("expected", expected)
             .put("bpm", song.bpm).put("beats_per_bar", song.beats).put("beat_offset_sec", song.bars[0].start).put("metronome_enabled", p.click && song.steady).put("count_in", song.bpm > 0)
-            .put("record", !listen).put("record_sound", !listen).put("tag", JSONObject().put("kind", SONG).put("song_id", song.item.id).put("track_id", part.id).put("title", song.item.title)))
+            .put("record", !listen).put("record_sound", !listen).put("tag", JSONObject().put("kind", SONG).put("song_id", song.item.id).put("track_id", part.id).put("title", song.item.title)
+                .put("steps", p.steps).put("octave", octave).put("how", listOfNotNull(if (kind == Kind.CHORDS) "Chords" else part.name, kind.label.takeIf { kind != Kind.CHORDS }, if (p.speed != 1f) "${(p.speed * 100).roundToInt()} % speed" else null,
+                    if (p.from > 1 || p.to < song.bars.size) "bars ${p.from} to ${p.to}" else null).joinToString(", "))))
     }
     private fun mix(others: Float, part: Float) { engine?.command("set_mix", JSONObject().put("recording", others.toDouble()).put("part", part.toDouble())) }
 
@@ -225,10 +235,10 @@ class Live(private val app: Context) {
         val tag = m.getJSONObject("tag")
         val id = tag.getString("song_id")
         val song = practice?.song?.takeIf { it.item.id == id } ?: songs.all.find { it.id == id }?.let { runCatching { songs.open(it) }.getOrNull() } ?: return
-        val part = song.parts.find { it.id == tag.getString("track_id") } ?: return
+        val part = song.parts.find { it.id == tag.getString("track_id") }?.moved(tag.optInt("steps") + 12 * tag.optInt("octave")) ?: return
         val how = Kind.entries.find { it.id == m.getJSONObject("instrument").getString("kind") }
         val take = m.getJSONObject("takes").optJSONObject(if (how == Kind.KEYBOARD) "midi" else "audio") ?: run { problem = "Nothing was heard, so there is no score."; return }
-        val ref = if (how == Kind.CHORDS) song.chordTrack ?: run { problem = "This song has no chords to compare with."; return } else part.json
+        val ref = if (how == Kind.CHORDS) song.chordTrack?.let { movedChords(it, tag.optInt("steps")) } ?: run { problem = "This song has no chords to compare with."; return } else part.json
         val jam = m.getJSONObject("jam")
         val job = JSONObject().put("ref", ref).put("take", take).put("instrument", when (how) { Kind.KEYBOARD -> "midi"; Kind.CHORDS -> "chords"; else -> "audio" })
             .put("loop", JSONArray().put(jam.getDouble("loop_start_sec")).put(jam.getDouble("loop_end_sec"))).put("end_sec", jam.getDouble("end_sec"))
@@ -241,14 +251,19 @@ class Live(private val app: Context) {
         }
     }
 
+    /** A file the player chose: opened once it is read, unless a song is playing by then. */
+    fun import(uri: Uri) = import({ if (doing != SONG) { report = null; practice = Practice(songs.open(it), kind); tab = Tab.SONGS } }) {
+        val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Song"
+        (app.contentResolver.openInputStream(uri) ?: throw IOException("nothing to read")).use { it.readSong() to name }
+    }
     /** [read] gives the file and its name; it runs off the main thread. */
-    fun import(read: () -> Pair<ByteArray, String>) {
+    private fun import(added: (SongItem) -> Unit, read: () -> Pair<ByteArray, String>) {
         importing = true; problem = null
         thread {
             val result = runCatching { read().let { (data, name) -> songs.save(importSong(data, name)) } }
             main.post {
                 importing = false
-                result.onSuccess { songs.show(it) }.onFailure {
+                result.onSuccess { songs.show(it); added(it) }.onFailure {
                     Log.w("F0Craft", "song not imported", it)
                     problem = if (it is Unreadable) it.message else "The song could not be read or saved."
                 }
@@ -258,7 +273,7 @@ class Live(private val app: Context) {
     init {
         if (!settings.getBoolean("first song", false)) {
             settings.edit().putBoolean("first song", true).apply()
-            import { app.assets.open("ode-to-joy.musicxml").use { it.readBytes() } to "Ode to Joy" }
+            import({}) { app.assets.open("ode-to-joy.musicxml").use { it.readBytes() } to "Ode to Joy" }
         }
     }
 
@@ -318,6 +333,7 @@ class Live(private val app: Context) {
 
     private fun hear(a: JSONObject, now: Long) {
         levelDb = a.getDouble("rms_db")
+        humHz = a.optInt("hum_hz")
         levels += now to levelDb
         while (levels.first().first < now - 3 * RATE) levels.removeFirst()
         quietDb = if (levels.last().first - levels.first().first < 2 * RATE) null else levels.minOf { it.second }

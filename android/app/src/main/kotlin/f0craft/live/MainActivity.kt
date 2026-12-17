@@ -16,12 +16,12 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.IntentCompat
 
 /** Activity.display needs Android 11. */
 @Suppress("DEPRECATION") internal val android.app.Activity.screenNow: android.view.Display get() = windowManager.defaultDisplay
@@ -46,6 +46,18 @@ class MainActivity : ComponentActivity() {
             ?.let { m -> window.attributes = window.attributes.apply { preferredDisplayModeId = m.modeId } }
         live = Live(applicationContext)
         setContent { F0CraftTheme(live.highContrast) { App(live, allowed) { ask.launch(RECORD_AUDIO) } } }
+        if (state == null) open(intent)
+    }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); open(intent) }
+
+    /** A song that another app shares, or opens with this one. */
+    private fun open(i: Intent) {
+        val uri = when (i.action) {
+            Intent.ACTION_VIEW -> i.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java)
+            else -> null
+        }
+        if (uri?.scheme == "content") live.import(uri)  // never a file: path, which could name one of the app's own
     }
 
     override fun onStart() { super.onStart(); allowed = live.allowed; live.open() }
@@ -57,7 +69,7 @@ enum class Tab(val label: String) { PLAY("Play"), SONGS("Songs"), TAKES("Takes")
 @Composable
 fun App(live: Live, allowed: Boolean, ask: () -> Unit) {
     val c = LocalColours.current
-    var tab by rememberSaveable { mutableStateOf(Tab.PLAY) }
+    val tab = live.tab
     LaunchedEffect(Unit) { while (true) withFrameNanos { live.frame() } }
     Column(Modifier.fillMaxSize().background(c.app).safeDrawingPadding()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -76,7 +88,7 @@ fun App(live: Live, allowed: Boolean, ask: () -> Unit) {
         Row(Modifier.fillMaxWidth().background(c.panel).selectableGroup()) {
             for (t in Tab.entries) {
                 val on = t == tab
-                Column(Modifier.weight(1f).heightIn(min = 56.dp).selectable(on, role = Role.Tab) { tab = t }, horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.weight(1f).heightIn(min = 56.dp).selectable(on, role = Role.Tab) { live.tab = t }, horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.fillMaxWidth().height(3.dp).background(if (on) c.select else c.panel))
                     Box(Modifier.weight(1f, fill = false).padding(vertical = 14.dp)) {
                         Text(t.label, color = if (on) c.text else c.muted, fontSize = 14.sp, maxLines = 1, softWrap = false)

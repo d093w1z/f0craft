@@ -7,7 +7,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 
-class Take(val id: String, val at: Long, val kind: Kind?, val key: String, val seconds: Int, val notes: Int, val title: String, val score: Int?, val sound: File)
+class Take(val id: String, val at: Long, val kind: Kind?, val key: String, val seconds: Int, val notes: Int, val title: String, val score: Int?, val sound: File,
+    val song: String = "", val how: String = "")  // of a take with a song: the song's id, and the part, instrument, speed and bars
 
 /** What was played, newest first: for each take its sound, its notes as the engine wrote them, and what the list shows. */
 class Takes(private val folder: File) {
@@ -21,7 +22,7 @@ class Takes(private val folder: File) {
     }
 
     private fun read(id: String, j: JSONObject) = Take(id, j.getLong("at"), Kind.entries.find { it.id == j.getString("kind") }, j.getString("key"),
-        j.getInt("seconds"), j.getInt("notes"), j.optString("title"), if (j.has("score")) j.getInt("score") else null, File(folder, "$id.wav"))
+        j.getInt("seconds"), j.getInt("notes"), j.optString("title"), if (j.has("score")) j.getInt("score") else null, File(folder, "$id.wav"), j.optString("song"), j.optString("how"))
 
     /** True once everything is on disk. The list file comes last: without it there is no take, and it is asked for again. */
     fun save(m: JSONObject): Boolean {
@@ -35,7 +36,7 @@ class Takes(private val folder: File) {
             write("$id.take.json", m)
             val takes = m.getJSONObject("takes")
             val notes = takes.keys().asSequence().sumOf { k -> takes.getJSONObject(k).let { (it.optJSONArray("notes")?.length() ?: 0) + (it.optJSONArray("chords")?.length() ?: 0) } }
-            keep(id, wav, m.getJSONObject("instrument"), notes, m.optJSONObject("tag")?.optString("title") ?: "")
+            keep(id, wav, m.getJSONObject("instrument"), notes, m.optJSONObject("tag"))
         } catch (e: IOException) { Log.w("F0Craft", "take not saved", e); false }
     }
 
@@ -49,10 +50,10 @@ class Takes(private val folder: File) {
         }
     }
 
-    private fun keep(id: String, wav: File, instrument: JSONObject, notes: Int, title: String = ""): Boolean {
+    private fun keep(id: String, wav: File, instrument: JSONObject, notes: Int, tag: JSONObject? = null): Boolean {
         val seconds = ((wav.length() - 44) / 2 / Live.RATE).toInt()
         val j = JSONObject().put("at", wav.lastModified() - seconds * 1000L).put("kind", instrument.getString("kind")).put("key", instrument.getString("key"))
-            .put("seconds", seconds).put("notes", notes).put("title", title)
+            .put("seconds", seconds).put("notes", notes).put("title", tag?.optString("title") ?: "").put("song", tag?.optString("song_id") ?: "").put("how", tag?.optString("how") ?: "")
         write(id + LIST, j)
         all.add(0, read(id, j))
         return true
