@@ -69,7 +69,7 @@ class Live(private val app: Context) {
     var countIn by mutableStateOf(0); private set               // beats left before the song starts
     var report by mutableStateOf<Report?>(null)                 // of the take that has just ended
     var importing by mutableStateOf(false); private set
-    var speaker by mutableStateOf(false); private set           // sound comes from the phone itself
+    var speaker by mutableStateOf(false); internal set          // sound comes from the phone itself
     val takes = Takes(File(app.filesDir, "library/takes"))
     val songs = Songs(File(app.filesDir, "library/songs"))
     var delay by mutableStateOf<Delay?>(null); private set
@@ -172,7 +172,7 @@ class Live(private val app: Context) {
             .put("beats_per_bar", beats).put("metronome_enabled", true).put("record", false))
     }
     fun record() = start(TAKE, JSONObject().put("duration_sec", 3600).put("record_sound", true))
-    fun hear(take: Take) = start("hear ${take.id}", JSONObject().put("audio_path", take.sound.path).put("record", false))
+    fun hear(take: Take) { mix(1f, 1f); start("hear ${take.id}", JSONObject().put("audio_path", take.sound.path).put("record", false)) }
 
     // --- songs ---
 
@@ -181,7 +181,7 @@ class Live(private val app: Context) {
     val hits = mutableStateMapOf<String, Boolean>()
 
     private fun follow(t: Double, heardAt: Double?) {
-        val p = practice ?: return
+        val p = practice?.takeIf { !listening } ?: return
         if (t < hitsAt) hits.clear()  // the next pass of a loop
         hitsAt = t
         if (kind == Kind.CHORDS) p.song.chords.forEachIndexed { i, h -> if (t >= h.start && t < h.end && chord?.symbol == h.symbol) hits["chord $i"] = true }
@@ -195,12 +195,19 @@ class Live(private val app: Context) {
     }
     private var hitsAt = 0.0
 
-    /** The song's other parts are the backing; [part] can be turned down by itself. */
-    fun play(p: Practice) {
+    var listening by mutableStateOf(false); private set  // to the song, without playing along
+
+    /** From the phone's own speaker the microphone would hear the song and score that: then it stays silent but for the clicks. */
+    val silent get() = speaker && kind != Kind.KEYBOARD
+    private fun mixSong(p: Practice) = if (silent && !listening) mix(0f, 0f) else mix(p.others, if (listening) maxOf(p.mine, 0.6f) else p.mine)
+
+    /** The song's other parts are the backing; the player's own can be turned down by itself. [listen]: only to hear it, nothing is kept or scored. */
+    fun play(p: Practice, listen: Boolean = false) {
+        listening = listen
         val song = p.song
         val part = p.part
         report = null; hits.clear()
-        mix(p.others, p.mine)
+        mixSong(p)
         val notes = { ps: List<SongPart> -> JSONArray().also { a -> for (p in ps) for (n in p.notes) a.put(JSONArray().put(n.pitch).put(n.start).put(n.dur).put(n.velocity)) } }
         val expected = JSONArray()
         if (kind == Kind.HARMONICA) for (n in part.notes) harpSpot(n.pitch, key)?.let {
@@ -209,9 +216,9 @@ class Live(private val app: Context) {
         start(SONG, JSONObject().put("synth", JSONObject().put("backing", notes(song.parts - part)).put("part", notes(listOf(part)))).put("duration_sec", song.end)
             .put("loop_start_sec", p.start).put("loop_end_sec", p.end).put("loop", p.loop).put("playback_rate", p.speed.toDouble()).put("expected", expected)
             .put("bpm", song.bpm).put("beats_per_bar", song.beats).put("beat_offset_sec", song.bars[0].start).put("metronome_enabled", p.click && song.steady).put("count_in", song.bpm > 0)
-            .put("record_sound", true).put("tag", JSONObject().put("kind", SONG).put("song_id", song.item.id).put("track_id", part.id).put("title", song.item.title)))
+            .put("record", !listen).put("record_sound", !listen).put("tag", JSONObject().put("kind", SONG).put("song_id", song.item.id).put("track_id", part.id).put("title", song.item.title)))
     }
-    fun mix(others: Float, part: Float) { engine?.command("set_mix", JSONObject().put("recording", others.toDouble()).put("part", part.toDouble())) }
+    private fun mix(others: Float, part: Float) { engine?.command("set_mix", JSONObject().put("recording", others.toDouble()).put("part", part.toDouble())) }
 
     /** The take's notes against the part it was played to; null if there was nothing to hear or to compare with. */
     private fun scoreLater(m: JSONObject) {
@@ -354,6 +361,7 @@ class Live(private val app: Context) {
         outputName = name(out, "speaker")
         bluetooth = out?.type in BLUETOOTH
         speaker = out?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        if (doing == SONG) practice?.let(::mixSong)  // headphones pulled out or put in while it plays
     }
 
     // Measured once per pair of devices, and used again whenever they are back.

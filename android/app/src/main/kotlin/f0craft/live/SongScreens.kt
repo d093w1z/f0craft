@@ -142,7 +142,7 @@ private fun SongSettings(live: Live, p: Practice, back: () -> Unit) {
                 Text(if (live.delay?.state == "running") "Measuring. Keep quiet for a few seconds." else "Your timing can't be judged yet: the phone doesn't know its own delay. Measuring it takes five short beeps.")
                 if (live.delay?.state != "running") Act("Measure the delay", Modifier.fillMaxWidth(), live.running) { if (!live.muted) live.measureDelay() else live.tell("The phone's media volume is off. Turn it up to about half first.") }
             }
-            if (live.speaker && live.kind != Kind.KEYBOARD) Muted("Use headphones, or the microphone hears the song as well as you.")
+            if (live.silent) Muted("Without headphones the song is silent while you play, so that only you are scored. Wired headphones let you hear it.")
             if (live.bluetooth) Muted("Bluetooth headphones are late, and not always equally. Wired ones are better for this.")
             if (live.kind == Kind.CHORDS && song.chords.isEmpty()) Muted("This song has no chords written, so a take can't be scored.")
 
@@ -172,7 +172,10 @@ private fun SongSettings(live: Live, p: Practice, back: () -> Unit) {
             }
             DeleteAct("Delete this song", "Delete ${song.item.title}?", "The song is removed from this phone. Your takes of it stay.") { live.songs.delete(song.item); back() }
         }
-        Act(if (live.report == null) "▶ Start" else "▶ Again", Modifier.fillMaxWidth(), live.running, c.play) { live.play(p) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Act("Hear it", Modifier.weight(1f).height(60.dp), live.running) { live.play(p, listen = true) }
+            Act(if (live.report == null) "▶ Start" else "▶ Again", Modifier.weight(1.6f).height(60.dp), live.running, c.play) { live.play(p) }
+        }
     }
 }
 
@@ -249,7 +252,7 @@ private fun Lane(live: Live, p: Practice, modifier: Modifier) {
             for (s in 1..6) text("EBGDAE"[s - 1].toString(), 17.dp.toPx(), c.muted).let { drawText(it, topLeft = Offset(6.dp.toPx(), top + row * (s - 0.5f) - it.size.height / 2)) }
         }
         // Only what was wrong is drawn as a line: a right note shows by turning gold.
-        if (on && !chords) {
+        if (on && !chords && !live.listening) {
             var last: Heard? = null
             for (g in live.trail.toList()) {
                 val a = last

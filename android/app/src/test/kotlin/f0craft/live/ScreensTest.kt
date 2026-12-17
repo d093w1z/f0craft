@@ -70,6 +70,7 @@ class ScreensTest {
         val live = live(kind).also { it.highContrast = contrast }
         val s = song()
         live.practice = Practice(s, kind)
+        live.speaker = !playing
         // The fifth note a tone flat, the sixth left out: how wrong and missed look.
         if (playing) live.play(kind, until, until) { t -> melody(s)(t)?.let { if (t > 2.4 && t < 3.0) it - 2 else if (t > 3.0 && t < 3.6) null else it } }
         if (playing && kind == Kind.GUITAR) s.parts[0].notes.filter { it.start + 0.2 < until }.forEachIndexed { i, n -> assertEquals("note $i", i !in 4..5, n.id in live.hits) }
