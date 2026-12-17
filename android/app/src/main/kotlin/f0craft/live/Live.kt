@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONArray
@@ -22,6 +23,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 class Harp(val hole: Int, val draw: Boolean, val bend: Int, val unsure: Boolean)
@@ -44,7 +47,7 @@ class Live(private val app: Context) {
     private var engine: Engine? = null
 
     // --- what the screens show ---
-    var running by mutableStateOf(false); private set
+    var running by mutableStateOf(false); internal set
     var problem by mutableStateOf<String?>(null); private set
     /** The note to show: goes on for a second after it ends, marked by [sounding]. */
     var heard by mutableStateOf<Heard?>(null); private set
@@ -63,6 +66,7 @@ class Live(private val app: Context) {
     var beat by mutableStateOf(-1); private set  // beats since the metronome started, -1 while it is off
     var songTime by mutableStateOf<Double?>(null); private set  // where the song is, null while none plays
     var countingIn by mutableStateOf(false); private set
+    var countIn by mutableStateOf(0); private set               // beats left before the song starts
     var report by mutableStateOf<Report?>(null)                 // of the take that has just ended
     var importing by mutableStateOf(false); private set
     var speaker by mutableStateOf(false); private set           // sound comes from the phone itself
@@ -172,28 +176,48 @@ class Live(private val app: Context) {
 
     // --- songs ---
 
-    /** [from]..[to] in song seconds. The song's other parts are the backing; [part] can be turned down by itself. */
-    fun play(song: Song, part: SongPart, from: Double, to: Double, loop: Boolean, speed: Double, click: Boolean) {
-        report = null
+    var practice by mutableStateOf<Practice?>(null)
+    /** The notes of the part that were played right in this pass, by id, as it goes; the score comes later and is stricter. */
+    val hits = mutableStateMapOf<String, Boolean>()
+
+    private fun follow(t: Double, heardAt: Double?) {
+        val p = practice ?: return
+        if (t < hitsAt) hits.clear()  // the next pass of a loop
+        hitsAt = t
+        if (kind == Kind.CHORDS) p.song.chords.forEachIndexed { i, h -> if (t >= h.start && t < h.end && chord?.symbol == h.symbol) hits["chord $i"] = true }
+        else for (n in p.part.notes) {
+            if (n.start > t) break
+            if (n.id in hits) continue
+            val right = if (kind == Kind.KEYBOARD) t < n.start + n.dur && n.pitch in keys
+                else heardAt != null && sounding && heard?.settled == true && heardAt >= n.start && heardAt < n.start + n.dur && abs(heard!!.midi - n.pitch) < 0.5
+            if (right) hits[n.id] = true
+        }
+    }
+    private var hitsAt = 0.0
+
+    /** The song's other parts are the backing; [part] can be turned down by itself. */
+    fun play(p: Practice) {
+        val song = p.song
+        val part = p.part
+        report = null; hits.clear()
+        mix(p.others, p.mine)
         val notes = { ps: List<SongPart> -> JSONArray().also { a -> for (p in ps) for (n in p.notes) a.put(JSONArray().put(n.pitch).put(n.start).put(n.dur).put(n.velocity)) } }
         val expected = JSONArray()
         if (kind == Kind.HARMONICA) for (n in part.notes) harpSpot(n.pitch, key)?.let {
             expected.put(JSONObject().put("start_sec", n.start).put("end_sec", n.start + n.dur).put("hole", it.hole).put("breath", if (it.draw) "draw" else "blow").put("bend", it.bend))
         }
-        playing = song
         start(SONG, JSONObject().put("synth", JSONObject().put("backing", notes(song.parts - part)).put("part", notes(listOf(part)))).put("duration_sec", song.end)
-            .put("loop_start_sec", from).put("loop_end_sec", to).put("loop", loop).put("playback_rate", speed).put("expected", expected)
-            .put("bpm", song.bpm).put("beats_per_bar", song.beats).put("beat_offset_sec", song.bars[0].start).put("metronome_enabled", click && song.steady).put("count_in", song.bpm > 0)
+            .put("loop_start_sec", p.start).put("loop_end_sec", p.end).put("loop", p.loop).put("playback_rate", p.speed.toDouble()).put("expected", expected)
+            .put("bpm", song.bpm).put("beats_per_bar", song.beats).put("beat_offset_sec", song.bars[0].start).put("metronome_enabled", p.click && song.steady).put("count_in", song.bpm > 0)
             .put("record_sound", true).put("tag", JSONObject().put("kind", SONG).put("song_id", song.item.id).put("track_id", part.id).put("title", song.item.title)))
     }
-    private var playing: Song? = null
     fun mix(others: Float, part: Float) { engine?.command("set_mix", JSONObject().put("recording", others.toDouble()).put("part", part.toDouble())) }
 
     /** The take's notes against the part it was played to; null if there was nothing to hear or to compare with. */
     private fun scoreLater(m: JSONObject) {
         val tag = m.getJSONObject("tag")
         val id = tag.getString("song_id")
-        val song = playing?.takeIf { it.item.id == id } ?: songs.all.find { it.id == id }?.let { runCatching { songs.open(it) }.getOrNull() } ?: return
+        val song = practice?.song?.takeIf { it.item.id == id } ?: songs.all.find { it.id == id }?.let { runCatching { songs.open(it) }.getOrNull() } ?: return
         val part = song.parts.find { it.id == tag.getString("track_id") } ?: return
         val how = Kind.entries.find { it.id == m.getJSONObject("instrument").getString("kind") }
         val take = m.getJSONObject("takes").optJSONObject(if (how == Kind.KEYBOARD) "midi" else "audio") ?: run { problem = "Nothing was heard, so there is no score."; return }
@@ -233,13 +257,19 @@ class Live(private val app: Context) {
 
     // --- delay ---
 
+    fun tell(what: String) { problem = what }
+
     val muted get() = audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
     fun measureDelay() { if (doing.isNotEmpty()) stop(); engine?.command("start_calibration") }
 
     // --- once per frame of the screen ---
 
     fun frame() {
-        for (m in engine?.messages() ?: return) when (m.getString("type")) {
+        for (m in engine?.messages() ?: return) heard(m)
+    }
+
+    internal fun heard(m: JSONObject) {
+        when (m.getString("type")) {
             "telemetry" -> telemetry(m)
             // Told that it is saved only once it is: until then the engine keeps it.
             "session_take" -> if (m.optJSONObject("tag")?.optString("kind") in setOf(TAKE, SONG) && !m.isNull("sound_path")) {
@@ -267,6 +297,8 @@ class Live(private val app: Context) {
         if (doing.isEmpty() && before.isNotEmpty()) audio.abandonAudioFocusRequest(focus)  // it ended by itself
         elapsed = jam?.getDouble("elapsed_sec")?.coerceAtLeast(0.0) ?: 0.0
         songTime = if (doing == SONG) t.real("song_time_sec") ?: jam!!.getDouble("region_start_sec") else null
+        songTime?.let { follow(it, heard?.songTime) }
+        countIn = if (doing == SONG && t.getString("transport_state") == "count_in") ceil(-jam!!.getDouble("elapsed_sec") / jam.getDouble("playback_rate") * jam.getDouble("bpm") / 60).toInt().coerceAtLeast(1) else 0
         countingIn = doing == SONG && t.getString("transport_state") == "count_in"
         beat = if (doing == METRONOME) (elapsed * jam!!.getDouble("bpm") / 60).toInt() else -1
         devices(t.getJSONObject("audio_links"))

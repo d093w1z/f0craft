@@ -70,6 +70,8 @@ fun App(live: Live, allowed: Boolean, ask: () -> Unit) {
                 Tab.SETUP -> SetupScreen(live)
             }
         }
+        // While a song plays its notes have the whole screen, and no tab can be hit by accident.
+        if (live.doing == Live.SONG && tab == Tab.SONGS) return@Column
         live.problem?.let { Text(it, Modifier.fillMaxWidth().background(c.panel).padding(16.dp, 10.dp), color = c.error) }
         Row(Modifier.fillMaxWidth().background(c.panel).selectableGroup()) {
             for (t in Tab.entries) {

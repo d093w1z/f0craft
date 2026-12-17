@@ -4,6 +4,7 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -49,12 +51,16 @@ import kotlin.math.roundToInt
 
 @Composable internal fun Muted(text: String, modifier: Modifier = Modifier) = Text(text, modifier, color = LocalColours.current.muted)
 
+/** [fill]: the one thing a screen is for, e.g. green to play. Everything else stays grey. */
 @Composable
-internal fun Act(label: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun Act(label: String, modifier: Modifier = Modifier, enabled: Boolean = true, fill: Color? = null, onClick: () -> Unit) {
     val c = LocalColours.current
-    Button(onClick, modifier.heightIn(min = 52.dp), enabled, RoundedCornerShape(8.dp),
-        ButtonDefaults.buttonColors(c.strong, c.text, c.panel, c.muted), border = androidx.compose.foundation.BorderStroke(1.dp, c.control)) { Text(label) }
+    Button(onClick, modifier.heightIn(min = if (fill != null) 60.dp else 52.dp), enabled, RoundedCornerShape(8.dp),
+        ButtonDefaults.buttonColors(fill ?: c.strong, if (fill != null) c.app else c.text, c.panel, c.muted), contentPadding = PaddingValues(16.dp, 8.dp),
+        border = if (fill != null && enabled) null else androidx.compose.foundation.BorderStroke(1.dp, c.control)) { Text(label, textAlign = TextAlign.Center) }
 }
+
+@Composable internal fun Heading(text: String) = Text(text, Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleLarge)
 
 /** One choice of several; the chosen one is outlined and raised, not only coloured. */
 @Composable
@@ -85,7 +91,8 @@ private fun CentsMeter(cents: Double?, sounding: Boolean, modifier: Modifier = M
     Canvas(modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = cents?.let(::offBy) ?: "no note" }) {
         fun x(v: Double) = (size.width * (0.5 + v.coerceIn(-50.0, 50.0) / 108)).toFloat()
         val mid = size.height / 2
-        drawRect(c.strong, Offset(x(-IN_TUNE.toDouble()), 6f), Size(x(IN_TUNE.toDouble()) - x(-IN_TUNE.toDouble()), size.height - 12f))
+        val inTune = cents != null && kotlin.math.abs(cents) <= IN_TUNE + 0.5
+        drawRect(if (inTune && sounding) c.steady.copy(alpha = 0.45f) else c.strong, Offset(x(-IN_TUNE.toDouble()), 6f), Size(x(IN_TUNE.toDouble()) - x(-IN_TUNE.toDouble()), size.height - 12f))
         for (v in -50..50 step 10) {
             val h = if (v % 50 == 0) 0.35f else 0.18f
             drawLine(c.control, Offset(x(v.toDouble()), mid - size.height * h), Offset(x(v.toDouble()), mid + size.height * h), 2.dp.toPx())
@@ -100,30 +107,31 @@ private fun Trail(live: Live, modifier: Modifier = Modifier) {
     val c = LocalColours.current
     var centre by remember { mutableFloatStateOf(60f) }
     val paint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textAlign = android.graphics.Paint.Align.RIGHT } }
-    Canvas(modifier.semantics { contentDescription = "The pitch of the last ${Live.TRAIL_SECONDS} seconds" }) {
+    Canvas(modifier.clipToBounds().semantics { contentDescription = "The pitch of the last ${Live.TRAIL_SECONDS} seconds" }) {
         val now = live.clock  // read here: a new moment draws again
         val notes = live.trail.filterNotNull().filter { it.settled }
         val lo0 = notes.minOfOrNull { it.midi }?.toFloat() ?: centre
         val hi0 = notes.maxOfOrNull { it.midi }?.toFloat() ?: centre
-        centre += ((lo0 + hi0) / 2 - centre) * 0.1f
+        val middle = (lo0 + hi0) / 2
+        centre = if (kotlin.math.abs(middle - centre) > 5) middle else centre + (middle - centre) * 0.1f  // a jump at once, small moves calmly
         val span = max(10f, hi0 - lo0 + 3)
         val gutter = 44.dp.toPx()
         fun y(m: Float) = (centre + span / 2 - m) / span * size.height
         fun x(s: Long) = gutter + (1 - (now - s) / (Live.TRAIL_SECONDS * Live.RATE).toFloat()) * (size.width - gutter)
         paint.color = android.graphics.Color.argb(c.muted.alpha, c.muted.red, c.muted.green, c.muted.blue)
-        paint.textSize = 13.dp.toPx()
+        paint.textSize = 15.dp.toPx()
         for (m in ceil(centre - span / 2).toInt()..floor(centre + span / 2).toInt()) {
             drawLine(c.line, Offset(gutter, y(m.toFloat())), Offset(size.width, y(m.toFloat())), if (m % 12 == 0) 2f else 1f)
             if (m % 12 !in setOf(1, 3, 6, 8, 10) && size.height / span > 5.dp.toPx() || m % 12 == 0)
                 drawIntoCanvas { it.nativeCanvas.drawText(noteName(m), gutter - 8.dp.toPx(), y(m.toFloat()) + paint.textSize * 0.35f, paint) }
         }
         var last: Heard? = null
-        for (h in live.trail) {
+        for (h in live.trail.toList()) {
             val a = last
             last = if (h != null && h.settled) h else null
             if (h == null || a == null || !h.settled || h.sample - a.sample > Live.RATE / 10 || x(a.sample) < gutter) continue
             val colour = when { h.state.startsWith("bend") -> c.bend; h.state == "vibrato" -> c.vibrato; else -> c.steady }
-            drawLine(colour, Offset(x(a.sample), y(a.midi.toFloat())), Offset(x(h.sample), y(h.midi.toFloat())), 4.dp.toPx(), StrokeCap.Round)
+            drawLine(colour, Offset(x(a.sample), y(a.midi.toFloat())), Offset(x(h.sample), y(h.midi.toFloat())), 6.dp.toPx(), StrokeCap.Round)
         }
     }
 }
@@ -146,32 +154,33 @@ fun PlayScreen(live: Live) {
     var choosing by rememberSaveable { mutableStateOf(false) }
     if (choosing) return InstrumentChoice(live) { choosing = false }
     BoxWithConstraints(Modifier.fillMaxSize().padding(16.dp, 12.dp)) {
+        val c = LocalColours.current
         val wide = maxWidth > maxHeight
-        val big = if (wide) maxHeight * 0.36f else minOf(maxWidth * 0.42f, maxHeight * 0.27f)
+        val big = if (wide) maxHeight * 0.24f else minOf(maxWidth * 0.42f, maxHeight * 0.27f)
         val top = @Composable {
             val recording = live.doing == Live.TAKE
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                Act(live.kind.label + if (live.kind == Kind.HARMONICA) " in ${pretty(live.key)}" else "", Modifier.weight(1f), !recording) { choosing = true }
-                Act(if (recording) "■ Stop ${minutes(live.elapsed)}" else "● Record", enabled = live.running) { if (recording) live.stop() else live.record() }
+                Act(live.kind.label + if (live.kind == Kind.HARMONICA) " in ${pretty(live.key)}" else "", Modifier.weight(1f).height(60.dp), !recording) { choosing = true }
+                Act(if (recording) "■ Stop ${minutes(live.elapsed)}" else "● Record", Modifier.height(60.dp), live.running, c.record) { if (recording) live.stop() else live.record() }
             }
         }
         val now = @Composable {
             when (live.kind) {
                 Kind.KEYBOARD -> Keys(live, big)
                 Kind.CHORDS -> ChordNow(live, big)
-                else -> NoteNow(live, big)
+                else -> NoteNow(live, big, wide)
             }
         }
         val below = @Composable { m: Modifier -> if (live.kind != Kind.CHORDS && live.kind != Kind.KEYBOARD) Trail(live, m.fillMaxWidth()) else Spacer(m) }
         if (wide) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Column(Modifier.weight(1f).fillMaxHeight()) { top(); Spacer(Modifier.weight(1f)); now(); Spacer(Modifier.weight(1f)) }
+            Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) { top(); now() }
             if (live.kind != Kind.CHORDS && live.kind != Kind.KEYBOARD) below(Modifier.weight(1f).fillMaxHeight())
         } else Column(Modifier.fillMaxSize(), Arrangement.spacedBy(12.dp)) { top(); now(); below(Modifier.weight(1f)) }
     }
 }
 
 @Composable
-private fun NoteNow(live: Live, big: Dp) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun NoteNow(live: Live, big: Dp, low: Boolean) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
     val c = LocalColours.current
     val h = live.heard
     val sure = live.sounding && h?.settled == true
@@ -185,7 +194,7 @@ private fun NoteNow(live: Live, big: Dp) = Column(horizontalAlignment = Alignmen
     CentsMeter(h?.let { live.steadyCents.takeIf { live.steadyMidi != null } }, live.sounding)
     Text(if (live.steadyMidi == null || h == null) "" else offBy(live.steadyCents), color = if (live.sounding) c.text else c.muted, style = MaterialTheme.typography.titleLarge)
     if (live.kind == Kind.HARMONICA) {
-        HarpHoles(harp, sure)
+        HarpHoles(harp, sure, low)
         Text(when { harp == null -> ""
             harp.bend == 0 -> "Hole ${harp.hole}, ${if (harp.draw) "draw" else "blow"}"
             else -> "Hole ${harp.hole}, ${if (harp.draw) "draw" else "blow"}, bent ${-harp.bend} half step${if (harp.bend < -1) "s" else ""}" } +
@@ -193,17 +202,18 @@ private fun NoteNow(live: Live, big: Dp) = Column(horizontalAlignment = Alignmen
     }
 }
 
+/** [low]: there is no room for arrows above and below the numbers; the line under them says which way to breathe. */
 @Composable
-private fun HarpHoles(now: Harp?, sure: Boolean) = Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), Arrangement.spacedBy(3.dp)) {
+private fun HarpHoles(now: Harp?, sure: Boolean, low: Boolean) = Row(Modifier.fillMaxWidth().padding(vertical = if (low) 2.dp else 8.dp), Arrangement.spacedBy(3.dp)) {
     val c = LocalColours.current
     for (hole in 1..10) {
         val on = now?.hole == hole
         val back = when { !on -> c.raised; !sure -> c.strong; now!!.bend < 0 -> c.bend; else -> c.steady }
         Column(Modifier.weight(1f).clip(RoundedCornerShape(4.dp)).background(back).padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             val ink = if (on && sure) c.app else c.muted
-            Text(if (on && !now!!.draw) "▲" else " ", color = ink)  // breath goes in at the top, out at the bottom
+            if (!low) Text(if (on && !now!!.draw) "▲" else " ", color = ink)  // breath goes in at the top, out at the bottom
             Text("$hole", color = ink, fontWeight = FontWeight.Bold)
-            Text(if (on && now!!.draw) "▼" else " ", color = ink)
+            if (!low) Text(if (on && now!!.draw) "▼" else " ", color = ink)
         }
     }
 }
@@ -250,7 +260,7 @@ private fun Keys(live: Live, big: Dp) = Column(Modifier.fillMaxWidth(), horizont
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun InstrumentChoice(live: Live, done: () -> Unit) {
+internal fun InstrumentChoice(live: Live, done: () -> Unit) {
     androidx.activity.compose.BackHandler(onBack = done)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(8.dp)) {
         Text("What do you play?", style = MaterialTheme.typography.titleLarge)
@@ -273,42 +283,60 @@ internal fun minutes(s: Double) = "%d:%02d".format(s.toInt() / 60, s.toInt() % 6
 
 @Composable
 fun TakesScreen(live: Live) {
-    var delete by remember { mutableStateOf<Take?>(null) }
-    var shown by remember { mutableStateOf<Take?>(null) }
-    shown?.let { t ->
-        androidx.activity.compose.BackHandler { shown = null }
-        val r = remember(t) { live.takes.report(t) }
-        return Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp)) {
-            Act("Back") { shown = null }
-            Text(t.title, style = MaterialTheme.typography.titleLarge)
-            if (r != null) ReportView(r)
-        }
-    }
+    var open by remember { mutableStateOf<String?>(null) }
     val app = LocalContext.current
     fun name(t: Take) = DateUtils.formatDateTime(app, t.at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH)
-    if (live.takes.all.isEmpty()) return Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) { Muted("No takes yet. Press Record on the Play screen, and hear yourself here.") }
+    live.takes.all.find { it.id == open }?.let { return TakeScreen(live, it, name(it)) { open = null } }
+    if (live.takes.all.isEmpty()) return Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) { Muted("No takes yet. Press Record on the Play tab, or play along with a song.") }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp)) {
         items(live.takes.all, { it.id }) { t ->
-            val playing = live.doing == "hear ${t.id}"
-            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(t.title.ifEmpty { name(t) }, fontWeight = FontWeight.Bold)
-                    if (t.title.isNotEmpty()) Muted(name(t))
-                    Muted(listOfNotNull(t.kind?.label, if (playing) "${minutes(live.elapsed)} of ${minutes(t.seconds.toDouble())}" else minutes(t.seconds.toDouble()),
-                        if (t.notes > 0) "${t.notes} ${if (t.kind == Kind.CHORDS) "chords" else "notes"}" else null).joinToString(", "))
-                }
-                if (t.score != null) Act("${t.score}", Modifier.semantics { contentDescription = "Score ${t.score}. Show how it went" }) { shown = t }
-                Act(if (playing) "Stop" else "Play", enabled = live.running) { if (playing) live.stop() else live.hear(t) }
-                Act("Delete", enabled = !playing) { delete = t }
-            }
-            HorizontalDivider(color = LocalColours.current.line)
+            ListRow(t.title.ifEmpty { name(t) }, listOfNotNull(if (t.title.isNotEmpty()) name(t) else t.kind?.label, minutes(t.seconds.toDouble())).joinToString(", "),
+                t.score?.let { "$it" }, t.score?.let { "Score $it of 100" }) { open = t.id }
         }
     }
-    delete?.let { t ->
-        AlertDialog({ delete = null }, { TextButton({ live.takes.delete(t); delete = null }) { Text("Delete") } },
-            dismissButton = { TextButton({ delete = null }) { Text("Keep") } },
-            title = { Text("Delete the take of ${name(t)}?") }, text = { Text("Its sound and notes are removed from this phone for good.") })
+}
+
+/** Something to open: its name, a line about it, and perhaps a number that counts. */
+@Composable
+internal fun ListRow(title: String, about: String, number: String? = null, numberSaid: String? = null, onClick: () -> Unit) {
+    val c = LocalColours.current
+    Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).clickable(role = Role.Button, onClick = onClick).padding(vertical = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { Text(title, fontWeight = FontWeight.Bold); Muted(about) }
+        if (number != null) Text(number, Modifier.semantics { contentDescription = numberSaid ?: number }, style = MaterialTheme.typography.titleLarge)
+        Text("›", color = c.muted, style = MaterialTheme.typography.titleLarge)
     }
+    HorizontalDivider(color = c.line)
+}
+
+/** At the end of a screen, and asked twice: it can't be undone. */
+@Composable
+internal fun DeleteAct(label: String, question: String, what: String, delete: () -> Unit) {
+    var sure by remember { mutableStateOf(false) }
+    TextButton({ sure = true }, Modifier.heightIn(min = 52.dp)) { Text(label, color = LocalColours.current.error) }
+    if (sure) AlertDialog({ sure = false }, { TextButton({ sure = false; delete() }) { Text("Delete", color = LocalColours.current.error) } },
+        dismissButton = { TextButton({ sure = false }) { Text("Keep") } }, title = { Text(question) }, text = { Text(what) })
+}
+
+@Composable
+private fun TakeScreen(live: Live, t: Take, name: String, back: () -> Unit) {
+    androidx.activity.compose.BackHandler(onBack = back)
+    val c = LocalColours.current
+    val playing = live.doing == "hear ${t.id}"
+    val report = remember(t) { live.takes.report(t) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp, 10.dp), Arrangement.spacedBy(12.dp)) {
+        BackTitle(t.title.ifEmpty { name }, back)
+        Muted(listOfNotNull(if (t.title.isNotEmpty()) name else null, t.kind?.label, if (t.notes > 0) "${t.notes} ${if (t.kind == Kind.CHORDS) "chords" else "notes"} heard" else null).joinToString(", "))
+        if (t.seconds > 0) LinearProgressIndicator({ if (playing) (live.elapsed / t.seconds).toFloat().coerceIn(0f, 1f) else 0f }, Modifier.fillMaxWidth().height(6.dp), color = c.text, trackColor = c.raised, drawStopIndicator = {})
+        Act(if (playing) "■ Stop ${minutes(live.elapsed)}" else "▶ Hear it, ${minutes(t.seconds.toDouble())}", Modifier.fillMaxWidth(), live.running, c.play) { if (playing) live.stop() else live.hear(t) }
+        if (report != null) ReportView(report)
+        if (!playing) DeleteAct("Delete this take", "Delete this take?", "Its sound and notes are removed from this phone for good.") { live.takes.delete(t); back() }
+    }
+}
+
+@Composable
+internal fun BackTitle(title: String, back: () -> Unit) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Act("‹", Modifier.semantics { contentDescription = "Back" }, onClick = back)
+    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 2)
 }
 
 // --- tools ---
@@ -340,16 +368,16 @@ fun TunerScreen(live: Live) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val big = minOf(maxWidth * 0.4f, maxHeight * 0.3f)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp, 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth().selectableGroup(), Arrangement.spacedBy(8.dp)) {
-                Choice("Any note", !guitar, Modifier.weight(1f)) { guitar = false }
-                Choice("Guitar strings", guitar, Modifier.weight(1f)) { guitar = true }
-            }
             if (want == null) Box(Modifier.height(big), Alignment.Center) { Muted(if (guitar) "Play one string" else "Play or sing a note") }
             else Huge(noteText(want), big, if (live.sounding) c.text else c.muted)
             val cents = if (midi == null || want == null) null else (midi - want) * 100
             CentsMeter(cents, live.sounding)
             Text(if (cents == null) " " else if (guitar) tuneString(midi!!, want!!) else offBy(cents),
                 color = if (live.sounding) c.text else c.muted, style = MaterialTheme.typography.titleLarge)
+            Row(Modifier.fillMaxWidth().selectableGroup(), Arrangement.spacedBy(8.dp)) {
+                Choice("Any note", !guitar, Modifier.weight(1f)) { guitar = false }
+                Choice("Guitar strings", guitar, Modifier.weight(1f)) { guitar = true }
+            }
             if (guitar) {
                 Row(Modifier.fillMaxWidth().selectableGroup(), Arrangement.spacedBy(6.dp)) {
                     for (m in GUITAR) Choice(noteName(m), string == m, Modifier.weight(1f)) { string = if (string == m) null else m }
@@ -395,13 +423,13 @@ fun MetronomeScreen(live: Live) {
                 Act("+", Modifier.semantics { contentDescription = "Faster by one" }) { live.bpm = (live.bpm + 1).coerceAtMost(300) }
             }
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                Act("Tap the beat", Modifier.weight(1f)) {
+                Act("Tap the beat", Modifier.weight(1f).height(60.dp)) {
                     val now = android.os.SystemClock.uptimeMillis()
                     if (taps.isNotEmpty() && now - taps.last() > 2500) taps.clear()
                     taps += now
                     tapTempo(taps)?.let { live.bpm = it }
                 }
-                Act(if (on) "Stop" else "Start", Modifier.weight(1f), live.running) {
+                Act(if (on) "■ Stop" else "▶ Start", Modifier.weight(1f), live.running, c.play) {
                     if (on) live.stop() else { started = live.bpm to live.beats; live.startMetronome() }
                 }
             }
