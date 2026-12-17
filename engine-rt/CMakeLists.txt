@@ -33,7 +33,7 @@ add_library(f0craft_dsp src/dsp/richter.cpp src/dsp/bend_classifier.cpp)
 target_include_directories(f0craft_dsp PUBLIC src)
 target_compile_options(f0craft_dsp PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 
-foreach(t richter_test bend_classifier_test)
+foreach(t richter_test bend_classifier_test hum_test)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE f0craft_dsp)
   target_compile_options(${t} PRIVATE -UNDEBUG)

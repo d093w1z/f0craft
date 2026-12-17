@@ -4,6 +4,7 @@
 #include "audio/render_notes.hpp"
 #include "dsp/bend_classifier.hpp"
 #include "dsp/chord_tracker.hpp"
+#include "dsp/hum.hpp"
 #include "dsp/pitch_tracker.hpp"
 #include "dsp/richter.hpp"
 #include "session/session_take.hpp"
@@ -99,9 +100,10 @@ class Worker {
 public:
     Worker(audio::EngineCore& eng, Shared& sh, rt::SpscQueue<PitchOut, 1024>& out, rt::SpscQueue<ChordOut, 64>& chords)
         : eng_(eng), sh_(sh), out_(out), chords_(chords), tracker_(std::make_unique<dsp::PitchTracker>(dsp::pitch_config("harmonica", eng.sample_rate()))),
-          classifier_({.hop_sec = 256.0 / eng.sample_rate()}) {}
+          classifier_({.hop_sec = 256.0 / eng.sample_rate()}), hum_(std::uint32_t(eng.sample_rate())) {}
 
     std::atomic<bool> stop{false};  // run() returns
+    std::atomic<int> hum_hz{0};     // mains hum, if that is most of what is heard
     std::atomic<bool> calibrate_request{false}, calibrate_cancel{false};
 
     void run() {
@@ -155,6 +157,7 @@ public:
 
 private:
     void feed(float x, std::vector<float>& hop) {
+        if (hum_.process(x)) hum_hz = hum_.hz();
         if (chord_tracker_) {
             ChordOut c;
             if (chord_tracker_->process(x, c.frame)) {
@@ -284,6 +287,7 @@ private:
     std::string kind_ = "harmonica";
     float a4_ = 440.0f;
     dsp::BendClassifier classifier_;
+    dsp::HumDetector hum_;
     dsp::RichterHarmonica harp_{"C"};
     std::optional<int> prev_hole_;
     Shared::Guide guide_;
@@ -803,7 +807,7 @@ struct LiveSession::Impl {
             const auto rtt = cal.state == "done" ? std::uint64_t(cal.round_trip_samples) : 0;
             const double aligned = q.sample >= rtt ? eng.song_time(q.sample - rtt) : -1;
             const float peak = eng.take_input_peak();
-            in = {{"sample_index", q.sample}, {"rms_db", q.rms_db}, {"peak_db", 20.0f * std::log10(std::max(peak, 1e-6f))}, {"pitched", q.pitched}, {"settled", agreeing >= kSettled},
+            in = {{"sample_index", q.sample}, {"rms_db", q.rms_db}, {"peak_db", 20.0f * std::log10(std::max(peak, 1e-6f))}, {"pitched", q.pitched}, {"settled", agreeing >= kSettled}, {"hum_hz", worker.hum_hz.load()},
                   {"freq_hz", q.pitched ? json(q.freq_hz) : json(nullptr)},
                   {"midi_float", q.pitched ? json(q.midi_float) : json(nullptr)},
                   {"cents_offset", q.pitched ? json(q.cents) : json(nullptr)}, {"confidence", q.confidence},
