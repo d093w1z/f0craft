@@ -1,4 +1,7 @@
-plugins { id("com.android.application") }
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
 
 android {
     namespace = "f0craft.live"
@@ -15,5 +18,15 @@ android {
         externalNativeBuild { cmake { targets += "f0craft_android"; arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=RelWithDebInfo") } }
     }
     externalNativeBuild { cmake { path = file("../../CMakeLists.txt"); version = "3.31.6" } }
+    buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+}
+
+dependencies {
+    // The newest that build with SDK 36.
+    implementation(platform("androidx.compose:compose-bom:2026.06.01"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.12.4")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")  // Android has it built in
 }

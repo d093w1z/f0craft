@@ -1,0 +1,95 @@
+{
+ "schema_version": "1.0.0",
+ "metadata": {
+  "title": "two_parts",
+  "artist": null,
+  "duration_sec": 8.5,
+  "source_type": "midi_file",
+  "sample_rate": 48000,
+  "audio_offset_sec": 0.0,
+  "tuning_a4_hz": 440.0,
+  "loudness_lufs": null
+ },
+ "global_analysis": {
+  "tempo": {
+   "bpm": 120.0,
+   "confidence": 1.0,
+   "source": "midi_file",
+   "alternatives": []
+  },
+  "key": {
+   "root": "Eb",
+   "mode": "minor",
+   "confidence": 1.0,
+   "source": "midi_file"
+  },
+  "time_signature": {
+   "numerator": 3,
+   "denominator": 4,
+   "confidence": 1.0,
+   "source": "midi_file"
+  }
+ },
+ "tracks": [
+  {
+   "track_id": "midi_ch1",
+   "role": "melody",
+   "instrument": "gm_program_0",
+   "provenance": "human_verified",
+   "algorithm": "midi_file",
+   "sections": [],
+   "beats": [],
+   "chords": [],
+   "notes": [
+    {
+     "note_id": "n_0001",
+     "pitch_midi": 40,
+     "cents_offset": 0.0,
+     "start_sec": 0.43645833333333334,
+     "duration_sec": 1.2807291666666667,
+     "velocity": 127,
+     "confidence": 1.0,
+     "source": "midi_file",
+     "pitch_contour": null,
+     "instrument_meta": null
+    }
+   ]
+  },
+  {
+   "track_id": "midi_ch3",
+   "role": "melody",
+   "instrument": "gm_program_24",
+   "provenance": "human_verified",
+   "algorithm": "midi_file",
+   "sections": [],
+   "beats": [],
+   "chords": [],
+   "notes": [
+    {
+     "note_id": "n_0001",
+     "pitch_midi": 60,
+     "cents_offset": 0.0,
+     "start_sec": 0.0,
+     "duration_sec": 0.5,
+     "velocity": 70,
+     "confidence": 1.0,
+     "source": "midi_file",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0002",
+     "pitch_midi": 60,
+     "cents_offset": 0.0,
+     "start_sec": 0.25,
+     "duration_sec": 1.5,
+     "velocity": 80,
+     "confidence": 1.0,
+     "source": "midi_file",
+     "pitch_contour": null,
+     "instrument_meta": null
+    }
+   ]
+  }
+ ]
+}

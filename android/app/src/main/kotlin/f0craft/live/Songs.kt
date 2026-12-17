@@ -1,0 +1,140 @@
+package f0craft.live
+
+import android.util.Log
+import androidx.compose.runtime.mutableStateListOf
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import kotlin.math.abs
+
+internal fun JSONArray.objects() = List(length()) { getJSONObject(it) }
+internal fun JSONObject.real(name: String) = if (isNull(name)) null else getDouble(name)
+
+/** Written beside its place and then moved there: it is whole, or it isn't there. */
+internal fun File.writeWhole(data: ByteArray) {
+    val part = File(path + ".part")
+    part.outputStream().use { it.write(data); it.fd.sync() }
+    if (!part.renameTo(this)) throw IOException("can't write $name")
+}
+
+class SongItem(val id: String, val title: String, val artist: String, val seconds: Int, val at: Long)
+
+class SongNote(val id: String, val pitch: Int, val start: Double, val dur: Double, val velocity: Int)
+class SongPart(val id: String, val name: String, val notes: List<SongNote>, val json: JSONObject)
+class SongChord(val symbol: String, val start: Double, val end: Double)
+class Bar(val number: Int, val start: Double)
+
+/** A song opened to be played: what its UMDS document says, as the screens need it. */
+class Song(val item: SongItem, doc: JSONObject) {
+    private val tracks = doc.getJSONArray("tracks").objects().filter { it.getString("role") != "user_take" }
+    private val analysis = doc.getJSONObject("global_analysis")
+    val seconds = doc.getJSONObject("metadata").getDouble("duration_sec")
+    /** 0: nobody knows, so no clicks. */
+    val bpm = analysis.optJSONObject("tempo")?.let { if (it.getDouble("confidence") > 0) it.getDouble("bpm") else null } ?: 0.0
+    val beats = analysis.optJSONObject("time_signature")?.getInt("numerator") ?: 4
+    val parts = tracks.filter { it.getJSONArray("notes").length() > 0 }.map { t ->
+        SongPart(t.getString("track_id"), partName(t), t.getJSONArray("notes").objects().map { n ->
+            SongNote(n.getString("note_id"), n.getInt("pitch_midi"), n.getDouble("start_sec"), n.getDouble("duration_sec"), if (n.isNull("velocity")) 90 else n.getInt("velocity"))
+        }, t)
+    }
+    /** The track with the chords, if the song has any. */
+    val chordTrack: JSONObject? = tracks.find { (it.optJSONArray("chords")?.length() ?: 0) > 0 }
+    val chords = chordTrack?.getJSONArray("chords")?.objects()?.map { SongChord(pretty(it.getString("symbol")), it.getDouble("start_sec"), it.getDouble("end_sec")) } ?: emptyList()
+    /** From the written beats, else counted off at the tempo. */
+    val bars: List<Bar> = tracks.firstNotNullOfOrNull { t -> t.optJSONArray("beats")?.takeIf { it.length() > 0 } }
+        ?.let { b -> b.objects().filter { it.getBoolean("is_downbeat") }.mapIndexed { i, x -> Bar(i + 1, x.getDouble("time_sec")) } }
+        ?: if (bpm > 0) generateSequence(0) { it + 1 }.map { Bar(it + 1, it * beats * 60 / bpm) }.takeWhile { it.start < seconds }.toList() else listOf(Bar(1, 0.0))
+    val end = maxOf(seconds, parts.maxOfOrNull { p -> p.notes.maxOf { it.start + it.dur } } ?: 0.0)
+    fun endOf(bar: Int) = bars.getOrNull(bar)?.start ?: end  // bar: its number, from 1
+
+    /** The song clicks at one tempo; a score that changes tempo would drift away from that. */
+    val steady = bpm > 0 && bars.all { b -> ((b.start - bars[0].start) * bpm / 60).let { abs(it - Math.rint(it)) < 0.05 } }
+}
+
+private val FAMILIES = listOf("Piano", "Bells and mallets", "Organ", "Guitar", "Bass", "Strings", "Choir and ensemble", "Brass", "Reeds", "Flutes", "Synth lead", "Synth pad",
+    "Synth effects", "Folk instruments", "Percussion", "Sound effects")
+private fun partName(t: JSONObject): String {
+    val id = t.getString("track_id")
+    val program = t.getString("instrument").removePrefix("gm_program_").toIntOrNull()
+    return if (id.startsWith("midi_ch") && program in 0..127) "${FAMILIES[program!! / 8]} (${id.removePrefix("midi_ch")})" else id.replace('_', ' ')
+}
+
+/** The songs on this phone. Each is a UMDS document, as on the desktop, and what the list shows of it. */
+class Songs(private val folder: File) {
+    val all = mutableStateListOf<SongItem>()
+
+    init {
+        folder.mkdirs()
+        all += folder.listFiles { f -> f.name.endsWith(LIST) }!!.mapNotNull { f ->
+            try { item(f.name.removeSuffix(LIST), JSONObject(f.readText())) } catch (e: JSONException) { Log.w("F0Craft", "unreadable ${f.name}", e); null }
+        }.sortedByDescending { it.at }
+    }
+
+    private fun item(id: String, j: JSONObject) = SongItem(id, j.getString("title"), j.getString("artist"), j.getInt("seconds"), j.getLong("at"))
+
+    /** Off the main thread. Returns what the list needs; [show] it on the main thread. */
+    fun save(doc: JSONObject): SongItem {
+        val id = doc.getString("song_id")
+        val m = doc.getJSONObject("metadata")
+        File(folder, "$id.f0c").writeWhole(doc.toString().toByteArray())
+        val j = JSONObject().put("title", m.getString("title")).put("artist", if (m.isNull("artist")) "" else m.getString("artist"))
+            .put("seconds", m.getDouble("duration_sec").toInt()).put("at", System.currentTimeMillis())
+        File(folder, id + LIST).writeWhole(j.toString().toByteArray())
+        return item(id, j)
+    }
+    fun show(i: SongItem) = all.add(0, i)
+    fun open(i: SongItem) = Song(i, JSONObject(File(folder, "${i.id}.f0c").readText()))
+    fun delete(i: SongItem) {
+        File(folder, i.id + LIST).delete()
+        File(folder, "${i.id}.f0c").delete()
+        all.remove(i)
+    }
+
+    private companion object { const val LIST = ".list.json" }
+}
+
+/** Where the part's notes lie on a harmonica: the engine prefers that hole when a pitch has two (ui/src/instrument.ts, harpSpot). */
+fun harpSpot(midi: Int, key: String): Harp? {
+    val off = HARP_KEYS.indexOf(key) - 5
+    for (i in 0 until 10) {
+        if (HARP_DRAW[i] + off == midi) return Harp(i + 1, true, 0, false)
+        if (HARP_BLOW[i] + off == midi) return Harp(i + 1, false, 0, false)
+    }
+    for (i in 0 until 10) {
+        val b = HARP_BLOW[i] + off
+        val d = HARP_DRAW[i] + off
+        if (d > b && midi > b && midi < d) return Harp(i + 1, true, midi - d, false)
+        if (b > d && midi > d && midi < b) return Harp(i + 1, false, midi - b, false)
+    }
+    return null
+}
+private val HARP_BLOW = listOf(60, 64, 67, 72, 76, 79, 84, 88, 91, 96)
+private val HARP_DRAW = listOf(62, 67, 71, 74, 77, 81, 83, 86, 89, 93)
+
+// --- how it went ---
+
+enum class Mark { HIT, EARLY, LATE, MISSED }
+class Report(j: JSONObject) {
+    private val s = j.getJSONObject("summary")
+    val chords = j.getString("instrument") == "chords"
+    val score = Math.rint(s.getDouble("composite_score")).toInt()
+    val matched = s.getInt("matched")
+    val expected = s.getInt("reference_notes")
+    val missed = s.getInt("missed")
+    val extra = s.getInt("extra")
+    val lateMs = s.getJSONObject("timing_ms").real("mean")
+    val cents = s.optJSONObject("intonation")?.real("steady_rms_cents")
+    /** Each expected note in order: its id in the part, the pass, and what became of it. */
+    val notes = j.getJSONArray("notes").objects().map { n ->
+        val off = n.optDouble("timing_offset_ms", 0.0).let { if (it.isNaN()) 0.0 else it }
+        val onTime = if (chords) 100 else 30  // as the desktop's Review.tsx
+        n.getString("ref_note_id").substringBefore('#') to when {
+            n.getString("status") == "missed" -> Mark.MISSED
+            abs(off) <= onTime -> Mark.HIT
+            off < 0 -> Mark.EARLY
+            else -> Mark.LATE
+        }
+    }
+}

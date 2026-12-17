@@ -32,5 +32,11 @@ class Engine(takesFolder: String, inputPreset: Int) : AutoCloseable {
     private external fun addMidi(h: Long, id: Int, device: MidiDevice)
     private external fun removeMidi(h: Long, id: Int)
 
-    companion object { init { System.loadLibrary("f0craft_android") } }
+    companion object {
+        init { System.loadLibrary("f0craft_android") }
+
+        /** A take against a part (engine-rt/src/scoring/scorer.hpp, score_json). Slow on long takes: not on the main thread. */
+        fun score(job: JSONObject) = JSONObject(String(score(job.toString().toByteArray())))
+        private external fun score(job: ByteArray): ByteArray
+    }
 }

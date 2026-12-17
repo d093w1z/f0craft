@@ -1,0 +1,958 @@
+{
+ "schema_version": "1.0.0",
+ "metadata": {
+  "title": "packed",
+  "artist": null,
+  "duration_sec": 23.066666666666666,
+  "source_type": "musicxml",
+  "sample_rate": 48000,
+  "audio_offset_sec": 0.0,
+  "tuning_a4_hz": 440.0,
+  "loudness_lufs": null
+ },
+ "global_analysis": {
+  "tempo": {
+   "bpm": 90.0,
+   "confidence": 1.0,
+   "source": "musicxml",
+   "alternatives": []
+  },
+  "key": {
+   "root": "Db",
+   "mode": "major",
+   "confidence": 1.0,
+   "source": "musicxml"
+  },
+  "time_signature": {
+   "numerator": 3,
+   "denominator": 4,
+   "confidence": 1.0,
+   "source": "musicxml"
+  }
+ },
+ "tracks": [
+  {
+   "track_id": "score",
+   "role": "chords",
+   "instrument": "score",
+   "provenance": "human_verified",
+   "algorithm": "musicxml",
+   "sections": [
+    {
+     "start_sec": 0.6666666666666666,
+     "end_sec": 7.333333333333334,
+     "section_id": "sec_01",
+     "label": "A",
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "start_sec": 7.333333333333334,
+     "end_sec": 16.400000000000002,
+     "section_id": "sec_02",
+     "label": "A",
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "start_sec": 16.400000000000002,
+     "end_sec": 20.666666666666668,
+     "section_id": "sec_03",
+     "label": "A",
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "start_sec": 20.666666666666668,
+     "end_sec": 23.066666666666666,
+     "section_id": "sec_04",
+     "label": "End",
+     "confidence": 1.0,
+     "source": "musicxml"
+    }
+   ],
+   "beats": [
+    {
+     "time_sec": 0.0,
+     "beat_number": 3,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 0.6666666666666666,
+     "beat_number": 1,
+     "is_downbeat": true,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 1.3333333333333333,
+     "beat_number": 2,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 2.0,
+     "beat_number": 3,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 2.6666666666666665,
+     "beat_number": 1,
+     "is_downbeat": true,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 3.333333333333333,
+     "beat_number": 2,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 4.133333333333333,
+     "beat_number": 3,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 4.933333333333334,
+     "beat_number": 1,
+     "is_downbeat": true,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 5.733333333333333,
+     "beat_number": 2,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 6.533333333333333,
+     "beat_number": 3,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 7.333333333333334,
+     "beat_number": 1,
+     "is_downbeat": true,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 8.0,
+     "beat_number": 2,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 8.666666666666668,
+     "beat_number": 3,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 9.333333333333334,
+     "beat_number": 1,
+     "is_downbeat": true,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 10.0,
+     "beat_number": 2,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 10.8,
+     "beat_number": 3,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 11.600000000000001,
+     "beat_number": 1,
+     "is_downbeat": true,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 12.400000000000002,
+     "beat_number": 2,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 13.200000000000001,
+     "beat_number": 3,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 14.000000000000002,
+     "beat_number": 1,
+     "is_downbeat": true,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 14.800000000000002,
+     "beat_number": 2,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 15.600000000000001,
+     "beat_number": 3,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 16.400000000000002,
+     "beat_number": 1,
+     "is_downbeat": true,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 17.06666666666667,
+     "beat_number": 2,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 17.733333333333334,
+     "beat_number": 3,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 18.400000000000002,
+     "beat_number": 1,
+     "is_downbeat": true,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 19.06666666666667,
+     "beat_number": 2,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 19.866666666666667,
+     "beat_number": 3,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 20.666666666666668,
+     "beat_number": 1,
+     "is_downbeat": true,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 21.46666666666667,
+     "beat_number": 2,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 22.26666666666667,
+     "beat_number": 3,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    }
+   ],
+   "chords": [
+    {
+     "start_sec": 0.6666666666666666,
+     "end_sec": 1.3333333333333333,
+     "chord_id": "ch_001",
+     "symbol": "A#m",
+     "root": "A#",
+     "quality": "min",
+     "bass": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "alternatives": []
+    },
+    {
+     "start_sec": 1.3333333333333333,
+     "end_sec": 7.333333333333334,
+     "chord_id": "ch_002",
+     "symbol": "D#7/G",
+     "root": "D#",
+     "quality": "7",
+     "bass": "G",
+     "confidence": 1.0,
+     "source": "musicxml",
+     "alternatives": []
+    },
+    {
+     "start_sec": 7.333333333333334,
+     "end_sec": 8.0,
+     "chord_id": "ch_003",
+     "symbol": "A#m",
+     "root": "A#",
+     "quality": "min",
+     "bass": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "alternatives": []
+    },
+    {
+     "start_sec": 8.0,
+     "end_sec": 11.600000000000001,
+     "chord_id": "ch_004",
+     "symbol": "D#7/G",
+     "root": "D#",
+     "quality": "7",
+     "bass": "G",
+     "confidence": 1.0,
+     "source": "musicxml",
+     "alternatives": []
+    },
+    {
+     "start_sec": 11.600000000000001,
+     "end_sec": 16.400000000000002,
+     "chord_id": "ch_005",
+     "symbol": "Abmaj7",
+     "root": "Ab",
+     "quality": "maj7",
+     "bass": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "alternatives": []
+    },
+    {
+     "start_sec": 16.400000000000002,
+     "end_sec": 17.06666666666667,
+     "chord_id": "ch_006",
+     "symbol": "A#m",
+     "root": "A#",
+     "quality": "min",
+     "bass": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "alternatives": []
+    },
+    {
+     "start_sec": 17.06666666666667,
+     "end_sec": 20.666666666666668,
+     "chord_id": "ch_007",
+     "symbol": "D#7/G",
+     "root": "D#",
+     "quality": "7",
+     "bass": "G",
+     "confidence": 1.0,
+     "source": "musicxml",
+     "alternatives": []
+    }
+   ],
+   "notes": []
+  },
+  {
+   "track_id": "Trumpet_in_B",
+   "role": "melody",
+   "instrument": "gm_program_0",
+   "provenance": "human_verified",
+   "algorithm": "musicxml",
+   "sections": [],
+   "beats": [],
+   "chords": [],
+   "notes": [
+    {
+     "note_id": "n_0001",
+     "pitch_midi": 65,
+     "cents_offset": 0.0,
+     "start_sec": 0.0,
+     "duration_sec": 0.6666666666666666,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0002",
+     "pitch_midi": 70,
+     "cents_offset": 0.0,
+     "start_sec": 0.6666666666666666,
+     "duration_sec": 0.2222222222222222,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0003",
+     "pitch_midi": 72,
+     "cents_offset": 0.0,
+     "start_sec": 0.8888888888888888,
+     "duration_sec": 0.22222222222222232,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0004",
+     "pitch_midi": 73,
+     "cents_offset": 0.0,
+     "start_sec": 1.1111111111111112,
+     "duration_sec": 0.2222222222222221,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0005",
+     "pitch_midi": 75,
+     "cents_offset": 0.0,
+     "start_sec": 1.3333333333333333,
+     "duration_sec": 1.9999999999999998,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0006",
+     "pitch_midi": 67,
+     "cents_offset": 0.0,
+     "start_sec": 2.6666666666666665,
+     "duration_sec": 0.6666666666666665,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0007",
+     "pitch_midi": 65,
+     "cents_offset": 0.0,
+     "start_sec": 3.333333333333333,
+     "duration_sec": 1.6000000000000005,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0008",
+     "pitch_midi": 68,
+     "cents_offset": 0.0,
+     "start_sec": 4.933333333333334,
+     "duration_sec": 2.4000000000000004,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0009",
+     "pitch_midi": 70,
+     "cents_offset": 0.0,
+     "start_sec": 7.333333333333334,
+     "duration_sec": 0.22222222222222232,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0010",
+     "pitch_midi": 72,
+     "cents_offset": 0.0,
+     "start_sec": 7.555555555555556,
+     "duration_sec": 0.22222222222222232,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0011",
+     "pitch_midi": 73,
+     "cents_offset": 0.0,
+     "start_sec": 7.777777777777779,
+     "duration_sec": 0.22222222222222143,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0012",
+     "pitch_midi": 75,
+     "cents_offset": 0.0,
+     "start_sec": 8.0,
+     "duration_sec": 2.0,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0013",
+     "pitch_midi": 67,
+     "cents_offset": 0.0,
+     "start_sec": 9.333333333333334,
+     "duration_sec": 0.6666666666666661,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0014",
+     "pitch_midi": 65,
+     "cents_offset": 0.0,
+     "start_sec": 10.0,
+     "duration_sec": 1.6000000000000014,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0015",
+     "pitch_midi": 72,
+     "cents_offset": 0.0,
+     "start_sec": 11.600000000000001,
+     "duration_sec": 2.4000000000000004,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0016",
+     "pitch_midi": 50,
+     "cents_offset": 0.0,
+     "start_sec": 14.000000000000002,
+     "duration_sec": 2.4000000000000004,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0017",
+     "pitch_midi": 58,
+     "cents_offset": 0.0,
+     "start_sec": 14.000000000000002,
+     "duration_sec": 1.1999999999999993,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0018",
+     "pitch_midi": 58,
+     "cents_offset": 0.0,
+     "start_sec": 15.200000000000001,
+     "duration_sec": 1.200000000000001,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0019",
+     "pitch_midi": 70,
+     "cents_offset": 0.0,
+     "start_sec": 16.400000000000002,
+     "duration_sec": 0.22222222222222143,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0020",
+     "pitch_midi": 72,
+     "cents_offset": 0.0,
+     "start_sec": 16.622222222222224,
+     "duration_sec": 0.22222222222222143,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0021",
+     "pitch_midi": 73,
+     "cents_offset": 0.0,
+     "start_sec": 16.844444444444445,
+     "duration_sec": 0.22222222222222499,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0022",
+     "pitch_midi": 75,
+     "cents_offset": 0.0,
+     "start_sec": 17.06666666666667,
+     "duration_sec": 2.0,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0023",
+     "pitch_midi": 67,
+     "cents_offset": 0.0,
+     "start_sec": 18.400000000000002,
+     "duration_sec": 0.6666666666666679,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0024",
+     "pitch_midi": 65,
+     "cents_offset": 0.0,
+     "start_sec": 19.06666666666667,
+     "duration_sec": 1.5999999999999979,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0025",
+     "pitch_midi": 70,
+     "cents_offset": 0.0,
+     "start_sec": 20.666666666666668,
+     "duration_sec": 2.3999999999999986,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    }
+   ]
+  },
+  {
+   "track_id": "Trumpet_in_B_2",
+   "role": "melody",
+   "instrument": "gm_program_0",
+   "provenance": "human_verified",
+   "algorithm": "musicxml",
+   "sections": [],
+   "beats": [],
+   "chords": [],
+   "notes": [
+    {
+     "note_id": "n_0001",
+     "pitch_midi": 36,
+     "cents_offset": 0.0,
+     "start_sec": 0.0,
+     "duration_sec": 0.6666666666666666,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0002",
+     "pitch_midi": 48,
+     "cents_offset": 0.0,
+     "start_sec": 0.6666666666666666,
+     "duration_sec": 1.1111111111111112,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0003",
+     "pitch_midi": 44,
+     "cents_offset": 0.0,
+     "start_sec": 1.7777777777777777,
+     "duration_sec": 0.8888888888888888,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0004",
+     "pitch_midi": 48,
+     "cents_offset": 0.0,
+     "start_sec": 2.6666666666666665,
+     "duration_sec": 1.1999999999999997,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0005",
+     "pitch_midi": 44,
+     "cents_offset": 0.0,
+     "start_sec": 3.8666666666666663,
+     "duration_sec": 1.0666666666666673,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0006",
+     "pitch_midi": 48,
+     "cents_offset": 0.0,
+     "start_sec": 4.933333333333334,
+     "duration_sec": 1.333333333333333,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0007",
+     "pitch_midi": 44,
+     "cents_offset": 0.0,
+     "start_sec": 6.266666666666667,
+     "duration_sec": 1.0666666666666673,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0008",
+     "pitch_midi": 48,
+     "cents_offset": 0.0,
+     "start_sec": 7.333333333333334,
+     "duration_sec": 1.1111111111111107,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0009",
+     "pitch_midi": 44,
+     "cents_offset": 0.0,
+     "start_sec": 8.444444444444445,
+     "duration_sec": 0.8888888888888893,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0010",
+     "pitch_midi": 48,
+     "cents_offset": 0.0,
+     "start_sec": 9.333333333333334,
+     "duration_sec": 1.1999999999999993,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0011",
+     "pitch_midi": 44,
+     "cents_offset": 0.0,
+     "start_sec": 10.533333333333333,
+     "duration_sec": 1.0666666666666682,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0012",
+     "pitch_midi": 48,
+     "cents_offset": 0.0,
+     "start_sec": 11.600000000000001,
+     "duration_sec": 1.333333333333334,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0013",
+     "pitch_midi": 44,
+     "cents_offset": 0.0,
+     "start_sec": 12.933333333333335,
+     "duration_sec": 1.0666666666666664,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0014",
+     "pitch_midi": 48,
+     "cents_offset": 0.0,
+     "start_sec": 14.000000000000002,
+     "duration_sec": 1.333333333333334,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0015",
+     "pitch_midi": 44,
+     "cents_offset": 0.0,
+     "start_sec": 15.333333333333336,
+     "duration_sec": 1.0666666666666664,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0016",
+     "pitch_midi": 48,
+     "cents_offset": 0.0,
+     "start_sec": 16.400000000000002,
+     "duration_sec": 1.1111111111111107,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0017",
+     "pitch_midi": 44,
+     "cents_offset": 0.0,
+     "start_sec": 17.511111111111113,
+     "duration_sec": 0.8888888888888893,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0018",
+     "pitch_midi": 48,
+     "cents_offset": 0.0,
+     "start_sec": 18.400000000000002,
+     "duration_sec": 1.1999999999999993,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0019",
+     "pitch_midi": 44,
+     "cents_offset": 0.0,
+     "start_sec": 19.6,
+     "duration_sec": 1.0666666666666664,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0020",
+     "pitch_midi": 48,
+     "cents_offset": 0.0,
+     "start_sec": 20.666666666666668,
+     "duration_sec": 1.3333333333333321,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    },
+    {
+     "note_id": "n_0021",
+     "pitch_midi": 44,
+     "cents_offset": 0.0,
+     "start_sec": 22.0,
+     "duration_sec": 1.0666666666666664,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    }
+   ]
+  }
+ ]
+}

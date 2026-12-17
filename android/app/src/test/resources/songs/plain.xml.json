@@ -1,0 +1,94 @@
+{
+ "schema_version": "1.0.0",
+ "metadata": {
+  "title": "\u00c9tude",
+  "artist": null,
+  "duration_sec": 2.0,
+  "source_type": "musicxml",
+  "sample_rate": 48000,
+  "audio_offset_sec": 0.0,
+  "tuning_a4_hz": 440.0,
+  "loudness_lufs": null
+ },
+ "global_analysis": {
+  "tempo": {
+   "bpm": 120.0,
+   "confidence": 0.0,
+   "source": "assumed",
+   "alternatives": []
+  },
+  "key": null,
+  "time_signature": {
+   "numerator": 4,
+   "denominator": 4,
+   "confidence": 1.0,
+   "source": "musicxml"
+  }
+ },
+ "tracks": [
+  {
+   "track_id": "score",
+   "role": "chords",
+   "instrument": "score",
+   "provenance": "human_verified",
+   "algorithm": "musicxml",
+   "sections": [],
+   "beats": [
+    {
+     "time_sec": 0.0,
+     "beat_number": 1,
+     "is_downbeat": true,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 0.5,
+     "beat_number": 2,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 1.0,
+     "beat_number": 3,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    },
+    {
+     "time_sec": 1.5,
+     "beat_number": 4,
+     "is_downbeat": false,
+     "confidence": 1.0,
+     "source": "musicxml"
+    }
+   ],
+   "chords": [],
+   "notes": []
+  },
+  {
+   "track_id": "Part_0",
+   "role": "melody",
+   "instrument": "gm_program_0",
+   "provenance": "human_verified",
+   "algorithm": "musicxml",
+   "sections": [],
+   "beats": [],
+   "chords": [],
+   "notes": [
+    {
+     "note_id": "n_0001",
+     "pitch_midi": 60,
+     "cents_offset": 0.0,
+     "start_sec": 0.0,
+     "duration_sec": 2.0,
+     "velocity": null,
+     "confidence": 1.0,
+     "source": "musicxml",
+     "pitch_contour": null,
+     "instrument_meta": null
+    }
+   ]
+  }
+ ]
+}

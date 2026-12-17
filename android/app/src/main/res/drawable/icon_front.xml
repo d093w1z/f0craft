@@ -1,0 +1,5 @@
+<!-- A pitch settling on its line. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M30,54H78" android:strokeColor="#6B6E74" android:strokeWidth="3" android:strokeLineCap="round" />
+    <path android:pathData="M30,70C38,70 38,36 47,36S55,62 62,58S70,54 78,54" android:strokeColor="#D9AE3F" android:strokeWidth="7" android:strokeLineCap="round" />
+</vector>

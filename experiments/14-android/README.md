@@ -10,7 +10,7 @@ audio layer differs (`engine-rt/src/audio/aaudio_engine.*`), and scoring is in C
 | Scores within 0.1 of the Python scorer | the same command; on the desktop, `core/scoring/test_cpp_scorer.py` | **Passed** on the phone: 1,494 takes, no difference |
 | Round trip calibrated within 5 ms | test app, "Measure the delay": five measurements, new audio streams each time | **Passed:** 64.3 to 66.1 ms, 1.9 ms apart |
 | Pitch on screen in under 100 ms | test app, "Sound to screen" | **Passed:** typically 78 ms, at most 94 ms, 15 of 15 beeps (120 Hz screen, battery saver off) |
-| 30 minutes with no dropouts | test app, "30 minutes without dropouts" | not run yet |
+| 30 minutes with no dropouts | test app, "30 minutes without dropouts" | **Not passed yet:** 28 minutes clean, then the speaker stopped once for 24 ms (1,152 samples; 17 December 2026, cause unknown). It was counted, and the mic was back in line about 5 s later |
 
 Already checked on the desktop:
 

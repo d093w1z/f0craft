@@ -4,7 +4,7 @@
     <uses-feature android:name="android.hardware.microphone" />
     <uses-feature android:name="android.software.midi" android:required="false" />
     <!-- Nothing here uses the network. Backup off: takes are the player's own recordings. -->
-    <application android:label="F0Craft" android:allowBackup="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+    <application android:label="F0Craft" android:icon="@mipmap/icon" android:allowBackup="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|uiMode|smallestScreenSize">
             <intent-filter>
@@ -12,5 +12,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- P14's checks, started over USB; see CheckActivity.kt. -->
+        <activity android:name=".CheckActivity" android:exported="true" android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|uiMode|smallestScreenSize" />
     </application>
 </manifest>
