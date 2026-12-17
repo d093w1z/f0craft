@@ -554,6 +554,7 @@ private fun Licences(done: () -> Unit) {
     val font = remember { app.assets.open("atkinson-hyperlegible-license.txt").bufferedReader().readText() }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp)) {
         Act("Back", onClick = done)
+        Text("F0Craft is free software under the GNU Affero General Public License, version 3 or later, without any warranty. Its source is at github.com/d093w1z/f0craft.")
         Text("aubio, which hears the pitch, is free software under the GNU General Public License, version 3 or later. nlohmann/json is under the MIT licence.")
         Text("The typeface is Atkinson Hyperlegible:")
         Muted(font)

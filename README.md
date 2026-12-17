@@ -170,3 +170,9 @@ and is sent later.
   and server, `ui/` the interface, `android/` the phone app.
 - `experiments/` has a check for each phase's exit criteria, with a README each. They need
   more: a sound font, PipeWire, public recordings. Run one with `.venv/bin/python -m pytest -rs experiments/02-harmonica-pitch`.
+
+## Licence
+
+F0Craft is free software under the [GNU Affero General Public License](LICENSE), version 3 or later: you may
+use, change and share it, and whoever gets your version, or uses it over a network, must be able to get its
+source under the same licence. It comes without any warranty.

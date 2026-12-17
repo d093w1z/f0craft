@@ -2,6 +2,7 @@
 name = "f0craft"
 version = "0.1.0"
 description = "Local-first music-learning, real-time performance and audio analysis engine"
+license = "AGPL-3.0-or-later"
 requires-python = ">=3.11"
 dependencies = [
     "essentia==2.1b6.dev1389",
