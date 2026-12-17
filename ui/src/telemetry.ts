@@ -21,6 +21,7 @@ export type AudioInput = {
   rms_db: number
   peak_db?: number // loudest sample since the last report, for the clip light
   pitched: boolean
+  settled?: boolean // the last few readings agree; the first ones of an attack can be wrong
   freq_hz: number | null
   midi_float: number | null
   cents_offset: number | null

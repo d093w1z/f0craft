@@ -100,6 +100,10 @@ if(TARGET f0craft_pitch)
   target_link_libraries(session_take_test PRIVATE f0craft_session)
   target_compile_options(session_take_test PRIVATE -UNDEBUG -Wno-missing-field-initializers)
   add_test(NAME session_take_test COMMAND session_take_test)
+  add_executable(live_session_test tests/live_session_test.cpp)
+  target_link_libraries(live_session_test PRIVATE f0craft_session)
+  target_compile_options(live_session_test PRIVATE -UNDEBUG -Wall -Wextra)
+  add_test(NAME live_session_test COMMAND live_session_test)
 endif()
 
 # --- ... and on Linux ---

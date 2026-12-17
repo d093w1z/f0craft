@@ -1,6 +1,6 @@
 // The live engine's audio side, without the audio system: the master sample clock, the queues that
 // carry mic input and MIDI off the audio thread, and everything that is played (jam, clicks,
-// calibration burst). JackEngine drives it on the desktop, OboeEngine on Android.
+// calibration burst). JackEngine drives it on the desktop, AAudioEngine on Android.
 //
 // The driver's callback is the only RT code. It works out which master sample its period starts at
 // and calls begin(), push_midi() and run(), which never allocate, lock, log or make syscalls.

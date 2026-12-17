@@ -56,6 +56,7 @@ struct Shared {
     Calibration cal;
     std::string instrument = "harmonica";  // keyboard | guitar | harmonica | voice | melodic | chords
     std::string key = "C";                 // harmonica key
+    float a4 = 440.0f;                     // reference pitch, Hz
     bool inst_changed = false;
     // Guided resolution (spec §3.2): the tab positions the song expects, in song seconds, and the
     // jam's timeline so the worker maps a frame to song time without touching the engine's jam state.
@@ -71,6 +72,9 @@ struct Shared {
 
 constexpr int kBursts = 5;
 constexpr std::chrono::microseconds kTick{16'667};  // telemetry period
+// Readings in a row that agree before a note counts as settled. The first ones of an attack can be off:
+// of ten plucked notes, 5 were read wrong at first, 2 after two readings that agreed, none after three.
+constexpr int kSettled = 3;
 
 bool known_instrument(const std::string& k) {
     return k == "keyboard" || k == "guitar" || k == "harmonica" || k == "voice" || k == "melodic" || k == "chords";
@@ -106,14 +110,16 @@ public:
             {
                 std::lock_guard lk(sh_.mu);
                 if (sh_.inst_changed) {  // not the RT thread: building the tracker may allocate
-                    if (sh_.instrument != kind_) {
-                        tracker_ = std::make_unique<dsp::PitchTracker>(dsp::pitch_config(sh_.instrument, eng_.sample_rate()));
+                    if (sh_.instrument != kind_ || sh_.a4 != a4_) {
+                        auto cfg = dsp::pitch_config(sh_.instrument, eng_.sample_rate());
+                        cfg.tuning_a4_hz = sh_.a4;
+                        tracker_ = std::make_unique<dsp::PitchTracker>(cfg);
                         // A new tracker counts samples from zero: its first sample is the next one fed.
                         if (origin_) origin_ = next_;
                     }
-                    kind_ = sh_.instrument;
+                    kind_ = sh_.instrument, a4_ = sh_.a4;
                     chord_tracker_ = kind_ != "chords" ? nullptr
-                                   : std::make_unique<dsp::ChordTracker>(dsp::ChordConfig{.sample_rate = std::uint32_t(eng_.sample_rate())});
+                                   : std::make_unique<dsp::ChordTracker>(dsp::ChordConfig{.sample_rate = std::uint32_t(eng_.sample_rate()), .tuning_a4_hz = a4_});
                     live_chord_.reset();
                     if (kind_ == "harmonica") harp_ = dsp::RichterHarmonica(sh_.key);
                     prev_hole_.reset();
@@ -264,6 +270,7 @@ private:
     dsp::LiveChord live_chord_;
     std::unique_ptr<dsp::PitchTracker> tracker_;
     std::string kind_ = "harmonica";
+    float a4_ = 440.0f;
     dsp::BendClassifier classifier_;
     dsp::RichterHarmonica harp_{"C"};
     std::optional<int> prev_hole_;
@@ -310,6 +317,7 @@ struct LiveSession::Impl {
     std::optional<PitchOut> pitch;
     std::optional<ChordOut> chord;
     bool was_pitched = false;
+    int agreeing = 0;     // readings in a row within half a semitone of the one before, up to kSettled
     float sent_midi = 0;  // the last pitch the interface was told
 
     // What was played during the current jam (spec §3.1 thread 3). Reserved up front; the IPC
@@ -479,9 +487,11 @@ struct LiveSession::Impl {
                 const auto key = params.value("key", std::string("C"));
                 if (!known_instrument(kind)) return reply(false, "unknown instrument " + kind);
                 if (kind == "harmonica") dsp::RichterHarmonica check(key);  // throws on an unknown key
+                const float a4 = params.value("a4", 440.0f);
+                if (!(a4 >= 390 && a4 <= 490)) return reply(false, "a4 must be 390 to 490 Hz");
                 if (rec.active) return reply(false, "stop the jam before changing instrument");
                 std::lock_guard lk(shared.mu);
-                shared.instrument = kind, shared.key = key;
+                shared.instrument = kind, shared.key = key, shared.a4 = a4;
                 shared.inst_changed = true;
                 reply(true, "");
             } else if (action == "start_jam") {
@@ -649,6 +659,9 @@ struct LiveSession::Impl {
             // Onsets, releases and another note go out now, not on the tick. Another note is often the
             // same one put right: the first reading of an attack can be off.
             if (p.pitched != was_pitched || (p.pitched && std::abs(p.midi_float - sent_midi) > 0.5f)) urgent = true;
+            const bool settled = agreeing >= kSettled;
+            agreeing = !p.pitched ? 0 : agreeing && std::abs(p.midi_float - pitch->midi_float) < 0.5f ? std::min(agreeing + 1, kSettled) : 1;
+            if ((agreeing >= kSettled) != settled) urgent = true;
             was_pitched = p.pitched;
             pitch = p;
         }
@@ -689,9 +702,10 @@ struct LiveSession::Impl {
         const auto clk = eng.clock();
         const Calibration cal = calibration();
         std::string kind, key;
+        float a4;
         {
             std::lock_guard lk(shared.mu);
-            kind = shared.instrument, key = shared.key;
+            kind = shared.instrument, key = shared.key, a4 = shared.a4;
         }
         const double st = eng.song_time(clk);
         json jam = nullptr;
@@ -721,7 +735,7 @@ struct LiveSession::Impl {
             const auto rtt = cal.state == "done" ? std::uint64_t(cal.round_trip_samples) : 0;
             const double aligned = q.sample >= rtt ? eng.song_time(q.sample - rtt) : -1;
             const float peak = eng.take_input_peak();
-            in = {{"sample_index", q.sample}, {"rms_db", q.rms_db}, {"peak_db", 20.0f * std::log10(std::max(peak, 1e-6f))}, {"pitched", q.pitched},
+            in = {{"sample_index", q.sample}, {"rms_db", q.rms_db}, {"peak_db", 20.0f * std::log10(std::max(peak, 1e-6f))}, {"pitched", q.pitched}, {"settled", agreeing >= kSettled},
                   {"freq_hz", q.pitched ? json(q.freq_hz) : json(nullptr)},
                   {"midi_float", q.pitched ? json(q.midi_float) : json(nullptr)},
                   {"cents_offset", q.pitched ? json(q.cents) : json(nullptr)}, {"confidence", q.confidence},
@@ -747,7 +761,7 @@ struct LiveSession::Impl {
             {"song_time_sec", st >= 0 ? json(st) : json(nullptr)},
             {"transport_state", !eng.playing() ? "stopped" : st < 0 ? "count_in" : "playing"},
             {"jam", jam},
-            {"instrument", {{"kind", kind}, {"key", key}}},
+            {"instrument", {{"kind", kind}, {"key", key}, {"a4", a4}}},
             {"audio_links", {{"mic", links.mic}, {"outputs", links.outputs}, {"mic_port", links.mic_port},
                              {"output_port", links.output_port}, {"input_choice", eng.choice().input_port},
                              {"output_choice", eng.choice().output_device}}},
