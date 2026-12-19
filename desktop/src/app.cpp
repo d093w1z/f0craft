@@ -1,422 +1,319 @@
-// F0Craft's window: the library on the left, the transport on top, every part of the song as a lane, and
-// the chosen part as a piano roll with the pitch you sing or play drawn over it.
-#include "heard.hpp"
-#include "studio.hpp"
+// The desktop application: the web Studio's window, with the engine in the same program.
+//
+//   f0craft-desktop [--song ID] [--view live|studio|setup]
+//   Options for tests: --library FILE, --silent (a pretend sound card), --check PICTURE.png (says how the
+//   drawing did, leaves a picture and quits), --play SECONDS, --edit, --dock takes|coach|progress, --size WxH
+#include "live_view.hpp"
+#include "studio_view.hpp"
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
-#include <deque>
+#include <algorithm>
+#include <cstdio>
 
-using namespace f0craft;
 using namespace f0craft::desk;
-using juce::Colour;
 
 namespace {
 
-const Colour kApp(0xff0f1013), kPanel(0xff1c1d21), kLane(0xff24262b), kBlackRow(0xff1a1b1f), kRaised(0xff2c2e34), kBar(0xff4a4d55), kBeat(0xff2e3036), kText(0xffeceef2),
-    kMuted(0xffa4a8b2), kSelect(0xff5aa2f0), kHeard(0xffdcab34), kPlay(0xff57c25c);
-const Colour kParts[] = {Colour(0xffe8605c), Colour(0xff4cb7a5), Colour(0xff9b7be0), Colour(0xff5f9fe8), Colour(0xffd274a8), Colour(0xff8fbf4d), Colour(0xffd98a4e), Colour(0xff6fb7d6)};
-Colour part_colour(std::size_t i) { return kParts[i % std::size(kParts)]; }
-juce::Font font(float size, bool bold = false) { return juce::Font(juce::FontOptions(size, bold ? juce::Font::bold : juce::Font::plain)); }
+using J = juce::Justification;
+enum View { live, studio, setup };
+constexpr const char* kViews[] = {"Live", "Studio", "Setup"};
 
-// What the drawing needs of a note. Read from the edit when it changes, not for every frame.
-struct Drawn { double from, to; int pitch; float sure; };
-struct Lane { juce::String name; std::vector<Drawn> notes; double longest = 0; int lo = 60, hi = 72; };
-
-struct View {  // what both timelines show
-    double left = 0, pps = 80;  // song seconds at the left edge; pixels per song second
-    float x(double sec) const { return float((sec - left) * pps); }
-    double t(float px) const { return px / pps + left; }
+struct Args : juce::StringArray {
+    bool has(const char* name) const { return contains(name); }
+    juce::String after(const char* name) const { const int i = indexOf(name); return i < 0 ? juce::String() : (*this)[i + 1]; }
 };
 
-constexpr int kHead = 150;
-
-// Notes of one lane between two places, as rectangles of three strengths: the surer, the stronger.
-void draw_notes(juce::Graphics& g, const Lane& l, const View& v, juce::Rectangle<int> at, float row, int top_pitch, Colour c) {
-    const double from = v.t(0), to = v.t(float(at.getWidth()));
-    juce::RectangleList<float> strong, middle, weak;
-    auto it = std::lower_bound(l.notes.begin(), l.notes.end(), from - l.longest, [](const Drawn& n, double t) { return n.from < t; });
-    float last_x = -10, last_y = -10;
-    for (; it != l.notes.end() && it->from < to; ++it) {
-        if (it->to < from) continue;
-        const float x = v.x(it->from), w = std::max(1.5f, float((it->to - it->from) * v.pps) - 1), y = float(top_pitch - it->pitch) * row;
-        if (w < 2 && y == last_y && x - last_x < 1) continue;  // far out, many fall on one pixel
-        last_x = x, last_y = y;
-        (it->sure > 0.66f ? strong : it->sure > 0.33f ? middle : weak).addWithoutMerging({float(at.getX()) + x, float(at.getY()) + y, w, std::max(1.5f, row - 1)});
-    }
-    g.setColour(c), g.fillRectList(strong);
-    g.setColour(c.withAlpha(0.7f)), g.fillRectList(middle);
-    g.setColour(c.withAlpha(0.45f)), g.fillRectList(weak);
-}
-
-class Timeline : public juce::Component {
-public:
-    Timeline(Studio& s, View& v) : studio(s), view(v) { setOpaque(true); }
-    std::vector<Lane> lanes;
-    std::size_t chosen = 0;
-    struct Sung { double at; float midi; };
-    std::deque<Sung> sung;
-    std::function<void()> on_view;
-    double paint_ms = 0, worst_ms = 0;
-    int paints = 0;
-
-    void read_notes() {
-        lanes.clear(), sung.clear();
-        for (const auto& p : studio.parts) {
-            Lane l{.name = p.name, .notes = {}};
-            for (const auto* n : p.clip->getSequence().getNotes()) {
-                const double a = n->getStartBeat().inBeats() * 60 / studio.bpm, d = n->getLengthBeats().inBeats() * 60 / studio.bpm;
-                l.notes.push_back({a, a + d, n->getNoteNumber(), float(n->state.getProperty("f0_confidence", 1.0))});
-                l.longest = std::max(l.longest, d);
-            }
-            std::sort(l.notes.begin(), l.notes.end(), [](const auto& a, const auto& b) { return a.from < b.from; });
-            if (!l.notes.empty()) {
-                const auto [lo, hi] = std::minmax_element(l.notes.begin(), l.notes.end(), [](const auto& a, const auto& b) { return a.pitch < b.pitch; });
-                l.lo = lo->pitch, l.hi = hi->pitch;
-            }
-            lanes.push_back(std::move(l));
-        }
-        chosen = 0;
-        for (std::size_t i = 1; i < lanes.size(); ++i)
-            if (studio.parts[i].clip->state["f0_role"].toString() == "melody") { chosen = i; break; }
-        fit_rows(), repaint();
-    }
-    int lane_height() const { return juce::jlimit(14, 48, (getHeight() / 2 - kRuler) / std::max(1, int(lanes.size()))); }
-    int roll_top() const { return kRuler + lane_height() * int(lanes.size()) + 6; }
-
+// Something over the whole window: a click beside it or Escape closes it.
+struct Over : juce::Component {
+    juce::Rectangle<int> box;
+    std::function<void()> on_close;
+    void close() { juce::MessageManager::callAsync([f = on_close] { if (f) f(); }); }
+    void mouseDown(const juce::MouseEvent& e) override { if (!box.contains(e.getPosition())) close(); }
+    bool keyPressed(const juce::KeyPress& k) override { if (k == juce::KeyPress::escapeKey) close(); return true; }  // nothing behind it hears a key
     void paint(juce::Graphics& g) override {
-        const auto t0 = juce::Time::getMillisecondCounterHiRes();
-        g.fillAll(kApp);
-        const int w = getWidth(), lh = lane_height();
-        {
-            juce::Graphics::ScopedSaveState keep(g);
-            g.reduceClipRegion(kHead, 0, w - kHead, getHeight());
-            for (std::size_t i = 0; i < lanes.size(); ++i) {
-                const juce::Rectangle<int> r(kHead, kRuler + int(i) * lh, w - kHead, lh - 1);
-                g.setColour(i == chosen ? kRaised : kLane), g.fillRect(r);
-                const auto& l = lanes[i];
-                draw_notes(g, l, view, r.reduced(0, 2), float(lh - 5) / float(std::max(8, l.hi - l.lo + 1)), l.hi, part_colour(i));
-            }
-            paint_roll(g);
-            paint_bars(g);
-            if (chosen < lanes.size()) {
-                const juce::Rectangle<int> r(kHead, roll_top(), w - kHead, getHeight() - roll_top());
-                g.reduceClipRegion(r);
-                draw_notes(g, lanes[chosen], view, r, row, top_pitch, part_colour(chosen));
-                juce::Path line;  // what you sing or play
-                double before = -1;
-                for (const auto& s : sung) {
-                    const juce::Point<float> p(float(kHead) + view.x(s.at), float(r.getY()) + (float(top_pitch) + 0.5f - s.midi) * row);
-                    if (before < 0 || s.at < before || s.at - before > 0.06) line.startNewSubPath(p); else line.lineTo(p);
-                    before = s.at;
-                }
-                g.setColour(kHeard), g.strokePath(line, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            }
-        }
-        paint_heads(g);
-        const float x = float(kHead) + view.x(studio.song_time());
-        if (x >= kHead) g.setColour(juce::Colours::white), g.fillRect(x - 1, 0.0f, 2.0f, float(getHeight()));
-        const double took = juce::Time::getMillisecondCounterHiRes() - t0;
-        paint_ms += took, worst_ms = std::max(worst_ms, took), ++paints;
+        g.fillAll(juce::Colours::black.withAlpha(.5f));
+        g.setColour(colour(Token::raised)), g.fillRoundedRectangle(box.toFloat(), 6), g.setColour(colour(Token::border_strong)), g.drawRoundedRectangle(box.toFloat().reduced(.5f), 6, 1);
     }
-    void resized() override { fit_rows(); }
-    void mouseDown(const juce::MouseEvent& e) override {
-        const int i = (e.y - kRuler) / lane_height();
-        if (e.y >= kRuler && i < int(lanes.size())) {
-            chosen = std::size_t(i);
-            if (e.x < kHead && e.x > kHead - 34) {
-                auto& t = *studio.parts[chosen].track;
-                t.setMute(!t.isMuted(false));
-            }
-            fit_rows();
-        }
-        if (e.x >= kHead) studio.go_to(std::max(0.0, view.t(float(e.x - kHead))));
-        repaint();
-    }
-    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& d) override {
-        if (e.mods.isCtrlDown()) {
-            const float px = float(e.x - kHead);
-            const double t = view.t(px);
-            view.pps = juce::jlimit(1.0, 800.0, view.pps * std::exp(d.deltaY * 1.5));
-            view.left = std::max(0.0, t - px / view.pps);
-        } else if (e.mods.isShiftDown() || d.deltaX != 0) {
-            view.left = juce::jlimit(0.0, std::max(0.0, studio.length() - 1), view.left - (d.deltaX != 0 ? d.deltaX : d.deltaY) * 300 / view.pps);
-        } else top_pitch = juce::jlimit(12, 127, top_pitch + (d.deltaY > 0 ? 2 : -2));
-        if (on_view) on_view();
-        repaint();
-    }
-
-private:
-    static constexpr int kRuler = 24;
-    void fit_rows() {
-        if (chosen >= lanes.size()) return;
-        const auto& l = lanes[chosen];
-        row = juce::jlimit(9.0f, 24.0f, float(getHeight() - roll_top()) / float(l.hi - l.lo + 5));
-        top_pitch = l.hi + 2;
-    }
-    void paint_roll(juce::Graphics& g) const {
-        const int top = roll_top();
-        for (int p = top_pitch; p >= 0; --p) {
-            const float y = float(top) + float(top_pitch - p) * row;
-            if (y > float(getHeight())) break;
-            g.setColour(juce::MidiMessage::isMidiNoteBlack(p) ? kBlackRow : kPanel), g.fillRect(float(kHead), y, float(getWidth() - kHead), row - 1);
-        }
-    }
-    void paint_bars(juce::Graphics& g) const {
-        if (!studio.edit) return;
-        const double beat = 60 / studio.bpm;
-        const int per_bar = std::max(1, studio.edit->tempoSequence.getTimeSig(0)->numerator.get());
-        int step = beat * view.pps >= 12 ? 1 : per_bar;
-        while (step * beat * view.pps < 12) step *= 2;
-        g.setFont(font(13));
-        for (long k = long(std::ceil(view.left / beat / step)) * step; ; k += step) {
-            const float x = float(kHead) + view.x(double(k) * beat);
-            if (x > float(getWidth())) break;
-            const bool bar = k % per_bar == 0;
-            g.setColour(bar ? kBar : kBeat), g.fillRect(x, bar ? 4.0f : 16.0f, 1.0f, float(getHeight()));
-            if (bar && step * beat * view.pps * (step < per_bar ? per_bar : 1) > 30) g.setColour(kMuted), g.drawText(juce::String(k / per_bar + 1), int(x) + 4, 2, 50, 16, juce::Justification::left);
-        }
-    }
-    void paint_heads(juce::Graphics& g) const {
-        const int lh = lane_height();
-        for (std::size_t i = 0; i < lanes.size(); ++i) {
-            juce::Rectangle<int> r(0, kRuler + int(i) * lh, kHead, lh - 1);
-            g.setColour(i == chosen ? kRaised : kPanel), g.fillRect(r);
-            g.setColour(part_colour(i)), g.fillRect(r.withWidth(4));
-            const bool muted = studio.parts[i].track->isMuted(false);
-            g.setColour(muted ? kMuted : kText), g.setFont(font(std::min(14.0f, float(lh) - 2), i == chosen));
-            g.drawText(lanes[i].name, r.withTrimmedLeft(10).withTrimmedRight(36), juce::Justification::centredLeft);
-            g.setColour(muted ? kHeard : kMuted), g.drawText(muted ? "off" : "on", r.removeFromRight(32), juce::Justification::centredLeft);
-        }
-        if (chosen >= lanes.size()) return;
-        const juce::Graphics::ScopedSaveState keep(g);
-        g.setFont(font(std::min(13.0f, row)));
-        g.reduceClipRegion(0, roll_top(), kHead, getHeight() - roll_top());
-        for (int p = top_pitch; p >= 0; --p) {
-            const float y = float(roll_top()) + float(top_pitch - p) * row;
-            if (y > float(getHeight())) break;
-            const bool black = juce::MidiMessage::isMidiNoteBlack(p);
-            g.setColour(black ? kBlackRow : Colour(0xffd5d7dc)), g.fillRect(float(kHead - 40), y, 40.0f, row - 1);
-            if (p % 12 == 0) g.setColour(kApp), g.drawText(juce::MidiMessage::getMidiNoteName(p, true, true, 4), juce::Rectangle<float>(float(kHead - 36), y, 34, row), juce::Justification::centredLeft);
-        }
-    }
-
-    Studio& studio;
-    View& view;
-    float row = 14;
-    int top_pitch = 84;
 };
 
-// The computer's own sound card by JACK, which is also how PipeWire is reached without ALSA's 70 ms.
-// JUCE lists every JACK program as a device and takes the first; JACK itself says which are real.
-void use_jack(juce::AudioDeviceManager& devices) {
-    juce::DynamicLibrary lib("libjack.so.0");
-    const auto open = reinterpret_cast<void* (*)(const char*, int, int*, ...)>(lib.getFunction("jack_client_open"));
-    const auto ports_of = reinterpret_cast<const char** (*)(void*, const char*, const char*, unsigned long)>(lib.getFunction("jack_get_ports"));
-    const auto done = reinterpret_cast<void (*)(void*)>(lib.getFunction("jack_free"));
-    const auto close = reinterpret_cast<int (*)(void*)>(lib.getFunction("jack_client_close"));
-    if (!open || !ports_of || !done || !close) return;
-    constexpr int kDontStart = 1;
-    constexpr unsigned long kIn = 1, kOut = 2, kPhysical = 4;
-    int status = 0;
-    void* client = open("f0craft-look", kDontStart, &status);
-    if (!client) return;
-    const auto first = [&](unsigned long side) {
-        juce::String name;
-        if (const char** p = ports_of(client, nullptr, "32 bit float mono audio", side | kPhysical)) name = juce::String::fromUTF8(p[0]).upToFirstOccurrenceOf(":", false, false), done(p);
-        return name;
-    };
-    auto setup = devices.getAudioDeviceSetup();
-    setup.outputDeviceName = first(kIn), setup.inputDeviceName = first(kOut);
-    setup.useDefaultInputChannels = setup.useDefaultOutputChannels = true;
-    close(client);
-    if (setup.outputDeviceName.isEmpty()) return;
-    devices.setCurrentAudioDeviceType("JACK", true);
-    devices.setAudioDeviceSetup(setup, true);
-}
-
-// --silent: a sound card that plays to nobody, for tests.
-struct Nobody {
-    explicit Nobody(te::Engine& e) : io(e.getDeviceManager().getHostedAudioDeviceInterface()) {
-        io.initialise({}), io.prepareToPlay(48000, 128), e.getDeviceManager().dispatchPendingUpdates();
-        thread = std::thread([this] {
-            juce::AudioBuffer<float> b(2, 128);
-            juce::MidiBuffer m;
-            for (auto next = std::chrono::steady_clock::now(); !stop; std::this_thread::sleep_until(next += std::chrono::microseconds(2667))) b.clear(), m.clear(), io.processBlock(b, m);
-        });
+// Every command, by name.
+struct Palette : Over, juce::KeyListener {
+    explicit Palette(std::vector<Command> c) : all(std::move(c)) {
+        std::erase_if(all, [](const Command& x) { return x.off || x.label.empty(); });
+        setTitle("Commands"), field.setTitle("Command"), field.setFont(font(1.17f)), field.setIndents(12, 4), field.setJustification(J::centredLeft);
+        field.setTextToShowWhenEmpty("Type a command or a song", colour(Token::muted)), field.addKeyListener(this), field.onTextChange = [this] { at = first = 0, filter(); };
+        field.getProperties().set("bare", true), field.setColour(juce::TextEditor::backgroundColourId, colour(Token::raised)), addAndMakeVisible(field), filter();
     }
-    ~Nobody() { stop = true, thread.join(); }
-    te::HostedAudioDeviceInterface& io;
-    std::atomic<bool> stop{false};
-    std::thread thread;
-};
-
-struct Look : juce::LookAndFeel_V4 {
-    Look() : LookAndFeel_V4({kApp, kPanel, kPanel, kBar, kText, kLane, kText, kSelect, kText}) {}
-};
-
-class Main : public juce::Component, juce::ListBoxModel {
-public:
-    explicit Main(const juce::StringArray& args) : engine(std::make_unique<te::PropertyStorage>(args.contains("--silent") ? "f0craft-test" : "f0craft"), nullptr, std::make_unique<Behaviour>()), studio(engine), timeline(studio, view) {
-        if (const int i = args.indexOf("--library"); i >= 0) library = args[i + 1].toStdString();
-        if (const int i = args.indexOf("--check"); i >= 0) check = juce::File::getCurrentWorkingDirectory().getChildFile(args[i + 1]);
-        juce::LookAndFeel::setDefaultLookAndFeel(&look);
-        setWantsKeyboardFocus(true);
-        for (auto* c : std::initializer_list<juce::Component*>{&list, &play, &clock, &speed, &speed_label, &heard_label, &device_label, &setup, &timeline, &message}) addAndMakeVisible(c);
-        list.setModel(this), list.setRowHeight(34), list.setColour(juce::ListBox::backgroundColourId, kPanel);
-        play.onClick = [this] { toggle(); };
-        play.setWantsKeyboardFocus(false), setup.setWantsKeyboardFocus(false);
-        speed.setRange(0.5, 1.25, 0.05), speed.setValue(1, juce::dontSendNotification), speed.setDoubleClickReturnValue(true, 1);
-        speed.setTextValueSuffix(""), speed.setWantsKeyboardFocus(false);
-        speed.textFromValueFunction = [](double v) { return juce::String(juce::roundToInt(v * 100)) + " %"; };
-        speed.valueFromTextFunction = [](const juce::String& t) { return t.getDoubleValue() / 100; };
-        speed.updateText();
-        speed.onValueChange = [this] { studio.set_speed(speed.getValue()); };
-        clock.setFont(font(26, true)), heard_label.setFont(font(26, true)), heard_label.setColour(juce::Label::textColourId, kHeard);
-        device_label.setColour(juce::Label::textColourId, kMuted), message.setColour(juce::Label::textColourId, kHeard), message.setJustificationType(juce::Justification::centred);
-        setup.onClick = [this] { open_setup(); };
-        if (args.contains("--silent")) nobody = std::make_unique<Nobody>(engine);
-        else {
-            auto& devices = engine.getDeviceManager();
-            const bool chosen = engine.getPropertyStorage().getXmlProperty(te::SettingID::audio_device_setup) != nullptr;
-            setenv("PIPEWIRE_LATENCY", "128/48000", 0);
-            devices.initialise(2, 2);
-            if (!chosen) use_jack(devices.deviceManager);  // what Setup was told before stays
-            engine.getDeviceManager().deviceManager.addAudioCallback(&heard);
-        }
-        read_library();
-        setSize(1280, 760);
-        if (const int i = args.indexOf("--song"); i >= 0)  // once the sound card runs
-            juce::Timer::callAfterDelay(500, [this, id = args[i + 1].toStdString()] {
-                for (std::size_t k = 0; k < entries.size(); ++k)
-                    if (entries[k].id == id) list.selectRow(int(k));
-            });
+    std::vector<Command> all, shown;
+    juce::TextEditor field;
+    int at = 0, first = 0;  // first: the top row in view
+    static constexpr int kRow = 29;
+    int rows() const { return std::max(1, (getHeight() / 2) / kRow); }
+    void filter() {
+        const auto words = juce::StringArray::fromTokens(field.getText().toLowerCase(), true);
+        shown.clear();
+        for (const auto& c : all) { const auto l = u8(c.label).toLowerCase(); if (shown.size() < 40 && std::all_of(words.begin(), words.end(), [&](const auto& w) { return l.contains(w); })) shown.push_back(c); }
+        resized(), repaint();
     }
-    ~Main() override {
-        if (loading.joinable()) loading.join();
-        engine.getDeviceManager().deviceManager.removeAudioCallback(&heard);
-        juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
-    }
-
     void resized() override {
-        auto r = getLocalBounds();
-        auto top = r.removeFromTop(64).reduced(12, 12);
-        play.setBounds(top.removeFromLeft(90)), top.removeFromLeft(16);
-        clock.setBounds(top.removeFromLeft(130));
-        speed_label.setBounds(top.removeFromLeft(54)), speed.setBounds(top.removeFromLeft(240)), top.removeFromLeft(16);
-        setup.setBounds(top.removeFromRight(80)), top.removeFromRight(8);
-        heard_label.setBounds(top.removeFromLeft(90)), device_label.setBounds(top);
-        list.setBounds(r.removeFromLeft(240)), timeline.setBounds(r);
-        message.setBounds(r.withSizeKeepingCentre(std::min(r.getWidth(), 600), 80));
+        const int w = std::min(560, getWidth() * 9 / 10), n = std::clamp(int(shown.size()), 1, rows());
+        box = {(getWidth() - w) / 2, getHeight() * 12 / 100, w, 41 + n * kRow + 8}, field.setBounds(box.withHeight(40).reduced(2, 1));
     }
-    void paint(juce::Graphics& g) override { g.fillAll(kPanel); }
-    bool keyPressed(const juce::KeyPress& k) override {
-        if (k == juce::KeyPress::spaceKey) return toggle(), true;
-        if (k == juce::KeyPress::homeKey) return studio.go_to(0), true;
-        if (k.getTextCharacter() == 'z') return fit(), true;
-        if (k.getTextCharacter() == '-' || k.getTextCharacter() == '+') return speed.setValue(speed.getValue() + (k.getTextCharacter() == '+' ? 0.05 : -0.05)), true;
+    void run(int i) { if (i < 0 || i >= int(shown.size())) return; juce::MessageManager::callAsync([f = on_close, r = shown[std::size_t(i)].run] { f(), r(); }); }
+    void move(int by) { at = std::clamp(at + by, 0, std::max(0, int(shown.size()) - 1)), first = std::clamp(first, std::max(0, at - rows() + 1), at), repaint(); }
+    bool keyPressed(const juce::KeyPress& k, juce::Component*) override {
+        if (k == juce::KeyPress::downKey) return move(1), true;
+        if (k == juce::KeyPress::upKey) return move(-1), true;
+        if (k == juce::KeyPress::returnKey) return run(at), true;
+        if (k == juce::KeyPress::escapeKey) return close(), true;
         return false;
     }
-
-private:
-    int getNumRows() override { return int(entries.size()); }
-    void paintListBoxItem(int i, juce::Graphics& g, int w, int h, bool on) override {
-        if (on) g.fillAll(kRaised), g.setColour(kSelect), g.fillRect(0, 0, 3, h);
-        g.setColour(kText), g.setFont(font(15, on)), g.drawText(juce::String::fromUTF8(entries[std::size_t(i)].title.c_str()), 12, 0, w - 16, h, juce::Justification::centredLeft);
-    }
-    void selectedRowsChanged(int i) override { if (i >= 0) open(entries[std::size_t(i)]); }
-
-    void read_library() {
-        try {
-            entries = songs(library);
-            message.setText(entries.empty() ? "Your library is empty. Import a song in the web Studio first." : "Choose a song", juce::dontSendNotification);
-        } catch (const std::exception& e) {
-            message.setText(juce::String("No library yet: ") + e.what(), juce::dontSendNotification);
+    int row_at(juce::Point<int> p) const { const int y = p.y - box.getY() - 45; return box.contains(p) && y >= 0 && y / kRow < rows() ? y / kRow + first : -1; }
+    void mouseMove(const juce::MouseEvent& e) override { if (const int i = row_at(e.getPosition()); i >= 0 && i < int(shown.size()) && i != at) at = i, repaint(); }
+    void mouseUp(const juce::MouseEvent& e) override { run(row_at(e.getPosition())); }
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& w) override { first = std::clamp(first + (w.deltaY > 0 ? -2 : 2), 0, std::max(0, int(shown.size()) - rows())), repaint(); }
+    void paint(juce::Graphics& g) override {
+        Over::paint(g);
+        g.setColour(colour(Token::border)), g.fillRect(box.getX(), box.getY() + 40, box.getWidth(), 1);
+        auto r = box.withTrimmedTop(45).reduced(4, 0);
+        if (shown.empty()) g.setColour(colour(Token::muted)), g.setFont(font()), g.drawText("Nothing matches.", r.removeFromTop(kRow).reduced(10, 0), J::centredLeft, false);
+        for (int i = first; i < std::min(int(shown.size()), first + rows()); ++i) {
+            const auto& c = shown[std::size_t(i)];
+            const auto line = r.removeFromTop(kRow);
+            if (i == at) g.setColour(colour(Token::select_soft)), g.fillRoundedRectangle(line.toFloat(), 4), g.setColour(colour(Token::select)), g.fillRect(line.withWidth(2));
+            g.setFont(font()), g.setColour(colour(Token::text)), g.drawText(u8(c.label), line.reduced(10, 0), J::centredLeft, true);
+            if (!c.keys.empty()) g.setColour(colour(Token::muted)), g.drawText(u8(c.keys), line.reduced(10, 0), J::centredRight, false);
         }
-        list.updateContent();
     }
+};
 
-    void open(const Entry& e) {
-        if (loading.joinable()) loading.join();
-        const auto t0 = juce::Time::getMillisecondCounterHiRes();
-        try {
-            studio.open(song(library, e));
-        } catch (const std::exception& x) {
-            return message.setText(juce::String("This song can't be opened: ") + x.what(), juce::dontSendNotification);
-        }
-        speed.setValue(1, juce::dontSendNotification), speed.updateText();
-        message.setText("", juce::dontSendNotification);
-        timeline.read_notes(), fit();
-        opened_ms = juce::Time::getMillisecondCounterHiRes() - t0;
-        if (e.audio_path.empty()) return;
-        // The first time a recording is decoded, which takes a moment: the notes are there meanwhile.
-        const auto folder = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile(".cache/f0craft/decoded");
-        loading = std::thread([this, e, folder, n = ++opening, self = juce::Component::SafePointer<Main>(this)] {
-            juce::File wav;
-            juce::String wrong;
-            try { wav = Studio::decoded(e.audio_path, folder); } catch (const std::exception& x) { wrong = x.what(); }
-            juce::MessageManager::callAsync([self, wav, wrong, n] {
-                if (!self || self->opening != n) return;
-                if (wrong.isNotEmpty()) return self->message.setText("The recording can't be played: " + wrong, juce::dontSendNotification);
-                self->studio.add_recording(wav);
-                self->timeline.repaint();
-            });
+// Rename or remove a song or a take. Removing asks once more, in the same place.
+struct EditDialog : Over {
+    EditDialog(Model& x, StudioView::Editing e) : m(x), item(std::move(e)) { setTitle(u8("Rename or remove " + (item.name.empty() ? item.placeholder : item.name))), addAndMakeVisible(column), make(); }
+    Model& m;
+    StudioView::Editing item;
+    Column column{14};
+    Field* field = nullptr;
+    bool sure = false, busy = false;
+    std::string error;
+    void make() {
+        const auto typed = field ? field->value() : item.name;
+        column.refill([&] {
+            field = nullptr;
+            column.make<Text>(item.name.empty() ? item.placeholder : item.name, Token::text, 1.17f, true);
+            if (sure) column.make<Text>(std::string(item.song ? "The song, its recording, and its takes and drills are removed." : "The take, its score and the drills written from it are removed.") + " This can't be undone.");
+            else {
+                column.make<Text>("Name", Token::muted);
+                field = &column.make<Field>("Name", typed, std::function<void(const std::string&)>{}, item.placeholder);
+                field->setInputRestrictions(200), field->onReturnKey = [this] { save(); }, field->onEscapeKey = [this] { close(); };
+            }
+            if (!error.empty()) column.make<Text>(error, Token::error);
+            auto& r = column.make<Row>(12, false);
+            if (sure) {  // "Keep it" is where "Remove…" was: a double click removes nothing
+                r.make<Button>("Keep it", [this] { sure = false, make(); }).enabled(!busy), r.make<Space>();
+                r.make<Button>(item.song ? "Remove the song" : "Remove the take", [this] { run([this](Api::Done d) { m.remove(item.song, item.id, d); }); }, Button::danger).enabled(!busy);
+            } else {
+                r.make<Button>("Remove…", [this] { sure = true, make(); }, Button::danger).enabled(!busy), r.make<Space>();
+                r.make<Button>("Cancel", [this] { close(); }), r.make<Button>("Save", [this] { save(); }, Button::primary_small).enabled(!busy);
+            }
+        });
+        resized(), repaint();
+    }
+    void save() {
+        const auto name = u8(field->value()).trim().toStdString();
+        if (!busy && !(item.song && name.empty())) run([this, name](Api::Done d) { m.rename(item.song, item.id, name, d); });
+    }
+    void run(const std::function<void(Api::Done)>& f) {
+        busy = true, error.clear(), make();
+        f([self = SafePointer<EditDialog>(this)](const Api::Answer& a) {
+            if (!self) return;
+            if (a.ok()) return self->close();
+            self->busy = false, self->error = a.error, self->make();
         });
     }
-
-    void toggle() {
-        studio.playing() ? studio.stop() : studio.play();
-        if (studio.playing()) timeline.sung.clear();
+    void resized() override {
+        const int w = std::min(440, getWidth() * 9 / 10), h = column.height_for(w - 36) + 36;
+        box = juce::Rectangle<int>(w, h).withCentre(getLocalBounds().getCentre()), column.setBounds(box.reduced(18));
     }
-    void fit() { view.left = 0, view.pps = std::max(1.0, (timeline.getWidth() - kHead) / std::max(1.0, studio.length())), timeline.repaint(); }
+    void visibilityChanged() override { if (field && isShowing()) field->grabKeyboardFocus(); }
+};
 
-    void frame() {  // with every picture of the screen
+// Short notes that something finished, which go by themselves.
+struct Toasts : juce::Component {
+    Toasts() { setInterceptsMouseClicks(false, false); }
+    std::vector<std::pair<std::string, double>> list;
+    void add(const std::string& s) { list.emplace_back(s, juce::Time::getMillisecondCounterHiRes() + 4000); if (list.size() > 3) list.erase(list.begin()); repaint(); }
+    void frame() { if (std::erase_if(list, [](const auto& t) { return t.second < juce::Time::getMillisecondCounterHiRes(); })) repaint(); }
+    void paint(juce::Graphics& g) override {
+        int bottom = getHeight() - 16;
+        for (auto t = list.rbegin(); t != list.rend(); ++t) {
+            juce::AttributedString s;
+            s.append(u8(t->first), font(), colour(Token::text));
+            juce::TextLayout l;
+            l.createLayout(s, std::min(460.0f, float(getWidth()) - 60));
+            const auto r = juce::Rectangle<float>(l.getWidth() + 30, l.getHeight() + 18).withBottomY(float(bottom)).withRightX(float(getWidth()) - 16);
+            g.setColour(colour(Token::raised)), g.fillRoundedRectangle(r, 4), g.setColour(colour(Token::border_strong)), g.drawRoundedRectangle(r.reduced(.5f), 4, 1);
+            l.draw(g, r.reduced(15, 9)), bottom = int(r.getY()) - 8;
+        }
+    }
+};
+
+struct Main : juce::Component, juce::KeyListener {
+    static Model::Options options(const Args& a) {
+        return {.silent = a.has("--silent"), .library = a.after("--library").toStdString(), .song = a.after("--song").toStdString()};
+    }
+    explicit Main(const Args& args) : m(options(args)), live_view(m), studio_view(m), setup_view(m) {
+        set_high_contrast(m.prefs->getBoolValue("highContrast")), look.recolour();
+        juce::Desktop::getInstance().setGlobalScaleFactor(float(m.prefs->getDoubleValue("scale", 1)));
+        for (auto* c : std::initializer_list<juce::Component*>{&topbar, &live_view, &studio_view, &setup_view, &toasts}) addAndMakeVisible(c);
+        setWantsKeyboardFocus(true), setOpaque(true), pointed();  // watches the mouse from here on
+        m.on_change = [this](int what) { make_topbar(), studio_view.changed(what), live_view.changed(what); if (what & Model::kShell) setup_view.frame(); };
+        m.on_toast = [this](const std::string& s) { toasts.add(s); };
+        m.choose_file = [this] { choose(); };
+        studio_view.on_edit = [this](StudioView::Editing e) { open(std::make_unique<EditDialog>(m, std::move(e))); };
+        setup_view.on_theme = [this] { look.recolour(), sendLookAndFeelChange(), m.changed(Model::kAll), setup_view.refill(), repaint(); };
+
+        if (args.has("--check")) checking = true, check = juce::File::getCurrentWorkingDirectory().getChildFile(args.after("--check"));
+        play_for = args.after("--play").getDoubleValue();
+        if (args.has("--edit")) m.edit = true;
+        if (const auto d = args.after("--dock"); d.isNotEmpty()) m.dock = d == "coach" ? Model::coach : d == "progress" ? Model::progress_tab : Model::takes;
+        auto v = args.after("--view");
+        if (v.isEmpty()) v = m.prefs->getValue("view", "studio");
+        show(v == "live" ? live : v == "setup" ? setup : studio);
+        const auto size = juce::StringArray::fromTokens(args.after("--size"), "x", "");
+        size.size() == 2 ? setSize(size[0].getIntValue(), size[1].getIntValue()) : setSize(1440, 900);
+    }
+    ~Main() override { m.on_change = nullptr, m.on_toast = nullptr, over = nullptr; }
+
+    void show(View v) {
+        view = v, m.prefs->setValue("view", juce::String(kViews[v]).toLowerCase());
+        live_view.setVisible(v == live), studio_view.setVisible(v == studio), setup_view.setVisible(v == setup);
+        make_topbar();
+    }
+
+    // --- the bar at the top ---
+    struct Status { std::string text; bool good = false, warn = false; };
+    Status status() const {
+        const bool audio = !profile(m.kind).midi;
+        if (!m.now) return {m.trouble(), false, false};
+        const auto& t = *m.now;
+        if (audio && !t.mic) return {"No microphone connected. Check that your audio interface is plugged in.", false, true};
+        if (!t.outputs) return {"No audio output connected. Check that your audio interface is plugged in.", false, true};
+        return {audio ? "Listening on " + port_label(t.mic_port) : "Playing to " + port_label(t.output_port), true, false};
+    }
+    std::string latency() const {
+        if (!m.now) return "Latency";
+        const auto& c = m.now->calibration;
+        return c.state == "done" ? "Latency " + std::to_string(std::lround(c.ms)) + " ms" : "Not calibrated";
+    }
+    void make_topbar() {
+        const auto s = status();
+        const auto l = latency();
+        topbar_shown = s.text + l;
+        topbar.refill([&] {
+            topbar.make<Text>("F0Craft", Token::text, 1.33f, true);
+            auto tabs = std::make_unique<Tabs>();
+            for (int i = 0; i < 3; ++i) { auto& b = tabs->make<ViewTab>(kViews[i], [this, i] { show(View(i)); }); b.lit(view == i).tip(std::string(kViews[i]) + " (Alt+" + std::to_string(i + 1) + ")"); }
+            topbar.add(std::move(tabs));
+            auto inst = std::make_unique<Select>("Instrument");
+            std::vector<std::pair<std::string, std::string>> o;
+            for (const auto& p : kProfiles) o.emplace_back(p.kind, p.label);
+            inst->options(o, m.kind), inst->setEnabled(!m.playing), inst->on_choose = [this](const std::string& k) { m.set_instrument(k, m.key); };
+            topbar.add(labelled("Instrument", std::move(inst)));
+            if (m.kind == "harmonica") {
+                auto k = std::make_unique<Select>("Key");
+                o.clear();
+                for (const char* x : kHarpKeys) o.emplace_back(x, x);
+                k->options(o, m.key), k->setEnabled(!m.playing), k->on_choose = [this](const std::string& x) { m.set_instrument(m.kind, x); };
+                topbar.add(labelled("Key", std::move(k)));
+            }
+            topbar.make<Space>();
+            auto& c = topbar.make<Button>("Commands", [this] { palette(); }, Button::chip);
+            c.keys = "Ctrl K", c.tip("Every command, by name (Ctrl+K)");
+            auto& lat = topbar.make<Button>(l, [this] { show(setup); }, Button::chip);
+            lat.ink = m.now && m.now->calibration.state == "done" ? Token::text : Token::error, lat.id = "latency", lat.tip("Round-trip latency: timing scores are corrected by it");
+            auto& st = topbar.make<Button>(s.text, [this] { show(setup); }, Button::chip);
+            st.ink = s.warn ? Token::error : Token::text, st.on = s.good, st.id = "status";
+        });
+        topbar.resized();
+    }
+    struct Tabs : Row {
+        Tabs() : Row(2, false) {}
+        int wanted_width() override { return Row::wanted_width() + 6; }
+        int height_for(int) override { return 30; }
+        void resized() override { int x = 3; for (auto& p : pieces) { const int w = p->wanted_width(); p->it().setBounds(x, 3, w, 24), x += w + 2; } }
+        void paint(juce::Graphics& g) override { g.setColour(colour(Token::app)), g.fillRoundedRectangle(getLocalBounds().toFloat(), 6); }
+    };
+    struct ViewTab : Button {
+        ViewTab(const std::string& s, std::function<void()> f) : Button(s, std::move(f), tab) {}
+        void paintButton(juce::Graphics& g, bool over, bool down) override {
+            if (on) g.setColour(colour(Token::raised)), g.fillRoundedRectangle(getLocalBounds().toFloat(), 4);
+            Button::paintButton(g, over, down);
+        }
+    };
+
+    // --- what comes over the window ---
+    void open(std::unique_ptr<Over> o) {
+        over = std::move(o), over->on_close = [self = SafePointer<Main>(this)] { if (self) self->over = nullptr, self->grabKeyboardFocus(); };
+        over->setBounds(getLocalBounds()), over->setWantsKeyboardFocus(true), addChildComponent(*over), over->setVisible(true), toasts.toFront(false);
+    }
+    void palette() {
+        std::vector<Command> c;
+        for (int i = 0; i < 3; ++i) c.push_back({std::string("Go to ") + kViews[i], "Alt+" + std::to_string(i + 1), [this, i] { show(View(i)); }});
+        for (const bool high : {false, true}) c.push_back({high ? "Theme: High contrast" : "Theme: Dark", "", [this, high] { set_high_contrast(high), m.prefs->setValue("highContrast", high), setup_view.on_theme(); }, high == high_contrast()});
+        c.push_back({"Calibrate latency", "", [this] { show(setup), m.calibrate(); }, !m.now || m.playing});
+        for (const auto& p : kProfiles) c.push_back({std::string("Instrument: ") + p.label, "", [this, &p] { m.set_instrument(p.kind, m.key); }, m.playing || m.kind == p.kind});
+        if (view == studio) {
+            auto s = m.commands(), a = studio_view.arrangement.commands();
+            c.insert(c.begin(), std::make_move_iterator(a.begin()), std::make_move_iterator(a.end()));
+            c.insert(c.begin(), std::make_move_iterator(s.begin()), std::make_move_iterator(s.end()));
+        }
+        auto p = std::make_unique<Palette>(std::move(c));
+        auto* f = &p->field;
+        open(std::move(p)), f->grabKeyboardFocus();
+    }
+    void choose() {
+        chooser = std::make_unique<juce::FileChooser>("Import a song", juce::File::getSpecialLocation(juce::File::userMusicDirectory), "*.wav;*.mp3;*.flac;*.ogg;*.m4a;*.aac;*.opus;*.aif;*.aiff;*.mid;*.midi;*.musicxml;*.mxl;*.xml;*.f0c;*.json");
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this](const juce::FileChooser& c) { if (const auto f = c.getResult(); f.existsAsFile()) m.import_file(f); });
+    }
+
+    // Keys nothing else wanted. Space plays and stops also after a click on a button, as in every DAW: a button
+    // reached with Tab is pressed with Enter.
+    bool keyPressed(const juce::KeyPress& k, juce::Component*) override {
+        if (k.isKeyCode(juce::KeyPress::tabKey)) return keys_used(), repaint(), false;
+        if (over) return over->keyPressed(k);
+        const auto mods = k.getModifiers();
+        const auto letter = juce::CharacterFunctions::toLowerCase(juce::juce_wchar(k.getKeyCode()));
+        if (mods.isCommandDown() && letter == 'k') return palette(), true;
+        if (mods.isAltDown() && !mods.isCommandDown() && letter >= '1' && letter <= '3') return show(View(letter - '1')), true;
+        if (view != studio) return false;
+        if (!mods.isCommandDown() && !mods.isAltDown()) {
+            if (k.isKeyCode(juce::KeyPress::spaceKey)) return m.toggle(), true;
+            if (letter == 'l' && !m.playing) return m.repeat = !m.repeat, m.changed(Model::kTransport), true;
+            if (letter == 'e') return m.set_edit(!m.edit), true;
+        }
+        return studio_view.arrangement.key(k);
+    }
+
+    void frame() {
         ++frames;
-        const bool on = studio.playing();
-        play.setButtonText(on ? "Stop" : "Play");
-        play.setColour(juce::TextButton::buttonColourId, on ? kRaised : kPlay.darker(0.5f));
-        const double t = studio.song_time();
-        clock.setText(juce::String(int(t) / 60) + ":" + juce::String(t - 60 * (int(t) / 60), 1).paddedLeft('0', 4), juce::dontSendNotification);
-        bool any = false;
-        heard.read([&](const Heard::Pitch& p) {
-            any = true, last_heard = juce::Time::getMillisecondCounter();
-            heard_label.setText(juce::MidiMessage::getMidiNoteName(juce::roundToInt(p.midi), true, true, 4), juce::dontSendNotification);
-            if (on) timeline.sung.push_back({t - p.age_sec * studio.speed(), p.midi});
-        });
-        while (timeline.sung.size() > 20'000) timeline.sung.pop_front();
-        if (last_heard && juce::Time::getMillisecondCounter() - last_heard > 700) last_heard = 0, heard_label.setText("", juce::dontSendNotification);
-        if (on) {  // the view turns a page as the line reaches its end
-            const double seen = (timeline.getWidth() - kHead) / view.pps;
-            if (t > view.left + seen * 0.95 || t < view.left) view.left = std::max(0.0, t - seen * 0.05);
-        }
-        if (on || any || t != shown) shown = t, timeline.repaint();
-        if (frames % 60 == 0) {
-            auto* d = engine.getDeviceManager().deviceManager.getCurrentAudioDevice();
-            device_label.setText(d ? d->getName() + ", " + juce::String(1000.0 * d->getCurrentBufferSizeSamples() / d->getCurrentSampleRate(), 1) + " ms buffer, " + juce::String(juce::roundToInt(heard.latency_ms())) + " ms in and out" : "No sound card: see Setup",
-                                 juce::dontSendNotification);
-        }
-        if (check != juce::File() && (studio.edit || entries.empty())) run_check();
+        m.frame(), studio_view.frame(), live_view.frame(), toasts.frame();
+        if (frames % 6 == 0) { if (setup_view.isVisible()) setup_view.frame(); if (status().text + latency() != topbar_shown) make_topbar(); }
+        if (check != juce::File()) run_check();
     }
-
-    void open_setup() {
-        auto* c = new juce::AudioDeviceSelectorComponent(engine.getDeviceManager().deviceManager, 1, 2, 2, 2, true, false, true, false);
-        c->setSize(500, 450);
-        juce::DialogWindow::LaunchOptions o;
-        o.content.setOwned(c), o.dialogTitle = "Sound and MIDI", o.dialogBackgroundColour = kPanel, o.launchAsync();
-    }
-
-    // --check FILE: opens the song, plays it for five seconds scrolling and zoomed out, says how the drawing
-    // did, leaves a picture and quits.
     void run_check() {
         const auto now = juce::Time::getMillisecondCounterHiRes();
-        if (!check_from) return studio.play(), check_from = now, check_frames = frames, timeline.paint_ms = timeline.worst_ms = 0, timeline.paints = 0, void();
-        if (timeline.paints > 150) view.pps = 120;
-        if (now - check_from < 5000) return;
-        std::size_t notes = 0;
-        for (const auto& l : timeline.lanes) notes += l.notes.size();
-        std::printf("%zu parts, %zu notes, opened in %.0f ms; %.1f frames a second, %.1f ms to draw one, %.1f ms at worst; at %.2f s of the song; %s\n", timeline.lanes.size(), notes, opened_ms,
-                    double(frames - check_frames) * 1000 / (now - check_from), timeline.paint_ms / std::max(1, timeline.paints), timeline.worst_ms, studio.song_time(),
-                    device_label.getText().toRawUTF8());
+        auto& a = studio_view.arrangement;
+        if (!started) started = now;
+        if (!from) {  // ready: the song drawn, its recording's outline read, the library's answers here
+            if (now - started < (m.part ? 2500 : 6000)) return;
+            from = now, first_frame = frames, a.paint_ms = a.worst_ms = 0, a.paints = 0;
+            if (play_for > 0) m.toggle();
+        }
+        if (now - from < play_for * 1000 + 300) return;
+        std::printf("%s; %zu parts, %zu notes shown, opened in %.0f ms; %.1f frames a second; the roll drawn %d times, %.1f ms each, %.1f ms at worst; %s; blocked: %s; note: %s\n", m.song() ? m.song()->title.c_str() : "no song", m.parts().size(),
+                    m.expected().size(), m.opened_ms, double(frames - first_frame) * 1000 / (now - from), a.paints, a.paint_ms / std::max(1, a.paints), a.worst_ms, status().text.c_str(), m.blocked().c_str(), (m.message + m.library_error + m.away).c_str());
         std::fflush(stdout);
         juce::FileOutputStream out(check);
         out.setPosition(0), out.truncate();
@@ -424,34 +321,53 @@ private:
         check = juce::File();
         juce::JUCEApplication::quit();
     }
+    void resized() override {
+        auto r = getLocalBounds();
+        if (over) over->setBounds(r);
+        toasts.setBounds(r);
+        topbar.setBounds(r.removeFromTop(43).reduced(14, 6)), r.removeFromTop(1);
+        live_view.setBounds(r), studio_view.setBounds(r), setup_view.setBounds(r);
+    }
+    void paint(juce::Graphics& g) override {
+        g.fillAll(colour(Token::app)), g.setColour(colour(Token::raised)), g.fillRect(0, 0, getWidth(), 43), g.setColour(colour(Token::border)), g.fillRect(0, 43, getWidth(), 1);
+    }
 
+    struct Default {  // before anything measures a text, and until the last piece is gone
+        explicit Default(Look& l) { juce::LookAndFeel::setDefaultLookAndFeel(&l); }
+        ~Default() { juce::LookAndFeel::setDefaultLookAndFeel(nullptr); }
+    };
     Look look;
-    std::filesystem::path library = library_file();
-    te::Engine engine;
-    std::unique_ptr<Nobody> nobody;
-    Studio studio;
-    Heard heard;
-    View view;
-    Timeline timeline;
-    std::vector<Entry> entries;
-    juce::ListBox list;
-    juce::TextButton play{"Play"}, setup{"Setup"};
-    juce::Slider speed{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
-    juce::Label clock, speed_label{{}, "Speed"}, heard_label, device_label, message;
-    std::thread loading;
-    int opening = 0;
-    juce::uint32 last_heard = 0;
-    double shown = -1, opened_ms = 0, check_from = 0;
-    long frames = 0, check_frames = 0;
+    Default as_default{look};
+    Model m;
+    View view = studio;
+    Row topbar{16, false};
+    std::string topbar_shown;
+    LiveView live_view;
+    StudioView studio_view;
+    SetupView setup_view;
+    Toasts toasts;
+    std::unique_ptr<Over> over;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::TooltipWindow tips{this, 600};
     juce::File check;
+    bool checking = false;
+    double started = 0, from = 0, play_for = 0;
+    long frames = 0, first_frame = 0;
     juce::VBlankAttachment vblank{this, [this] { frame(); }};
 };
 
 struct Window : juce::DocumentWindow {
-    explicit Window(const juce::StringArray& args) : DocumentWindow("F0Craft", kPanel, allButtons) {
-        setUsingNativeTitleBar(true), setContentOwned(new Main(args), true), setResizable(true, false), setResizeLimits(900, 500, 10000, 10000);
-        centreWithSize(getWidth(), getHeight()), setVisible(true);
-        getContentComponent()->grabKeyboardFocus();
+    explicit Window(const Args& args) : DocumentWindow("F0Craft", juce::Colours::black, allButtons) {
+        auto* main = new Main(args);
+        setUsingNativeTitleBar(true), setContentOwned(main, true), setResizable(true, false), setResizeLimits(900, 560, 10000, 10000);
+        centreWithSize(getWidth(), getHeight());
+        if (!args.has("--check")) restoreWindowStateFromString(main->m.prefs->getValue("window"));
+        addKeyListener(main), setVisible(true), main->grabKeyboardFocus();
+    }
+    ~Window() override {
+        auto* main = static_cast<Main*>(getContentComponent());
+        if (!main->checking) main->m.prefs->setValue("window", getWindowStateAsString());
+        removeKeyListener(main);
     }
     void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
 };
@@ -459,7 +375,7 @@ struct Window : juce::DocumentWindow {
 struct App : juce::JUCEApplication {
     const juce::String getApplicationName() override { return "F0Craft"; }
     const juce::String getApplicationVersion() override { return F0CRAFT_VERSION; }
-    void initialise(const juce::String&) override { window = std::make_unique<Window>(getCommandLineParameterArray()); }
+    void initialise(const juce::String&) override { window = std::make_unique<Window>(Args{getCommandLineParameterArray()}); }
     void shutdown() override { window = nullptr; }
     std::unique_ptr<Window> window;
 };

@@ -1,0 +1,170 @@
+#include "music.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <regex>
+#include <set>
+
+namespace f0craft::desk {
+
+namespace {
+constexpr const char* kNote[] = {"C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"};
+constexpr int kBlow[] = {60, 64, 67, 72, 76, 79, 84, 88, 91, 96}, kDraw[] = {62, 67, 71, 74, 77, 81, 83, 86, 89, 93};  // a C harp
+constexpr double kSlack = 0.12;  // a note counts for the one due this near to it
+int offset(const std::string& key) {
+    for (int i = 0; i < 12; ++i) if (key == kHarpKeys[i]) return i - 5;
+    return 0;
+}
+int pc(int m) { return ((m % 12) + 12) % 12; }
+}  // namespace
+
+std::string pitch_class(int midi) { return kNote[pc(midi)]; }
+std::string note_name(int midi) { return pitch_class(midi) + std::to_string(int(std::floor(midi / 12.0)) - 1); }
+int harp_reed(const std::string& key, int hole, bool draw) { return (draw ? kDraw : kBlow)[hole - 1] + offset(key); }
+const Profile& profile(const std::string& kind) {
+    for (const auto& p : kProfiles) if (kind == p.kind) return p;
+    return kProfiles[3];
+}
+
+std::optional<Spot> harp_spot(int midi, const std::string& key) {
+    for (int h = 1; h <= 10; ++h) {
+        if (harp_reed(key, h, true) == midi) return Spot{h, true, 0};
+        if (harp_reed(key, h, false) == midi) return Spot{h, false, 0};
+    }
+    for (int h = 1; h <= 10; ++h) {
+        const int b = harp_reed(key, h, false), d = harp_reed(key, h, true);
+        if (d > b && midi > b && midi < d) return Spot{h, true, midi - d};
+        if (b > d && midi > d && midi < b) return Spot{h, false, midi - b};
+    }
+    return std::nullopt;
+}
+std::string harp_tab(const Spot& s) { return (s.draw ? "−" : "") + std::to_string(s.hole) + std::string(std::size_t(std::max(0, -s.bend)), '\''); }
+std::optional<std::string> harp_tab(int midi, const std::string& key) {
+    const auto s = harp_spot(midi, key);
+    return s ? std::optional(harp_tab(*s)) : std::nullopt;
+}
+std::vector<std::pair<int, int>> guitar_positions(int midi) {
+    std::vector<std::pair<int, int>> out;
+    for (int s = 0; s < 6; ++s) if (const int f = midi - kGuitar[s]; f >= 0 && f <= kFrets) out.emplace_back(s + 1, f);
+    return out;
+}
+std::optional<std::pair<int, int>> guitar_spot(int midi) {
+    const auto all = guitar_positions(midi);
+    const auto it = std::min_element(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    return it == all.end() ? std::nullopt : std::optional(*it);
+}
+nlohmann::json harp_expected(const Notes& notes, const std::string& key) {
+    auto out = nlohmann::json::array();
+    for (const auto& n : notes) {
+        const auto& m = n->instrument_meta;
+        const auto s = m && m->hole.value_or(0) && (m->breath == "blow" || m->breath == "draw") ? std::optional(Spot{*m->hole, m->breath == "draw", int(std::lround(m->bend_semitones.value_or(0)))})
+                                                                                               : harp_spot(n->pitch_midi, key);
+        if (s) out.push_back({{"start_sec", n->start_sec}, {"end_sec", n->start_sec + n->duration_sec}, {"hole", s->hole}, {"breath", s->draw ? "draw" : "blow"}, {"bend", s->bend}});
+    }
+    return out;
+}
+
+std::optional<std::string> chord_name(std::vector<int> held) {
+    static const std::vector<std::pair<std::vector<int>, const char*>> shapes = {
+        {{0, 4, 7}, ""}, {{0, 3, 7}, "m"}, {{0, 3, 6}, "dim"}, {{0, 4, 8}, "aug"}, {{0, 5, 7}, "sus4"}, {{0, 2, 7}, "sus2"},
+        {{0, 4, 7, 10}, "7"}, {{0, 4, 7, 11}, "maj7"}, {{0, 3, 7, 10}, "m7"}, {{0, 3, 6, 10}, "m7♭5"}, {{0, 3, 6, 9}, "dim7"}};
+    std::set<int> pcs;
+    for (const int n : held) pcs.insert(pc(n));
+    if (pcs.size() < 3) return std::nullopt;
+    for (const int root : pcs) {
+        std::vector<int> shape;
+        for (const int p : pcs) shape.push_back(pc(p - root));
+        std::sort(shape.begin(), shape.end());
+        for (const auto& [s, name] : shapes)
+            if (s == shape) {
+                const int bass = pc(*std::min_element(held.begin(), held.end()));
+                return std::string(kNote[root]) + name + (bass != root ? std::string("/") + kNote[bass] : "");
+            }
+    }
+    return std::nullopt;
+}
+std::vector<int> chord_tones(const std::string& root, const std::string& quality) {
+    static const std::vector<std::pair<const char*, std::vector<int>>> tones = {  // the first match wins
+        {"min7b5", {0, 3, 6, 10}}, {"dim7", {0, 3, 6, 9}}, {"dim", {0, 3, 6}}, {"min7", {0, 3, 7, 10}}, {"minmaj7", {0, 3, 7, 11}}, {"min", {0, 3, 7}}, {"maj7", {0, 4, 7, 11}},
+        {"maj", {0, 4, 7}}, {"aug", {0, 4, 8}}, {"sus2", {0, 2, 7}}, {"sus4", {0, 5, 7}}, {"7", {0, 4, 7, 10}}, {"5", {0, 7}}};
+    static constexpr int letters[] = {9, 11, 0, 2, 4, 5, 7};  // A to G
+    if (root.empty() || root[0] < 'A' || root[0] > 'G') return {};
+    const int r = 60 + pc(letters[root[0] - 'A'] + (root.size() > 1 ? root[1] == '#' ? 1 : root[1] == 'b' ? -1 : 0 : 0));
+    std::vector<int> out = {0, 4, 7};
+    for (const auto& [q, t] : tones) if (quality.starts_with(q)) { out = t; break; }
+    for (int& t : out) t += r;
+    return out;
+}
+std::string pretty_chord(const std::string& s) {
+    if (s.size() < 2 || s[0] < 'A' || s[0] > 'G' || (s[1] != '#' && s[1] != 'b')) return s;
+    return s.substr(0, 1) + (s[1] == '#' ? "♯" : "♭") + s.substr(2);
+}
+std::optional<Parsed> parse_chord(const std::string& symbol) {
+    static const std::regex re(R"(^\s*([A-G][#b]?)([^/]*?)(?:/([A-G][#b]?))?\s*$)");
+    std::smatch m;
+    if (!std::regex_match(symbol, m, re)) return std::nullopt;
+    const std::string rest = m[2];
+    const std::string quality = rest.empty() ? "maj" : rest == "m" ? "min" : rest[0] == 'm' && !rest.starts_with("maj") ? (rest.starts_with("min") ? rest : "min" + rest.substr(1)) : rest;
+    return Parsed{m[1], quality, m[3].matched ? std::optional<std::string>(m[3]) : std::nullopt};
+}
+
+double bar_from(double t, int dir, const std::vector<umds::Beat>& beats, double bpm) {
+    const double len = bpm > 0 ? 240 / bpm : 4, near = 0.4;
+    std::vector<double> starts;
+    for (const auto& b : beats) if (b.is_downbeat) starts.push_back(b.time_sec);
+    if (starts.empty()) return dir > 0 ? (std::floor(t / len + 1e-6) + 1) * len : std::max(0.0, std::floor((t - near) / len) * len);
+    if (dir > 0) {
+        const auto it = std::upper_bound(starts.begin(), starts.end(), t + 1e-3);
+        return it == starts.end() ? starts.back() : *it;
+    }
+    const auto it = std::upper_bound(starts.begin(), starts.end(), t - near);
+    return it == starts.begin() ? 0 : *std::prev(it);
+}
+
+Notes surer(const Notes& notes, double least) {
+    if (least <= 0) return notes;
+    Notes out;
+    for (const auto& n : notes) if (n->source == "human_edit" || n->confidence >= least) out.push_back(n);
+    return out;
+}
+std::vector<int> due_at(const Notes& notes, double t) {
+    std::vector<int> out;
+    for (const auto& n : notes) {
+        if (n->start_sec - kSlack > t) break;
+        if (t <= n->start_sec + n->duration_sec + kSlack) out.push_back(n->pitch_midi);
+    }
+    return out;
+}
+Right judge(int p, const std::vector<int>& due) {
+    if (std::find(due.begin(), due.end(), p) != due.end()) return Right::yes;
+    return std::any_of(due.begin(), due.end(), [&](int d) { return (d - p) % 12 == 0; }) ? Right::octave : Right::no;
+}
+void Trail::extend(const std::vector<double>& heard, double at, const Notes& notes) {
+    if (at < t - 0.3) bands.clear(), line.clear();  // back in time: a loop, or Play again
+    t = at;
+    const auto due = heard.empty() ? std::vector<int>{} : due_at(notes, at);
+    for (const double m : heard) {
+        const int p = int(std::lround(m));
+        const auto right = judge(p, due);
+        const auto last = std::find_if(bands.rbegin(), bands.rend(), [&](const Band& b) { return b.p == p; });
+        if (last != bands.rend() && last->right == right && at - last->to < 0.1) last->to = at;
+        else bands.push_back({p, at, at, right});
+        if (m != std::floor(m)) line.emplace_back(at, m);
+    }
+}
+Expected expected_at(const Notes& notes, double at, double ahead) {
+    Expected e;
+    double first = -1;
+    for (const auto& n : notes) {
+        if (n->start_sec - at >= ahead) break;
+        if (n->start_sec <= at) {
+            if (at < n->start_sec + n->duration_sec) e.now.push_back(n->pitch_midi);
+        } else if (first < 0 || n->start_sec - first < 0.03) {
+            if (first < 0) first = n->start_sec;
+            e.next.push_back(n->pitch_midi);
+        }
+    }
+    return e;
+}
+
+}  // namespace f0craft::desk

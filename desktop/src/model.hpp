@@ -1,0 +1,199 @@
+// What the application knows and does, whatever is drawn of it: the web Studio's Studio.tsx and App.tsx
+// without their pages. Message thread only.
+#pragma once
+
+#include "api.hpp"
+#include "engine.hpp"
+#include "library.hpp"
+#include "music.hpp"
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <functional>
+#include <map>
+#include <optional>
+#include <set>
+
+namespace f0craft::desk {
+
+using nlohmann::json;
+
+std::string text(const json& j, const char* key);  // "" if it isn't there
+double number(const json& j, const char* key, double none = 0);
+std::string fixed(double v, int places);  // 12.3
+std::string clock(double sec);      // 1:07
+std::string when(const std::string& iso, bool always_day = false);  // a time of the server's, as people here write it
+
+struct Loop { double from = 0, to = 0; bool operator==(const Loop&) const = default; };  // to = 0: from here to the end
+
+// A part as it is shown: a transcribed one with the song's chords and sections, or a drill.
+struct Part {
+    std::string id, role, instrument, provenance, algorithm;
+    Notes notes;
+    std::vector<umds::Chord> chords;
+    std::vector<umds::Section> sections;
+};
+enum class Mark { hit, early, late, missed };
+using Marks = std::map<std::string, Mark>;
+Mark mark_of(const json& report_note);
+Marks marks_of(const json& report);
+
+struct Import {
+    std::string key, filename, error;
+    json job;  // null while the file uploads
+    juce::Time started;
+    bool cancelling = false;
+    double progress() const { return number(job, "progress"); }
+    std::string status() const;
+};
+inline const std::vector<std::pair<std::string, std::string>> kStages = {
+    {"reading", "Reading the file"}, {"tempo", "Tempo and beats"}, {"separating", "Separating the instruments"}, {"splitting", "Splitting guitar and piano from the rest"},
+    {"transcribing_bass", "Transcribing the bass"}, {"transcribing_guitar", "Transcribing the guitar"}, {"transcribing_piano", "Transcribing the piano"},
+    {"transcribing_other", "Transcribing the other instruments"}, {"transcribing_vocals", "Transcribing the vocals"}, {"chords", "Chords, sections and meter"}};
+
+struct Readout { std::string big, detail, cents, hz, state; bool faded = false; bool operator==(const Readout&) const = default; };
+
+struct Command { std::string label, keys; std::function<void()> run; bool off = false; };
+
+class Model : juce::Timer, juce::AsyncUpdater {
+public:
+    struct Options { bool silent = false; std::string library, song; };
+    explicit Model(const Options& o);
+    ~Model() override;
+
+    // What changed, for the parts of the window to draw themselves again.
+    enum What { kSongs = 1, kPart = 2, kDock = 4, kTransport = 8, kShell = 16, kMarks = 32, kAll = 63 };
+    std::function<void(int)> on_change;
+    std::function<void(const std::string&)> on_toast;
+    void changed(int what) { pending_ |= what, triggerAsyncUpdate(); }
+    void toast(const std::string& s) { if (on_toast) on_toast(s); }
+
+    void frame();  // with every picture of the screen
+
+    // --- the engine ---
+    std::unique_ptr<juce::PropertiesFile> prefs;
+    std::shared_ptr<const Telemetry> now;  // null: no engine
+    std::vector<Telemetry::Key> pressed;   // keys since the last frame
+    bool playing = false;
+    std::optional<Readout> readout;
+    std::string kind, key;  // the instrument
+    void set_instrument(const std::string& kind, const std::string& key);
+    void calibrate() { engine_->send("start_calibration"); }
+    void choose_audio(const std::string& input, const std::string& output);
+    std::string trouble() const { return engine_->trouble(); }
+
+    // --- the library ---
+    std::vector<Entry> songs;
+    bool songs_read = false, api_up = false;
+    std::string library_error, away;
+    std::string song_id;
+    const Entry* song() const;  // the open one
+    std::shared_ptr<const Song> doc;
+    double opened_ms = 0;
+    std::vector<const umds::Track*> parts() const;
+    static std::string part_name(const umds::Track& t);
+    std::string track_id;
+    std::shared_ptr<const Part> part;  // as saved; or the drill
+    std::vector<umds::Beat> beats;     // the song's
+    double length() const { return doc && !drill ? doc->doc.metadata.duration_sec : 0; }
+    struct Peaks { double per_sec = 0; std::vector<float> peaks; } peaks;
+    std::string find;
+    void open_song(const std::string& id);
+    void show_part(const std::string& track);
+    void reload_songs(bool song_too);  // after something was stored
+    void rename(bool is_song, const std::string& id, const std::string& name, Api::Done done);
+    void remove(bool is_song, const std::string& id, Api::Done done);
+    void save_part(const Notes& notes, const std::vector<umds::Chord>& chords, const std::vector<umds::Section>& sections, Api::Done done);
+    void export_midi(const std::string& what, const std::string& tracks = {}, double from = 0, double to = 0, const std::string& song = {});
+
+    std::vector<Import> imports;
+    std::string open_import;
+    void import_file(const juce::File& f, bool as_song = false);
+    void import_demo();
+    void cancel_import(const std::string& key);
+    void close_import(const std::string& key);
+
+    // --- the transport ---
+    Loop loop;
+    bool repeat = false, click = false, count_in = true, own_pace = false;
+    double click_bpm = 0, fade = 0, speed = 1;
+    std::string backing;    // a track of the user's to play with a song that has no recording
+    std::string preparing, message;  // message: what went wrong
+    void stop_preparing() { ++asked_, preparing.clear(), changed(kShell | kTransport); }
+    std::string blocked() const;  // why Play can't be pressed
+    void set_loop(Loop l) { loop = l, changed(kTransport | kMarks); }
+    void set_speed(double v);
+    void set_fade(double v);
+    void play(std::optional<Loop> region = {});
+    void stop(std::optional<bool> stay = {});
+    void toggle() { if (playing) stop(); else if (blocked().empty()) play(); }
+    void jump(int direction);
+    bool can_jump() const { return song() && !drill; }
+    double bpm() const { return drill ? number(*drill, "tempo_bpm") : song() ? song()->bpm : 0; }
+    double hide = 0;  // notes less sure than this are hidden: not shown, played or judged
+    void set_hide(double v);
+    const Notes& expected() const { return expected_; }  // what is played and judged
+    bool edit = false;
+    void set_edit(bool e) { edit = e, changed(kPart); }
+
+    // --- takes and the coach ---
+    struct Waiting { std::string id, label, state, detail; };  // scoring | failed | unheard
+    std::vector<Waiting> waiting;
+    std::vector<json> history;  // newest first
+    std::string selected;
+    std::map<std::string, json> reports, lessons;  // lessons: an object; the text "writing", or what went wrong
+    std::optional<json> drill;  // loaded in the Studio in place of the part
+    json progress;
+    double difficulty = 2;
+    enum Dock { takes, coach, progress_tab } dock = takes;
+    bool dock_open = true, browser_open = true;
+    const json* row() const;  // the take selected
+    const Marks* marks() const { return marks_.empty() ? nullptr : &marks_; }
+    void select_take(const std::string& id);
+    std::string label_of(const json& row) const;  // the name it was given, or its number
+    std::string plain_label(const json& row) const;
+    std::string how_of(const json& row) const;
+    void write_lesson();
+    void practise(const std::optional<json>& d);
+    static bool is_drill(const std::string& track) { return track.starts_with("drill_"); }
+
+    std::vector<Command> commands();
+    std::function<void()> choose_file;  // asks for a file to import
+
+private:
+    void timerCallback() override;
+    void handleAsyncUpdate() override { const int w = std::exchange(pending_, 0); if (on_change) on_change(w); }
+    void connected();
+    void turn_to(const std::string& id);
+    void came_up();
+    void use_song(std::shared_ptr<const Song> s, bool fresh);
+    void use_part();
+    void use_marks();
+    void load_history();
+    void load_peaks();
+    void load_progress();
+    void keep_take(const json& take);
+    void store_take(const std::string& id, json body, const std::string& song);
+    void keep_lesson(const std::string& session, json lesson);
+    void poll_imports();
+    void sync_calibration();
+    std::optional<Readout> read_out() const;
+    json mix() const;
+    std::string hide_key() const { return "hide." + song_id + "." + track_id; }
+
+    const bool elsewhere_;
+    std::filesystem::path library_;
+    Api api_;
+    std::unique_ptr<Engine> engine_;
+    int pending_ = 0, opening_ = 0, asked_ = 0, speeding_ = 0, ticks_ = 0;
+    Notes expected_;
+    Marks marks_;
+    std::set<std::string> seen_;
+    std::map<std::string, std::string> drill_titles_;
+    std::string calibration_seen_, output_seen_;
+    double heard_at_ = 0, jumped_at_ = -1e9, jumped_to_ = 0;
+    bool dock_after_ = false, muted_ = false, asking_up_ = false;
+    std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // answers that come after the end are dropped
+};
+
+}  // namespace f0craft::desk

@@ -16,7 +16,7 @@ jobs:
           libasound2-dev libjack-jackd2-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libfreetype-dev libfontconfig1-dev
       - run: cmake -S desktop -B build-desktop -G Ninja && ninja -C build-desktop
       # The runner has other work on its cores: what the notes say is checked, the milliseconds are not.
-      - run: F0CRAFT_UNTIMED=1 build-desktop/proof
+      - run: F0CRAFT_UNTIMED=1 ctest --test-dir build-desktop --output-on-failure
       - run: desktop/package.sh build-desktop F0Craft.AppImage
       - run: docker run --rm -v "$PWD:/work" debian:trixie-slim /work/desktop/check_package.sh /work/F0Craft.AppImage
       - uses: actions/upload-artifact@v7

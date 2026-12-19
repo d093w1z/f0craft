@@ -42,13 +42,17 @@ std::filesystem::path library_file() {
 
 std::vector<Entry> songs(const std::filesystem::path& library) {
     std::vector<Entry> out;
-    query(library, "SELECT song_id, title, audio_path FROM songs ORDER BY created_at DESC", "",
-          [&](const Row& r) { out.push_back({r(0), r(1), r(2)}); });
+    query(library, "SELECT song_id, title, audio_path, artist, source_type, musical_key, bpm FROM songs ORDER BY created_at DESC", "",
+          [&](const Row& r) { out.push_back({r(0), r(1), r(2), r(3), r(4), r(5), std::atof(r(6).c_str())}); });
     return out;
 }
 
-Song song(const std::filesystem::path& library, const Entry& e) {
+Song song(const std::filesystem::path& library, const Entry& e, bool curves) {
     Song s{e, {}};
+    const auto part = [curves](const std::string& text) {
+        const nlohmann::json::parser_callback_t keep = [](int, nlohmann::json::parse_event_t at, nlohmann::json& v) { return at != nlohmann::json::parse_event_t::key || v != "pitch_contour"; };
+        return (curves ? nlohmann::json::parse(text) : nlohmann::json::parse(text, keep)).get<umds::Track>();
+    };
     query(library, "SELECT document_payload FROM songs WHERE song_id=?", e.id, [&](const Row& r) {
         auto j = nlohmann::json::parse(r(0));
         j["tracks"] = nlohmann::json::array();
@@ -57,7 +61,7 @@ Song song(const std::filesystem::path& library, const Entry& e) {
     if (s.doc.song_id.empty()) throw std::runtime_error("this song is gone from the library");
     std::vector<std::future<umds::Track>> reading;  // a part is megabytes of JSON: each on its own thread
     query(library, "SELECT umds_payload FROM tracks WHERE song_id=? AND role<>'user_take' AND track_id NOT LIKE 'drill_%' ORDER BY rowid", e.id,
-          [&](const Row& r) { reading.push_back(std::async(std::launch::async, [x = r(0)] { return nlohmann::json::parse(x).get<umds::Track>(); })); });
+          [&](const Row& r) { reading.push_back(std::async(std::launch::async, [part, x = r(0)] { return part(x); })); });
     for (auto& t : reading) s.doc.tracks.push_back(t.get());
     return s;
 }

@@ -55,12 +55,24 @@ target_link_libraries(f0craft_desk
 # The name other JACK programs and PipeWire show.
 set_source_files_properties(${juce_SOURCE_DIR}/modules/juce_audio_devices/juce_audio_devices.cpp PROPERTIES COMPILE_DEFINITIONS "JUCE_JACK_CLIENT_NAME=\"F0Craft\"")
 
-add_executable(f0craft-desktop src/app.cpp)
-target_link_libraries(f0craft-desktop PRIVATE f0craft_desk)
-target_compile_definitions(f0craft-desktop PRIVATE F0CRAFT_VERSION="${PROJECT_VERSION}" JUCE_APPLICATION_NAME_STRING="F0Craft" JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
+# f0craft-rt's engine, in the application. JACK is found when it starts, not linked (src/jack_load.cpp).
+add_subdirectory(../engine-rt ${CMAKE_BINARY_DIR}/engine-rt EXCLUDE_FROM_ALL)
+pkg_check_modules(JACK REQUIRED jack)
+juce_add_binary_data(f0craft_files SOURCES fonts/AtkinsonHyperlegible-Regular.ttf fonts/AtkinsonHyperlegible-Bold.ttf ../ui/public/demo.mid)
+add_executable(f0craft-desktop src/app.cpp src/live_view.cpp src/studio_view.cpp src/arrangement.cpp src/model.cpp src/kit.cpp src/theme.cpp src/music.cpp
+  src/engine.cpp src/api.cpp src/jack_load.cpp ${RT}/audio/jack_engine.cpp)
+target_include_directories(f0craft-desktop PRIVATE ${JACK_INCLUDE_DIRS})
+target_link_libraries(f0craft-desktop PRIVATE f0craft_desk f0craft_session f0craft_files ${CMAKE_DL_LIBS})
+target_compile_definitions(f0craft-desktop PRIVATE F0CRAFT_VERSION="${PROJECT_VERSION}" F0CRAFT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
+  JUCE_APPLICATION_NAME_STRING="F0Craft" JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
 
 enable_testing()
 add_executable(proof tests/proof.cpp)
 target_link_libraries(proof PRIVATE f0craft_desk)
 target_link_options(proof PRIVATE -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free)  # to count them in the audio callback
 add_test(NAME proof COMMAND proof)
+add_executable(music_test tests/music_test.cpp src/music.cpp)
+target_include_directories(music_test PRIVATE src)
+target_link_libraries(music_test PRIVATE f0craft_schema)
+target_compile_options(music_test PRIVATE -UNDEBUG)
+add_test(NAME music_test COMMAND music_test)
