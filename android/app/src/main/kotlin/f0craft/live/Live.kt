@@ -97,7 +97,8 @@ class Live(private val app: Context) {
     var outputName by mutableStateOf(""); private set
     var bluetooth by mutableStateOf(false); private set
     val keyboards = mutableStateListOf<MidiDeviceInfo>()
-    private val sync = Sync(songs, takes, File(app.filesDir, "library/outbox")) { main.post(it) }
+    val lessons = Lessons(File(app.filesDir, "library/lessons"))
+    private val sync = Sync(songs, takes, lessons, File(app.filesDir, "library/outbox")) { main.post(it) }
 
     // --- what the player chose ---
     private var kindNow by mutableStateOf(Kind.entries.find { it.id == settings.getString("kind", null) } ?: Kind.GUITAR)
@@ -250,7 +251,7 @@ class Live(private val app: Context) {
     private fun scoreLater(m: JSONObject) {
         val tag = m.getJSONObject("tag")
         val id = tag.getString("song_id")
-        val song = practice?.song?.takeIf { it.item.id == id } ?: songs.all.find { it.id == id }?.let { runCatching { songs.open(it) }.getOrNull() } ?: return
+        val song = practice?.song?.takeIf { s -> s.item.id == id && s.parts.any { it.id == tag.getString("track_id") } } ?: lessons.drill(tag.getString("track_id"))?.song() ?: songs.all.find { it.id == id }?.let { runCatching { songs.open(it) }.getOrNull() } ?: return
         val part = song.parts.find { it.id == tag.getString("track_id") }?.moved(tag.optInt("steps") + 12 * tag.optInt("octave")) ?: return
         val how = Kind.entries.find { it.id == m.getJSONObject("instrument").getString("kind") }
         val take = m.getJSONObject("takes").optJSONObject(if (how == Kind.KEYBOARD) "midi" else "audio") ?: run { problem = "Nothing was heard, so there is no score."; return }
@@ -339,9 +340,35 @@ class Live(private val app: Context) {
     private val removed get() = settings.getStringSet("removed", emptySet())!!
     private fun remove(id: String, gone: Boolean) = settings.edit().putStringSet("removed", if (gone) removed + id else removed - id).apply()
     /** From this phone only: what the server has stays there, and isn't fetched again unless it is asked for. */
-    fun delete(s: SongItem) { if (server != null) { remove(s.id, true); elsewhere = elsewhere + Elsewhere(s.id, s.title) }; songs.delete(s) }
+    fun delete(s: SongItem) { lessons.delete(s.id); if (server != null) { remove(s.id, true); elsewhere = elsewhere + Elsewhere(s.id, s.title) }; songs.delete(s) }
     fun delete(t: Take) { if (server != null) remove(t.id, true); takes.delete(t) }
     fun fetch(e: Elsewhere) { remove(e.id, false); elsewhere = elsewhere - e; syncNow() }
+
+    /** The song whose exercises are being written; that takes the server minutes. */
+    var asking by mutableStateOf<String?>(null); internal set
+    fun askForExercises(t: Take) {
+        val s = server ?: return
+        asking = t.song; problem = null
+        val instrument = t.kind?.takeIf { it != Kind.CHORDS } ?: kind
+        thread {
+            val r = runCatching {
+                takes.forServer(t)?.let { s.post("/sessions", it) }  // if it isn't there yet; it is stored once
+                val made = s.post("/tutor/lesson", JSONObject().put("session_id", t.id).put("instrument", instrument.id).put("key", t.key.ifEmpty { key }), 1_800_000)
+                lessons.save(s.get("/lessons/${made.getString("lesson_id")}"))
+            }
+            main.post {
+                asking = null
+                r.onSuccess { lessons.show(it); if (it.drills.isEmpty()) problem = "The tutor found no exercise that passed the check. Ask again." }
+                    .onFailure { Log.w("F0Craft", "no exercises", it); problem = when (it) { is Refused -> it.message; is IOException -> "${it.message} If it was still writing, the exercises appear here later."; else -> "The server gave an answer F0Craft doesn't know. Are both up to date?" } }
+            }
+        }
+    }
+    /** An exercise, for the instrument it was written for. [from]: what to go back to. */
+    fun practise(d: Drill, l: Lesson, from: Practice) {
+        if (l.kind != null) { if (l.kind == Kind.HARMONICA && l.key in HARP_KEYS) keyNow = l.key; kind = l.kind }
+        report = null
+        practice = Practice(d.song(), kind, d, from).apply { octave = 0; click = song.steady }
+    }
 
     private val next = Runnable { syncNow() }
     private var again = false

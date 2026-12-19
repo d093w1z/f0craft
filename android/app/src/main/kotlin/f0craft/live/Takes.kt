@@ -9,7 +9,10 @@ import java.io.IOException
 import java.time.OffsetDateTime
 
 class Take(val id: String, val at: Long, val kind: Kind?, val key: String, val seconds: Int, val notes: Int, val title: String, val score: Int?, val sound: File,
-    val song: String = "", val how: String = "")  // of a take with a song: the song's id, and the part, instrument, speed and bars
+    val song: String = "", val how: String = "",  // of a take with a song: the song's id, and the part, instrument, speed and bars
+    val part: String = "", val exact: Double? = null) {  // the part's id; the score before it was rounded
+    val drill get() = part.startsWith("drill_")
+}
 
 /** What was played, newest first: for each take its sound, its notes as the engine wrote them, and what the list shows. */
 class Takes(private val folder: File) {
@@ -23,7 +26,8 @@ class Takes(private val folder: File) {
     }
 
     private fun read(id: String, j: JSONObject) = Take(id, j.getLong("at"), Kind.entries.find { it.id == j.getString("kind") }, j.getString("key"),
-        j.getInt("seconds"), j.getInt("notes"), j.optString("title"), if (j.has("score")) j.getInt("score") else null, File(folder, "$id.wav"), j.optString("song"), j.optString("how"))
+        j.getInt("seconds"), j.getInt("notes"), j.optString("title"), if (j.has("score")) j.getInt("score") else null, File(folder, "$id.wav"), j.optString("song"), j.optString("how"),
+        j.optString("part"), j.real("exact") ?: j.real("score"))
 
     /** True once everything is on disk. The list file comes last: without it there is no take, and it is asked for again. */
     fun save(m: JSONObject): Boolean {
@@ -54,7 +58,7 @@ class Takes(private val folder: File) {
     private fun keep(id: String, wav: File, instrument: JSONObject, notes: Int, tag: JSONObject? = null): Boolean {
         val seconds = ((wav.length() - 44) / 2 / Live.RATE).toInt()
         val j = JSONObject().put("at", wav.lastModified() - seconds * 1000L).put("kind", instrument.getString("kind")).put("key", instrument.getString("key"))
-            .put("seconds", seconds).put("notes", notes).put("title", tag?.optString("title") ?: "").put("song", tag?.optString("song_id") ?: "").put("how", tag?.optString("how") ?: "")
+            .put("seconds", seconds).put("notes", notes).put("title", tag?.optString("title") ?: "").put("song", tag?.optString("song_id") ?: "").put("how", tag?.optString("how") ?: "").put("part", tag?.optString("track_id") ?: "")
         write(id + LIST, j)
         all.add(0, read(id, j))
         return true
@@ -69,10 +73,11 @@ class Takes(private val folder: File) {
         val about = report.optJSONObject("telemetry")
         val inst = about?.optJSONObject("instrument")
         val rate = r.optDouble("playback_rate", 1.0)
-        val how = about?.optString("how")?.ifEmpty { null } ?: listOfNotNull(Kind.entries.find { it.id == inst?.optString("kind") }?.label ?: "Computer", if (rate != 1.0) "${Math.round(rate * 100)} % speed" else null).joinToString(", ")
+        val how = about?.optString("how")?.ifEmpty { null } ?: listOfNotNull(if (r.getString("reference_track_id").startsWith("drill_")) "Exercise" else null, Kind.entries.find { it.id == inst?.optString("kind") }?.label ?: "Computer", if (rate != 1.0) "${Math.round(rate * 100)} % speed" else null).joinToString(", ")
         write("$id.report.json", report)
         val j = JSONObject().put("at", OffsetDateTime.parse(r.getString("created_at")).toInstant().toEpochMilli()).put("kind", inst?.optString("kind") ?: "").put("key", inst?.optString("key") ?: "")
-            .put("seconds", 0).put("notes", report.getJSONObject("summary").let { it.getInt("matched") + it.getInt("extra") }).put("title", title).put("song", r.getString("song_id")).put("how", how).put("score", Report(report).score)
+            .put("seconds", 0).put("notes", report.getJSONObject("summary").let { it.getInt("matched") + it.getInt("extra") }).put("title", title).put("song", r.getString("song_id")).put("how", how).put("score", Report(report).score).put("exact", Report(report).exact)
+            .put("part", r.getString("reference_track_id"))
         write(id + LIST, j)
         return read(id, j)
     }
@@ -83,7 +88,7 @@ class Takes(private val folder: File) {
     fun addReport(id: String, report: JSONObject) {
         write("$id.report.json", report)
         val list = File(folder, id + LIST)
-        val j = JSONObject(list.readText()).put("score", Report(report).score)
+        val j = JSONObject(list.readText()).put("score", Report(report).score).put("exact", Report(report).exact)
         write(id + LIST, j)
         all.indexOfFirst { it.id == id }.let { if (it >= 0) all[it] = read(id, j) }
     }

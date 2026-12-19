@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,7 +43,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** A song being practised and how: kept while other tabs are looked at. */
-class Practice(val song: Song, kind: Kind) {
+class Practice(val song: Song, kind: Kind, val drill: Drill? = null, val parent: Practice? = null) {
     var part by mutableStateOf(song.parts.first())
     var steps by mutableIntStateOf(0)         // half steps the whole song is moved by
     var octave by mutableStateOf<Int?>(null)  // octaves the player's part is moved by; null: as suits the instrument
@@ -56,13 +57,14 @@ class Practice(val song: Song, kind: Kind) {
     var others by mutableFloatStateOf(0.8f)
     /** The recording itself, as it was played; in another key or at another speed the phone plays the parts it knows. */
     val recorded get() = song.recording != null && steps == 0 && speed == 1f
+    val scroll = ScrollState(0)  // back from an exercise, the song is where it was left
     val start get() = if (from == 1) 0.0 else song.bars[from - 1].start
     val end get() = if (to == song.bars.size) song.end else song.endOf(to)
 }
 
 @Composable
 fun SongsScreen(live: Live) {
-    live.practice?.let { p -> return SongScreen(live, p) { live.report = null; if (live.doing == Live.SONG) live.stop(); live.practice = null } }
+    live.practice?.let { p -> return SongScreen(live, p) { live.report = null; if (live.doing == Live.SONG) live.stop(); live.practice = p.parent } }
     val pick = rememberLauncherForActivityResult(OpenDocument()) { uri: Uri? ->
         if (uri != null) live.import(uri)
     }
@@ -145,8 +147,9 @@ private fun SongSettings(live: Live, p: Practice, back: () -> Unit) {
     var choosing by remember { mutableStateOf(false) }
     if (choosing) return InstrumentChoice(live) { choosing = false }
     Column(Modifier.fillMaxSize().padding(16.dp, 10.dp), Arrangement.spacedBy(10.dp)) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(p.scroll), Arrangement.spacedBy(10.dp)) {
             BackTitle(song.item.title, back)
+            p.drill?.let { if (it.instructions.isNotEmpty()) Text(it.instructions); Muted(it.notation) }
             live.report?.let { ReportView(it) }
             Lane(live, p, Modifier.fillMaxWidth().height(230.dp))
             if (live.report == null) Muted("Press Start and listen to one bar of clicks. Play each note as it reaches the line: it turns gold when it is right.")
@@ -197,22 +200,71 @@ private fun SongSettings(live: Live, p: Practice, back: () -> Unit) {
                 Text(if (p.recorded) "The recording" else "The other parts")
                 Slider(p.others, { p.others = it }, Modifier.semantics { contentDescription = if (p.recorded) "The recording's volume" else "The other parts' volume" })
             }
-            val before = live.takes.all.filter { it.song == song.item.id && it.score != null }
+            if (p.drill == null && (live.server != null || live.lessons.of(song.item.id).isNotEmpty())) Exercises(live, p)
+            val before = live.takes.all.filter { it.song == song.item.id && it.score != null && if (p.drill == null) !it.drill else it.part == p.drill.id }
             if (before.isNotEmpty()) {
-                Heading("Your takes")
-                val best = before.maxOf { it.score!! }
-                Muted("Best $best of 100, from ${before.size} take${if (before.size > 1) "s" else ""}.")
+                Heading("Your progress")
+                ProgressView(before.reversed().map { it.exact ?: it.score!!.toDouble() }, p.drill == null && live.server != null)
                 for (t in before.take(5)) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) { Text(t.how); Muted(takeDate(LocalContext.current, t)) }
                     Text("${t.score}", style = MaterialTheme.typography.titleLarge)
                 }
             }
-            DeleteAct("Delete this song", "Delete ${song.item.title}?", "The song is removed from this phone. Your takes of it stay." + if (live.server != null) " It also stays on the server." else "") { live.delete(song.item); back() }
+            if (p.drill == null) DeleteAct("Delete this song", "Delete ${song.item.title}?", "The song is removed from this phone. Your takes of it stay." + if (live.server != null) " It also stays on the server." else "") { live.delete(song.item); back() }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Act("Hear it", Modifier.weight(1f).height(60.dp), live.running) { live.play(p, listen = true) }
             Act(if (live.report == null) "▶ Start" else "▶ Again", Modifier.weight(1.6f).height(60.dp), live.running, c.play) { live.play(p) }
         }
+    }
+}
+
+/** What the server's tutor wrote about takes of this song, and asking it for more. */
+@Composable
+private fun Exercises(live: Live, p: Practice) {
+    Heading("Exercises")
+    val id = p.song.item.id
+    val lessons = live.lessons.of(id)
+    var older by remember { mutableStateOf(false) }
+    for (l in if (older) lessons else lessons.take(1)) {
+        if (l.feedback.isNotEmpty()) Text(l.feedback)
+        for (d in l.drills) {
+            val best = live.takes.all.filter { it.part == d.id }.mapNotNull { it.score }.maxOrNull()
+            ListRow(d.title, d.notation, best?.let { "$it" }, best?.let { "Best score $it of 100" }) { live.practise(d, l, p) }
+        }
+        if (l.drills.isEmpty()) Muted("None of its exercises passed the check.")
+    }
+    if (lessons.size > 1) TextButton({ older = !older }, Modifier.heightIn(min = 52.dp)) { Text(if (older) "Show only the newest" else "Show ${lessons.size - 1} older") }
+    if (live.server == null) return
+    val take = live.takes.all.find { it.song == id && !it.drill && it.score != null && it.kind != Kind.CHORDS }
+    if (live.asking != null) Muted(if (live.asking == id) "Your exercises are being written. That can take several minutes; you can play meanwhile." else "Exercises for another song are being written.")
+    else if (take != null) Act("Exercises from my last take", Modifier.fillMaxWidth()) { live.askForExercises(take) }
+    else Muted("Play the song, and the tutor on your server writes exercises from what went wrong. Not for chords.")
+}
+
+/** Scores of takes, oldest first; with [levels], also how they move the level of the exercises. The list of takes follows it. */
+@Composable
+fun ProgressView(scores: List<Double>, levels: Boolean) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+    val c = LocalColours.current
+    val last = scores.takeLast(5)
+    Text("Best ${scores.max().roundToInt()}. " + if (scores.size > 1) "Average of the last ${last.size}: ${last.average().roundToInt()}." else "One take so far.")
+    if (levels) level(scores).let { (l, next) -> Text("Exercises at level $l of 5"); Muted(next) }
+    if (scores.size < 2) return@Column
+    val shown = scores.takeLast(40)  // more can't be told apart on a phone
+    val measure = rememberTextMeasurer()
+    Canvas(Modifier.fillMaxWidth().height(170.dp).semantics { contentDescription = "Scores of the last ${shown.size} takes, from ${shown.first().roundToInt()} to ${shown.last().roundToInt()}" }) {
+        val left = 34.dp.toPx(); val top = 12.dp.toPx(); val foot = 24.dp.toPx(); val right = size.width - 10.dp.toPx()
+        fun x(i: Int) = left + (right - left) * i / (shown.size - 1)
+        fun y(v: Double) = top + (1 - v / 100).toFloat() * (size.height - top - foot)
+        fun text(s: String) = measure.measure(s, TextStyle(fontFamily = FONT, fontSize = (13 / fontScale).sp, color = c.muted), maxLines = 1, softWrap = false)
+        for (v in listOf(0, 50, 85, 100)) {
+            drawLine(c.line, Offset(left, y(v.toDouble())), Offset(right, y(v.toDouble())), 1.dp.toPx())
+            text("$v").let { drawText(it, topLeft = Offset(left - it.size.width - 6.dp.toPx(), y(v.toDouble()) - it.size.height / 2)) }
+        }
+        for (i in 1 until shown.size) drawLine(c.text, Offset(x(i - 1), y(shown[i - 1])), Offset(x(i), y(shown[i])), 2.dp.toPx(), StrokeCap.Round)
+        for (i in shown.indices) { drawCircle(c.app, 6.dp.toPx(), Offset(x(i), y(shown[i]))); drawCircle(c.text, 4.dp.toPx(), Offset(x(i), y(shown[i]))) }
+        text(if (shown.size < scores.size) "Take ${scores.size - shown.size + 1}" else "Take 1").let { drawText(it, topLeft = Offset(left, size.height - it.size.height)) }
+        text("Take ${scores.size}").let { drawText(it, topLeft = Offset(right - it.size.width, size.height - it.size.height)) }
     }
 }
 

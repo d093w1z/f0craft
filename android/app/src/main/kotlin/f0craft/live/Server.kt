@@ -36,14 +36,14 @@ class Server(val host: String, val port: Int, val code: String) {
     }
     private val sockets = SSLContext.getInstance("TLS").apply { init(null, arrayOf(pin), null) }.socketFactory
 
-    private fun <T> ask(method: String, path: String, type: String? = null, body: List<() -> InputStream> = emptyList(), length: Long = 0, use: (HttpsURLConnection) -> T): T {
+    private fun <T> ask(method: String, path: String, type: String? = null, body: List<() -> InputStream> = emptyList(), length: Long = 0, wait: Int = 120_000, use: (HttpsURLConnection) -> T): T {
         val c = URL("https", host, port, "/api/v1$path").openConnection() as HttpsURLConnection
         try {
             c.sslSocketFactory = sockets
             c.setHostnameVerifier { _, _ -> true }  // the certificate itself is the name
             c.requestMethod = method
             c.connectTimeout = 4000
-            c.readTimeout = 120_000
+            c.readTimeout = wait
             c.instanceFollowRedirects = false  // the password goes nowhere else
             c.setRequestProperty("Authorization", "Bearer ${code.drop(16)}")
             if (type != null) {
@@ -70,9 +70,9 @@ class Server(val host: String, val port: Int, val code: String) {
 
     fun get(path: String) = ask("GET", path) { c -> JSONObject(c.inputStream.use { String(it.readBytes()) }) }
 
-    fun post(path: String, json: JSONObject): JSONObject {
+    fun post(path: String, json: JSONObject, wait: Int = 120_000): JSONObject {
         val b = json.toString().toByteArray()
-        return ask("POST", path, "application/json", listOf { b.inputStream() }, b.size.toLong()) { c -> JSONObject(c.inputStream.use { String(it.readBytes()) }) }
+        return ask("POST", path, "application/json", listOf { b.inputStream() }, b.size.toLong(), wait) { c -> JSONObject(c.inputStream.use { String(it.readBytes()) }) }
     }
 
     /** A song's file; the server takes its title from [name]. */

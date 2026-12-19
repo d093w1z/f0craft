@@ -140,7 +140,8 @@ asks once whether your browser may install apps.
 Connected to your server (Setup, Your server: its address and code), it also
 
 - shares songs and takes with your computer, both ways, for playing without a connection too;
-- sends recordings you add or share to it to be analysed, and plays along with them.
+- sends recordings you add or share to it to be analysed, and plays along with them;
+- asks the tutor for exercises from your last take of a song. Your server needs Ollama for that.
 
 Away from home, the phone needs the same VPN as your computer. Without it everything on the phone still works,
 and is sent later.

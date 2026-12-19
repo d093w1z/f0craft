@@ -107,6 +107,32 @@ class ScreensTest {
             Take("$score", 1797515488055, Kind.HARMONICA, "C", 38, 60, "Ode to Joy", score, File("x"), "1", how) })
         draw("song-settings", l) { SongScreen(l, l.practice!!) {} }
     }
+    private fun lesson(): Lesson {
+        val notes = JSONArray(); var at = 0.0
+        for ((i, p) in listOf(64, 64, 65, 67, 67, 65).withIndex()) { notes.put(JSONObject().put("note_id", "d$i").put("pitch_midi", p).put("cents_offset", 0).put("start_sec", at).put("duration_sec", 0.86).put("confidence", 1).put("source", "x")); at += 0.86 }
+        fun drill(n: Int, title: String) = JSONObject().put("title", title).put("instructions", "Play slowly and hold each note until the next one begins.").put("notation", "1:0 1:0 1:1 1:3 1:3 1:1").put("tempo_bpm", 70)
+            .put("track", JSONObject().put("track_id", "drill_x_$n").put("role", "melody").put("instrument", "guitar").put("notes", notes))
+        return Lesson("l", JSONObject().put("song_id", "1").put("created_at", "2026-12-19T10:00:00+00:00").put("feedback", "You played 55 of 62 notes. Most of the missed ones are where the tune goes up in bar 2.")
+            .put("instrument", JSONObject().put("kind", "guitar").put("key", "C")).put("drills", JSONArray().put(drill(1, "Up to the G")).put(drill(2, "Back down, evenly"))))
+    }
+    private fun practised(): Live {
+        RuntimeEnvironment.getApplication().getSharedPreferences("settings", 0).edit().putString("server host", "homelab").putString("server code", "a".repeat(32)).commit()
+        val l = live()
+        l.lessons.show(lesson())
+        l.takes.all.addAll(listOf(91.2, 88.0, 74.4, 61.0, 66.6, 43.0, 38.2).mapIndexed { i, s -> Take("$i", 1797515488055 - i * 86_400_000L, Kind.GUITAR, "C", 38, 60, "Ode to Joy", Math.rint(s).toInt(), File("x"), "1", "Melody, Guitar", "P1", s) })
+        l.takes.all.add(Take("d", 1797515488055, Kind.GUITAR, "C", 5, 6, "Up to the G", 83, File("x"), "1", "Exercise, Guitar", "drill_x_1", 83.1))
+        l.practice = Practice(song(), Kind.GUITAR)
+        return l
+    }
+    @Test fun songProgress() { phone("w423dp-h2700dp-408dpi", 1.35f); val l = practised(); draw("song-progress", l) { SongScreen(l, l.practice!!) {} } }
+    @Test fun drill() {
+        phone("w423dp-h1900dp-408dpi", 1.35f)
+        val l = practised()
+        val song = l.practice!!
+        l.practise(l.lessons.all[0].let { it.drills[0] }, l.lessons.all[0], song)
+        assertEquals(listOf(64, 64, 65, 67, 67, 65), l.mine!!.notes.map { it.pitch }); assertEquals(song, l.practice!!.parent)
+        draw("drill", l) { SongScreen(l, l.practice!!) {} }
+    }
     @Test fun songCountIn() {
         phone(MINE, 1.35f)
         val l = live(Kind.GUITAR)

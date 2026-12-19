@@ -59,15 +59,16 @@ fun bestHarp(pitches: List<Int>, key: String): String = (listOf(key) + HARP_KEYS
 class Bar(val number: Int, val start: Double)
 
 /** A song opened to be played: what its UMDS document says, as the screens need it. */
-class Song(val item: SongItem, doc: JSONObject, val recording: File? = null) {
-    private val tracks = doc.getJSONArray("tracks").objects().filter { it.getString("role") != "user_take" && !it.getString("track_id").startsWith("drill_") }
+/** [drill]: an exercise, not a song of its own. */
+class Song(val item: SongItem, doc: JSONObject, val recording: File? = null, val drill: Boolean = false) {
+    private val tracks = doc.getJSONArray("tracks").objects().filter { it.getString("role") != "user_take" && (drill || !it.getString("track_id").startsWith("drill_")) }
     private val analysis = doc.getJSONObject("global_analysis")
     val seconds = doc.getJSONObject("metadata").getDouble("duration_sec")
     /** 0: nobody knows, so no clicks. */
     val bpm = analysis.optJSONObject("tempo")?.let { if (it.getDouble("confidence") > 0) it.getDouble("bpm") else null } ?: 0.0
     val beats = analysis.optJSONObject("time_signature")?.getInt("numerator") ?: 4
     private val written = tracks.filter { it.getJSONArray("notes").length() > 0 }.map { t ->
-        SongPart(t.getString("track_id"), partName(t), t.getJSONArray("notes").objects().map { n ->
+        SongPart(t.getString("track_id"), if (drill) "Exercise" else partName(t), t.getJSONArray("notes").objects().map { n ->
             SongNote(n.getString("note_id"), n.getInt("pitch_midi"), n.getDouble("start_sec"), n.getDouble("duration_sec"), if (n.isNull("velocity")) 90 else n.getInt("velocity"))
         }, t)
     }
@@ -164,7 +165,8 @@ enum class Mark { HIT, EARLY, LATE, MISSED }
 class Report(j: JSONObject) {
     private val s = j.getJSONObject("summary")
     val chords = j.getString("instrument") == "chords"
-    val score = Math.rint(s.getDouble("composite_score")).toInt()
+    val exact = s.getDouble("composite_score")
+    val score = Math.rint(exact).toInt()
     val matched = s.getInt("matched")
     val expected = s.getInt("reference_notes")
     val missed = s.getInt("missed")

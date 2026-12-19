@@ -3,6 +3,8 @@ against a real server over TLS.
 
 1. A song shared to the phone is analysed on the server and playable offline.
 2. Takes made offline on both devices all appear on both, none twice.
+3. Exercises asked for on one phone come to the other, are for the part as it was played, and takes
+   of them are scored but aren't progress in the song. (The language model is a stand-in.)
 
     . ~/android-tools/env.sh     # or any JAVA_HOME and ANDROID_HOME
     pytest experiments/16-phone-sync -s
@@ -14,9 +16,12 @@ import contextlib
 import importlib.util
 import json
 import os
+import re
 import sqlite3
 import subprocess
+import threading
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -27,9 +32,29 @@ gate12 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate12)
 
 
-def test_phone_and_desktop_share_songs_and_takes(tmp_path):
+class Ollama(BaseHTTPRequestHandler):
+    """Answers with the phrase it was asked about."""
+
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers["content-length"])))["messages"][1]["content"]
+        notes = [{"note": n, "tab": t, "beats": 1} for n, t in re.findall(r"^  \d+\. (\S+) \(tab (.+?)(?: or .+?)?\), lasting", asked, re.M)]
+        answer = {"feedback": "Good.", "drills": [{"title": "The phrase", "instructions": "Slowly.", "notes": notes}]}
+        body = json.dumps({"message": {"content": json.dumps(answer)}}).encode()
+        self.send_response(200)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_phone_and_desktop_share_songs_and_takes(tmp_path, monkeypatch):
     if not os.environ.get("ANDROID_HOME"):
         pytest.skip("needs the Android tools (ANDROID_HOME, JAVA_HOME)")
+    ollama = ThreadingHTTPServer(("127.0.0.1", 0), Ollama)
+    threading.Thread(target=ollama.serve_forever, daemon=True).start()
+    monkeypatch.setenv("F0CRAFT_OLLAMA_URL", f"http://127.0.0.1:{ollama.server_port}")
     wav, midi, notes = gate12.gate5.make_song(tmp_path)
     with gate12.two_machines(tmp_path) as (server, desk, code):
         api = gate12.gate5.Api(f"http://127.0.0.1:{desk.port}/api/v1")
@@ -51,8 +76,10 @@ def test_phone_and_desktop_share_songs_and_takes(tmp_path):
 
         # The desktop sees the phone's take too, in its own time and place.
         with contextlib.closing(sqlite3.connect(server.data / "f0craft.sqlite")) as c:
-            assert c.execute("SELECT count(*) FROM practice_sessions").fetchone()[0] == 2
+            assert c.execute("SELECT count(*) FROM practice_sessions").fetchone()[0] == 3  # the desktop's, the phone's, the exercise
             assert c.execute("SELECT count(*) FROM songs").fetchone()[0] == 3  # the desktop's, the phone's, the recording
         ode = next(s for s in api("GET", "/songs") if s["title"] == "Ode to Joy")
-        (row,) = api("GET", f"/sessions?song_id={ode['song_id']}")
+        rows = api("GET", f"/sessions?song_id={ode['song_id']}")
+        rows = [r for r in rows if not r["reference_track_id"].startswith("drill_")]
+        (row,) = rows
         assert row["composite_score"] > 90

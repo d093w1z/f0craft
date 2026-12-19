@@ -25,13 +25,14 @@ class SyncTest {
         val dir: File = Files.createTempDirectory("phone").toFile()
         val songs = Songs(File(dir, "songs"))
         val takes = Takes(File(dir, "takes"))
-        val sync = Sync(songs, takes, File(dir, "outbox")) { it() }
+        val lessons = Lessons(File(dir, "lessons"))
+        val sync = Sync(songs, takes, lessons, File(dir, "outbox")) { it() }
         val removed = mutableSetOf<String>()
         fun run(s: Server, recordings: Boolean = true) = sync.run(s, removed, recordings)
     }
 
     /** What the engine hands in after a song: every note [late] seconds late. */
-    private fun Phone.play(song: Song, steps: Int, late: Double): String {
+    private fun Phone.play(song: Song, steps: Int, late: Double, how: String = "Melody, Guitar"): String {
         val id = UUID.randomUUID().toString()
         val sound = File(dir, "$id.wav").apply { writeBytes(ByteArray(44 + 96000)) }
         val part = song.parts[0].moved(steps)
@@ -39,7 +40,7 @@ class SyncTest {
             .put("velocity", JSONObject.NULL).put("confidence", 0.9).put("source", "mic_yinfft")) }
         val m = JSONObject().put("type", "session_take").put("take_id", id).put("sound_path", sound.path).put("calibrated", true).put("compensation_ms", JSONObject().put("audio", 64.6))
             .put("instrument", JSONObject().put("kind", "guitar").put("key", "C")).put("tag", JSONObject().put("kind", "song").put("song_id", song.item.id).put("track_id", part.id).put("title", song.item.title)
-                .put("steps", steps - 12).put("octave", 1).put("how", "Melody, Guitar"))
+                .put("steps", if (steps == 0) 0 else steps - 12).put("octave", if (steps == 0) 0 else 1).put("how", how))
             .put("takes", JSONObject().put("audio", JSONObject().put("track_id", "x").put("role", "user_take").put("instrument", "guitar").put("provenance", "live_capture").put("algorithm", "mic_yinfft").put("notes", notes)))
             .put("jam", JSONObject().put("loop_start_sec", 0.0).put("loop_end_sec", song.end).put("end_sec", song.end).put("playback_rate", 1.0))
         assertTrue(takes.save(m))
@@ -52,6 +53,14 @@ class SyncTest {
         Server.of(" https://Box.local:8443/ ", c.uppercase() + "\n").let { assertEquals(listOf("Box.local", 8443, c.replace("-", "")), listOf(it.host, it.port, it.code)) }
         assertEquals(8000, Server.of("10.0.0.2", c).port)
         for ((a, k) in listOf("" to c, "a b" to c, "a/b" to c, "a:x" to c, "a:99999" to c, "a" to c.dropLast(1), "a" to c.replace('a', '1'))) assertThrows(Unreadable::class.java) { Server.of(a, k) }
+    }
+
+    /** The same cases as in core/progress.py. */
+    @Test fun levels() {
+        fun l(vararg runs: Pair<Int, Int>) = level(runs.flatMap { (score, times) -> List(times) { score.toDouble() } }).first
+        assertEquals(listOf(2, 3, 2, 4, 5, 1, 1, 2), listOf(l(), l(90 to 3), l(90 to 2, 80 to 1, 90 to 2), l(90 to 6), l(90 to 30), l(40 to 3), l(40 to 9), l(90 to 3, 40 to 3)))
+        assertEquals("1 more take in a row at 85 or above for level 3. Three in a row under 50 move it down.", level(listOf(90.0, 90.0)).second)
+        assertEquals(2, level(listOf(84.9, 85.0, 85.0)).first)
     }
 
     @Test fun recordings() {
@@ -101,6 +110,22 @@ class SyncTest {
         assertEquals(a.songs.all.map { it.id }.toSet(), b.songs.all.map { it.id }.toSet()); assertEquals(2, b.takes.all.size)
         b.takes.all.first { it.id == mine }.let { t -> assertEquals("Melody, Guitar" to Kind.GUITAR, t.how to t.kind); assertTrue("score ${t.score}: ${b.takes.report(t)!!.matched} of ${b.takes.report(t)!!.expected}, ${b.takes.report(t)!!.lateMs} ms", t.score!! > 90) }  // in another key and octave, and late by 20 ms
         assertTrue(Phone().also { it.run(server) }.takes.all.map { it.at }.zipWithNext().all { (x, y) -> x >= y })
+
+        // Exercises from the take as it was played, 14 half steps up. They come to the other phone too, and playing one isn't progress in the song.
+        val made = server.post("/tutor/lesson", JSONObject().put("session_id", mine).put("instrument", "guitar").put("key", "C")).getString("lesson_id")
+        a.run(server); b.run(server)
+        val lesson = a.lessons.of(item.id).single()
+        assertEquals(made to Kind.GUITAR, lesson.id to lesson.kind); assertEquals("Slowly.", lesson.drills[0].instructions)
+        assertEquals(lesson.drills[0].id, Lessons(File(b.dir, "lessons")).of(item.id).single().drills[0].id)  // also after the app was closed
+        val drill = lesson.drills[0].song()
+        val higher = a.songs.open(item).parts[0].moved(14).notes.map { it.pitch }
+        assertTrue(drill.parts.single().notes.map { it.pitch }.let { p -> p.size >= 4 && higher.windowed(p.size).any { it == p } })
+        assertEquals(2, a.songs.all.size)
+        val tried = a.play(drill, 0, 0.0, "Exercise, Guitar")
+        a.run(server); b.run(server)
+        b.takes.all.first { it.id == tried }.let { assertTrue(it.drill && it.score!! > 90 && it.song == item.id && it.how == "Exercise, Guitar") }
+        assertEquals(listOf(mine), b.takes.all.filter { it.song == item.id && !it.drill }.map { it.id })
+        assertTrue(Takes(File(a.dir, "takes")).all.first { it.id == tried }.drill)
 
         // Deleted here: it stays away from here, and stays there.
         b.songs.delete(item); b.removed += item.id

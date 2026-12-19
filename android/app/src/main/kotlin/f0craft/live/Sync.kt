@@ -15,7 +15,7 @@ class Elsewhere(val id: String, val title: String)
  * song that was corrected on the desktop is fetched again. Nothing is ever deleted on the other side.
  * [outbox]: recordings to be analysed, each in a folder of its own. [main] runs something on the main thread.
  */
-class Sync(private val songs: Songs, private val takes: Takes, private val outbox: File, private val main: (() -> Unit) -> Unit) {
+class Sync(private val songs: Songs, private val takes: Takes, private val lessons: Lessons, private val outbox: File, private val main: (() -> Unit) -> Unit) {
     class Result(val coming: List<Coming>, val elsewhere: List<Elsewhere>, val failed: String?, val recordingsWait: Boolean)
 
     private val jobs = mutableMapOf<String, String>()    // sent for analysis since the app started: job to file name
@@ -65,6 +65,11 @@ class Sync(private val songs: Songs, private val takes: Takes, private val outbo
             val song = r.getString("song_id")
             val t = takes.received(r, theirs[song]?.getString("title") ?: "Song")
             main { takes.show(t) }
+        }
+        for (l in there.optJSONArray("lessons")?.objects() ?: emptyList()) if (l.getString("song_id") !in removed && lessons.all.none { it.id == l.getString("lesson_id") }) {
+            step()
+            val lesson = lessons.save(server.get("/lessons/${l.getString("lesson_id")}"))
+            main { lessons.show(lesson) }
         }
         var wait = false
         for ((id, s) in theirs) if (s.getBoolean("recording") && id !in removed && !songs.recording(id).exists()) {
