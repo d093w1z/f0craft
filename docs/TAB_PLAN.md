@@ -39,7 +39,7 @@ notes can't be played.
 
 - *On screen:* a "Fit to my instrument" panel: each part with a play button, each harmonica key with notes out of reach and bends.
 - *Reuses:* the phone's rules (`bestOctave`, `bestHarp`), and the server's `transpose` for scores and exercises.
-- *New:* the recording itself moved to the new key with rubberband, which already changes its speed.
+- *New:* the recording itself moved to the new key by the engine, which already changes its speed with RubberBand.
 - **Done when** a part sung an octave lower scores the same as at the written pitch; the suggestion equals the phone's for
   every demo song; the moved recording is within 5 cents.
 

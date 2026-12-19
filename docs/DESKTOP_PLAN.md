@@ -1,17 +1,17 @@
 # Plan: F0Craft as one desktop application
 
-Draft of 19 December 2026. Nothing here is built unless it says so.
+Draft of 19 December 2026. D0 is built; the rest is a plan.
 
 **Recommendation:** first take the waits out of today's app (D0). Then build a native desktop app on JUCE and Tracktion Engine, one program with no browser and no separate engine (D1 to D7), with a go or no-go decision after a small proof (D1). The web Studio stays usable until the new app does everything it does.
 
 ## 1. Why it feels slow
 
-Measured on the development computer. The waits come from preparing whole files before the first sound, not from drawing and hardly from the connection to the engine.
+Measured on the development computer on 19 December 2026, before D0. The waits come from preparing whole files before the first sound, not from drawing and hardly from the connection to the engine.
 
 | What you do | Time today | Why |
 |---|---|---|
 | First Play at a new speed, 3:05 song at 75 % | **30 s** (35 s at 50 %) | The whole song is remade at that speed before anything plays. Kept on disk afterwards |
-| First Play after correcting a note | 2 to 4 s (removed on 19 December 2026) | The part was made into a sound file first. The engine now plays the notes itself |
+| First Play after correcting a note | 2 to 4 s | The part is made into a sound file first |
 | Play, with count-in at 100 BPM | 2.4 s | One bar of clicks, on by default |
 | Open a song | 0.5 to 1 s | 3 to 9 MB are sent, about 80 % of it pitch curves |
 | Save a correction | 0.3 to 0.4 s, then the song loads again | The same |
@@ -30,19 +30,19 @@ A rewrite alone would therefore not cure the slowness; the first stage should. T
 
 | Expected | Today | Stage |
 |---|---|---|
-| Change speed while playing | No | D0 |
+| Change speed while playing | **Yes**, since D0 | D0 |
 | One application, one icon, one window | Engine, server and browser tab | D1 |
 | New empty project | No, only import | D2 |
 | Several tracks seen together | One part at a time | D2 |
 | Drag in audio and MIDI files | Yes, but each becomes a new song | D2 |
 | Undo for everything, autosave, recovery after a crash | Undo for the notes of one part | D2 |
 | Clips: move, split, trim, duplicate, loop | No | D3 |
-| Right-click menus | **None anywhere** | D0 for notes and songs, D3 everywhere |
+| Right-click menus | Notes, sections, songs and takes, since D0 | D3 everywhere |
 | Copy, cut, paste, duplicate, select all | Only Alt-drag | D3 |
 | Draw, resize and quantize notes, velocity | Draw, move, resize and snap; no quantize, no velocity lane | D3 |
 | Shortcuts that can be changed | Fixed | D3 |
 | Separate a recording and turn it into MIDI | At import, whole song only | D4, also for a selected stretch |
-| Export a part of it | One part or all, whole length, MIDI only | D0 for a stretch as MIDI; D4 for any tracks as MIDI, audio, score or tab |
+| Export a part of it | A stretch or all of it, one part or all, MIDI only | D4 for any tracks as MIDI, audio, score or tab |
 | Play instruments from a keyboard | No | D5, a simple one in D1 |
 | Volume, pan, mute, solo, effects | One crossfader | D5 |
 | Plugins (VST3, LV2) | No | D5 |
@@ -99,7 +99,17 @@ Two things D1 has to prove, because Tracktion wasn't made for them:
 Each ends with a check; the next one starts only when it passes.
 
 **D0. No more waiting in today's app.** Stretch while playing, on a worker thread that keeps ahead of the audio callback. Send songs without pitch curves where they aren't needed. A right-click menu for notes and songs. Export of the selected stretch as MIDI.
-*Check:* the D0 targets of section 3, with the 3:05 song at 50 to 125 %. The stretching code is C++ and can be tried again in D1 beside Tracktion's own.
+*Check:* the D0 targets of section 3, with a 3:05 recording at 50 to 125 %. The stretching code is C++ and can be tried again in D1 beside Tracktion's own.
+
+*Built on 19 December 2026:*
+
+| | Before | Now | Target |
+|---|---|---|---|
+| New speed, 3:05 recording | 30 s, and only before Play | **takes over 70 ms after the command, while playing, without a gap** | 100 ms |
+| Play until the song runs, count-in off | 0.1 to 0.3 s, or 2 to 4 s after a correction | **122 to 133 ms**, also after a correction | 150 ms |
+| Open a song (the eight in the library) | 0.5 to 1 s | **2 to 143 ms** for the API's answer | 200 ms |
+
+Measured from command to engine, so the 5 ms of the buffer and the sound card's own delay come on top. The first Play within a moment of opening a song also waits until its recording is read, 0.25 s for this one. Right-click menus are on notes, sections, songs and takes; the loop or a section can be exported as MIDI. A change of speed ends the take and starts another, so that each is scored at one speed. The phone app still plays a recording at its own speed only.
 
 **D1. Proof.** A window that opens one imported song from the library, shows all its parts, plays it at any speed, makes sound from a MIDI key and draws your pitch on the roll.
 *Check:* targets met with 10,000 notes at 60 frames a second; the two proofs above; a package built on GitHub starts on a clean Linux. **Then decide: go on, or take the fallback.**
