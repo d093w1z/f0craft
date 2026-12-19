@@ -22,6 +22,7 @@ export type Profile = {
 
 export const PROFILES: Profile[] = [
   { kind: 'keyboard', label: 'Piano or keyboard (MIDI)', input: 'midi', hint: 'Play a key' },
+  { kind: 'piano', label: 'Piano or keyboard (microphone)', input: 'audio', hint: 'Play one note at a time' },
   { kind: 'guitar', label: 'Guitar', input: 'audio', hint: 'Play a single note' },
   { kind: 'harmonica', label: 'Harmonica', input: 'audio', hint: 'Play a note' },
   { kind: 'chords', label: 'Chords on guitar or piano (mic)', input: 'audio', hint: 'Strum or hold a chord' },

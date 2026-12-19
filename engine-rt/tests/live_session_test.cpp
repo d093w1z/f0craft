@@ -57,6 +57,7 @@ int main() {
     };
     assert(!command(R"({"type":"command","action":"set_instrument","params":{"kind":"melodic","a4":300}})"));
     assert(command(R"({"type":"command","action":"set_instrument","params":{"kind":"melodic","a4":442}})"));
+    assert(command(R"({"type":"command","action":"set_instrument","params":{"kind":"piano","a4":442}})"));
     hear(0, 30);
     hear(442, 40);
     // A pitch is reported at once, but as not settled; then it is, and is an A in tune with the A it was given.

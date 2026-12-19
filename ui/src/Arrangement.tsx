@@ -7,7 +7,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } 
 import { api } from './api'
 import { useCommands } from './commands'
 import type { Instrument } from './App'
-import { guitarSpot, harpTabFor, noteName, parseChord } from './instrument'
+import { chordTones, guitarSpot, harpTabFor, noteName, parseChord, prettyChord, profile } from './instrument'
+import { advice, dueAt, extend, heardNow, judge, noTrail, type Right } from './live'
 import { jamSongTime, type Telemetry } from './telemetry'
 import { partColor, partSwatch, theme, useThemeVersion } from './theme'
 
@@ -88,6 +89,9 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
   const canvas = useRef<HTMLCanvasElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const playhead = useRef<HTMLDivElement>(null)
+  const liveCanvas = useRef<HTMLCanvasElement>(null)  // what is being played, over the roll
+  const trail = useRef(noTrail())
+  const lastHeard = useRef<{ notes: number[]; at: number }>({ notes: [], at: 0 })
   const drag = useRef<{ id: string; mode: 'move' | 'resize'; x: number; y: number; origs: Note[]; before: Draft; what: string
                          from: string[]; clicked: string } | null>(null)
   const brace = useRef<{ t: number; x: number } | null>(null)
@@ -456,11 +460,99 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     ctx.fillStyle = col.line; ctx.fillRect(HEAD - 1, 0, 1, h)
   })
 
+  // --- what is being played: drawn every frame over the roll, outside React --------------------
+  // The notes heard now are named beside their row and lit on the keys, also while nothing plays.
+  // During a jam they leave a trail: gold over a note that was right, outlined gold in another
+  // octave, pale at the row of any other note.
+  const drawLive = useRef(() => {})
+  drawLive.current = () => {
+    const c = liveCanvas.current
+    if (!c) return
+    const { w, h } = view, dpr = window.devicePixelRatio || 1
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+      c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); c.style.width = `${w}px`; c.style.height = `${h}px`
+    }
+    const ctx = c.getContext('2d')!
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.clearRect(0, 0, w, h)
+    ctx.textBaseline = 'middle'
+    const t = latest.current, gold = theme['take-on'], pale = theme['text-primary'], dark = theme['surface-app']
+    const j = t?.jam?.tag?.kind === playheadKind ? t.jam : null
+    const at = j && j.elapsed_sec >= 0 ? jamSongTime(j) : null
+    const right = j ? X(jamSongTime(j)) : 0  // where the playhead is
+    const pill = (text: string, y: number, good: boolean) => {
+      ctx.font = `bold 18px ${FONT}`
+      const ww = ctx.measureText(text).width + 16
+      const x = !j || right < HEAD ? HEAD + 8 : Math.min(right - ww - 8 >= HEAD ? right - ww - 8 : right + 8, w - ww - 4)
+      ctx.fillStyle = good ? gold : dark; ctx.strokeStyle = good ? dark : pale; ctx.lineWidth = 2
+      ctx.beginPath(); ctx.roundRect(x, y - 14, ww, 28, 5); ctx.fill(); ctx.stroke()
+      ctx.fillStyle = good ? theme['key-label'] : pale
+      ctx.fillText(text, x + 8, y + 1)
+    }
+
+    if (instrument.kind === 'chords') {
+      const ch = t?.chord
+      if (!ch || !lanes) return
+      const due = at === null ? undefined : draft.chords.find((x) => x.start_sec <= at && at < x.end_sec)
+      const good = !!due && String(chordTones(due)) === String(chordTones(ch))
+      return pill(`${prettyChord(ch.symbol)}${good ? ' ✓' : due ? `, not ${prettyChord(due.symbol)}` : ''}`, chordTop + CHORDS / 2, good)
+    }
+
+    const input = profile(instrument.kind).input
+    const heard = heardNow(t, input)
+    // The mic hears what was played a round trip ago, and the engine says when that was.
+    const when = at === null ? null : input === 'midi' ? at : t!.audio_input?.aligned_song_time_sec ?? null
+    if (when !== null) extend(trail.current, heard, when, draft.notes)
+    if (heard.length || performance.now() - lastHeard.current.at > 150) lastHeard.current = { notes: heard, at: performance.now() }  // through short gaps
+
+    const bottom = Math.min(h, topH + rollH - view.y)  // the tablature is below
+    ctx.save()
+    ctx.beginPath(); ctx.rect(0, topH, w, bottom - topH); ctx.clip()
+    const now = [...new Set(lastHeard.current.notes.map(Math.round))].sort((a, b) => b - a)
+    for (const p of now) {
+      ctx.fillStyle = gold
+      ctx.globalAlpha = 0.18; ctx.fillRect(HEAD, Y(p), w - HEAD, ROW)
+      ctx.globalAlpha = 1; if (p >= lo && p <= hi) ctx.fillRect(HEAD - KEYS, Y(p), KEYS, ROW - 1)
+    }
+    ctx.beginPath(); ctx.rect(HEAD, topH, w - HEAD, bottom - topH); ctx.clip()
+    const bar = (p: number, from: number, to: number, r: Right) => {
+      const x = X(from), ww = Math.max(3, (to - from) * pps), y = Y(p)
+      if (x > w || x + ww < HEAD) return
+      ctx.beginPath(); ctx.roundRect(x, y + 1, ww, ROW - 2, 3)
+      if (r === 'yes') { ctx.fillStyle = gold; ctx.fill(); ctx.strokeStyle = pale; ctx.lineWidth = 1.5; ctx.stroke() }
+      else if (r === 'octave') { ctx.strokeStyle = gold; ctx.lineWidth = 2; ctx.stroke() }
+      else { ctx.fillStyle = pale; ctx.globalAlpha = 0.5; ctx.fill(); ctx.globalAlpha = 1 }
+    }
+    for (const b of trail.current.bands) {
+      bar(b.p, b.from, b.to, b.right)
+      if (b.right === 'octave') for (const p of dueAt(draft.notes, b.from)) if ((p - b.p) % 12 === 0) bar(p, b.from, b.to, 'octave')  // and on the note it was meant for
+    }
+    ctx.strokeStyle = pale; ctx.lineWidth = 1.5; ctx.lineJoin = 'round'
+    ctx.beginPath()
+    let last = -Infinity
+    for (const [s, m] of trail.current.line) {  // how it was sung or bent
+      if (X(s) >= HEAD - 20 && X(s) <= w) ctx[s - last < 0.06 ? 'lineTo' : 'moveTo'](X(s), Y(m) + ROW / 2)
+      last = s
+    }
+    ctx.stroke()
+    ctx.restore()
+
+    const due = at === null ? [] : dueAt(draft.notes, when ?? at)
+    let free = -Infinity  // chords: one name under the other
+    for (const p of now) {
+      const y = Y(p) + ROW / 2, kept = Math.max(Math.min(Math.max(y, topH + 16), bottom - 16), free)
+      free = kept + 30
+      const where = y < topH ? ' (above what is shown)' : y > bottom ? ' (below what is shown)' : ''
+      pill(advice(p, due, noteName) + where, kept, judge(p, due) === 'yes')
+    }
+  }
+
   // --- playhead: moved every frame from telemetry, outside React ----------------------------
   useEffect(() => {
     let raf = 0
     const frame = () => {
       raf = requestAnimationFrame(frame)
+      drawLive.current()
       const el = playhead.current, sc = scroller.current
       const j = latest.current?.jam
       if (!el || !sc) return
@@ -771,6 +863,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
                       onDoubleClick={onDoubleClick} onPointerLeave={() => setGhost(null)} />
             </div>
           </div>
+          <canvas ref={liveCanvas} className="live-notes" aria-hidden="true" />
           <div ref={playhead} className="playhead" aria-hidden="true" />
           {followLost && !follow && <button className="tool follow-back" onClick={() => { setFollow(true); setFollowLost(false) }}>
             Follow is off: back to the playhead</button>}
@@ -874,6 +967,7 @@ function Inspector({ sel, picked, item, part, draft, readOnly, marks, status, un
         {!readOnly && <div><dt>Sections</dt><dd>{draft.sections.length}</dd></div>}
       </dl>
       {marks && <p className="legend"><i><span className="hit" /> on time</i> <i><span className="early" /> early</i> <i><span className="late" /> late</i> <i><span className="missed" /> missed</i></p>}
+      <p className="legend">Your playing: <i><span className="hit" /> the right note</i> <i><span className="octave" /> right, in another octave</i> <i><span className="other" /> another note</i></p>
       {!readOnly && <ul className="keys">
         <li><kbd>Space</kbd> play or stop</li>
         <li>Drag the ruler to loop a stretch</li>

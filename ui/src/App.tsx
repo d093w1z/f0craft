@@ -18,6 +18,7 @@ const PROBE = new URLSearchParams(location.search).has('probe')
 
 const MAP_LABEL: Partial<Record<InstrumentKind, string>> = {
   keyboard: 'Keyboard: held keys, and the note being heard outlined',
+  piano: 'Keyboard: the note being heard outlined',
   harmonica: 'Harmonica holes: blow above, draw below, bends beyond; the note being heard lit',
   guitar: 'Fretboard: every place the note being heard can be played',
   chords: 'The notes of the chord being heard, from its root up',
@@ -376,7 +377,7 @@ export default function App() {
             aria-label={instrument.kind === 'harmonica' ? 'Pitch relative to the reed, last six seconds' : 'Pitch over the last six seconds'} />
         </div>
         <canvas ref={keyboardEl} className={`map ${instrument.kind}`} aria-label={MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard} />
-        <p className="hint">{MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard}.{instrument.kind === 'keyboard' ? ' While the Studio plays a part, the key to play now is filled in blue and the next one dashed.'
+        <p className="hint">{MAP_LABEL[instrument.kind] ?? MAP_LABEL.keyboard}.{prof.kind === 'keyboard' || prof.kind === 'piano' ? ' While the Studio plays a part, the key to play now is filled in blue and the next one dashed.'
           : instrument.kind === 'chords' ? ' While the Studio plays a song, the chord to play now is filled in blue and the next one dashed.' : ' The Studio shows the same note while you play along.'}</p>
       </section>
 

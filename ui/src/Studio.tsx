@@ -164,7 +164,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     if (!heard) {
       saved()
       setPending((p) => [{ id, label, state: 'unheard',
-        detail: kind === 'midi' ? 'No MIDI notes came in. Is the keyboard connected?'
+        detail: kind === 'midi' ? 'No MIDI notes came in. Is the keyboard connected? To play through the microphone, choose Piano or keyboard (microphone) at the top.'
           : take.instrument.kind === 'chords' ? 'No chords were heard. Check the mic level.'
           : 'No notes were heard. Check the mic level and that the right instrument is chosen.' }, ...p])
       return

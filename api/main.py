@@ -75,7 +75,7 @@ class SessionIn(BaseModel):
 
 class LessonIn(BaseModel):
     session_id: str
-    instrument: Literal["keyboard", "guitar", "harmonica", "voice", "melodic"] = "harmonica"
+    instrument: Literal["keyboard", "piano", "guitar", "harmonica", "voice", "melodic"] = "harmonica"
     key: str = "C"  # harmonica key
     difficulty_level: int | None = Field(None, ge=1, le=5)  # None: the song's level from its progress
 

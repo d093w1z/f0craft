@@ -36,6 +36,11 @@ The first start downloads and builds for a few minutes. Then the browser opens a
 3. To be scored, choose your instrument at the top. In **Setup**, choose the microphone or connect a
    MIDI keyboard, and calibrate once. Then play along in the Studio.
 
+The note you play is named on the piano roll as you play it, and lit on its keys. Over the song's notes it leaves
+gold where it was right, an outline where it was right in another octave, and grey where it was another note. Wear
+headphones: otherwise the microphone hears the song too. A piano works through the microphone one note at a time;
+for chords, choose **Chords on guitar or piano**.
+
 ## Optional
 
 **Analysing recordings.** Without this, a song you import as audio gets tempo, key, sections and

@@ -84,7 +84,7 @@ constexpr std::chrono::microseconds kTick{16'667};  // telemetry period
 constexpr int kSettled = 3;
 
 bool known_instrument(const std::string& k) {
-    return k == "keyboard" || k == "guitar" || k == "harmonica" || k == "voice" || k == "melodic" || k == "chords";
+    return k == "keyboard" || k == "piano" || k == "guitar" || k == "harmonica" || k == "voice" || k == "melodic" || k == "chords";
 }
 
 // UMDS instrument name of a mic take (core/instruments.py Instrument.name).

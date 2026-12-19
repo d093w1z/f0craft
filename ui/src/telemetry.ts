@@ -44,7 +44,7 @@ export type Calibration = {
   reported_ms: number
 }
 
-export type InstrumentKind = 'keyboard' | 'guitar' | 'harmonica' | 'voice' | 'melodic' | 'chords'
+export type InstrumentKind = 'keyboard' | 'piano' | 'guitar' | 'harmonica' | 'voice' | 'melodic' | 'chords'
 
 // Present while a jam runs: the region, how far in, which pass.
 export type Jam = {

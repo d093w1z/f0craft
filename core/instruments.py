@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from core import harmonica
 from core.harmonica import note_name
 
-KINDS = ("keyboard", "guitar", "harmonica", "voice", "melodic")
+KINDS = ("keyboard", "piano", "guitar", "harmonica", "voice", "melodic")
 
 # Standard tuning, string 1 (high E) to string 6 (low E).
 GUITAR_STANDARD = (64, 59, 55, 50, 45, 40)
@@ -60,7 +60,7 @@ class Instrument:
 
     @property
     def label(self) -> str:
-        return {"keyboard": "piano or keyboard", "guitar": "guitar in standard tuning",
+        return {"keyboard": "piano or keyboard", "piano": "piano or keyboard", "guitar": "guitar in standard tuning",
                 "harmonica": f"10-hole diatonic harmonica in {self.key}", "voice": "voice",
                 "melodic": "single-note instrument"}[self.kind]
 
@@ -70,7 +70,7 @@ class Instrument:
 
     @property
     def range(self) -> tuple[int, int]:
-        return {"keyboard": (21, 108), "guitar": (40, GUITAR_STANDARD[0] + GUITAR_FRETS),
+        return {"keyboard": (21, 108), "piano": (36, 108), "guitar": (40, GUITAR_STANDARD[0] + GUITAR_FRETS),
                 "harmonica": (harmonica.reed_midi(1, "blow", 0, self.key), harmonica.reed_midi(10, "blow", 0, self.key)),
                 "voice": (40, 84), "melodic": (36, 96)}[self.kind]
 

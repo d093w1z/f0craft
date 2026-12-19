@@ -119,7 +119,7 @@ run_tests() {
     setup
     ctest --test-dir build --output-on-failure
     python -m pytest -q api core
-    (cd ui && npm run --silent lint -- --quiet)
+    (cd ui && npm run --silent lint -- --quiet && npm run --silent test)
 }
 
 cmd=${1:-start}; shift || true
