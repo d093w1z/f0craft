@@ -80,8 +80,7 @@ trip covers it), and display scan-out after the frame is drawn (about one refres
   immediately instead of waiting for the next tick.
 - **Jam playback.** Loads the reference audio (anything aubio reads, resampled to the engine
   rate), loops between A and B, and optionally plays a click track with a one-bar count-in.
-  `playback_rate` other than 1.0 is refused: pitch-preserving time-stretch (RubberBand in the
-  spec) isn't built yet.
+  `playback_rate` came with [P7](../07-jam-studio/README.md).
 
 ### Protocol additions to spec §4.1
 

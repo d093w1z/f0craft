@@ -1,7 +1,7 @@
 """Save everything F0Craft stores to one zip, and bring it back (./f0craft backup, ./f0craft restore).
 
 The zip holds a consistent copy of f0craft.sqlite, taken while the API may be running, and the
-imported files. Audio made from those (stretched, guides, waveforms) is left out: the API makes
+imported files. Audio made from those (waveforms, decoded copies) is left out: the API makes
 it again. Stored paths are absolute, so restore points them at the folder restored to.
 """
 

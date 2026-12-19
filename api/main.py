@@ -41,8 +41,8 @@ from pydantic import BaseModel, Field, ValidationError
 
 from api import db
 from api.login import connection, data_dir as default_data_dir, server_login
-from core import instruments, progress, render, stretch
-from core.midi_file import document_from_midi, midi_from_document, tracks_from_midi
+from core import instruments, progress
+from core.midi_file import cut, document_from_midi, midi_from_document, tracks_from_midi
 from core.musicxml_file import document_from_musicxml
 from core.schema.umds import Track, UMDSDocument
 from core.scoring.chord_scorer import score_chords
@@ -66,6 +66,7 @@ class SessionIn(BaseModel):
     take_id: uuid.UUID | None = None  # the engine's: becomes the session's id, so a take sent twice is stored once
     loop_start_sec: float | None = None
     loop_end_sec: float | None = None
+    start_sec: float = 0  # where it began, if inside the region: after a change of speed
     end_sec: float | None = None  # continuous song time when the jam stopped
     playback_rate: float = 1.0
     transpose: int = Field(0, ge=-72, le=72)  # half steps the part was moved by, when it was played in another key or octave
@@ -85,9 +86,8 @@ class TitleIn(BaseModel):
     title: str = Field(max_length=200)
 
 
-class StretchIn(BaseModel):
+class RecordingIn(BaseModel):
     audio_path: str
-    rate: float = Field(ge=stretch.RATES[0], le=stretch.RATES[1])
 
 
 class CalibrationIn(BaseModel):
@@ -119,42 +119,10 @@ def serve_page(app: FastAPI) -> None:
         app.mount("/", StaticFiles(directory=UI, html=True))
 
 
-def guide_file(files: Path, payload: str) -> str:
-    """A WAV of the part (a track's JSON) played by a plain synth; made once per content."""
-    path = files / f"guide_{hashlib.sha256(payload.encode()).hexdigest()[:16]}.wav"
-    if not path.exists():
-        track = Track.model_validate_json(payload)
-        if not track.notes:
-            raise HTTPException(422, "this part has no notes")
-        tmp = path.with_suffix(".part")
-        render.write_wav(tmp, render.render(track))
-        tmp.rename(path)  # never serve a half-written file
-    return str(path)
-
-
 def file_tag(src: Path) -> str:
     """Names what was made from a file, as long as the file is the same."""
     st = src.stat()
     return hashlib.sha256(f"{src.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
-
-
-def stretched_file(files: Path, audio_path: str, rate: float) -> str:
-    """The audio at another tempo, pitch kept; made once per file and rate."""
-    if rate == 1.0:
-        return audio_path
-    src = Path(audio_path)
-    if not src.is_file():
-        raise HTTPException(404, f"no audio file at {audio_path}")
-    path = files / f"stretch_{file_tag(src)}_{rate:.2f}.wav"
-    if not path.exists():
-        tmp = path.with_suffix(".part")
-        try:
-            stretch.stretch(src, tmp, rate)
-        except Exception as e:
-            tmp.unlink(missing_ok=True)
-            raise HTTPException(422, f"could not stretch {src.name}: {e}")
-        tmp.rename(path)
-    return str(path)
 
 
 def surer(t: Track, least: float) -> Track:
@@ -230,6 +198,8 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
     data = Path(data_dir or default_data_dir())
     files = data / "files"
     files.mkdir(parents=True, exist_ok=True)
+    for old in (*files.glob("stretch_*.wav"), *files.glob("guide_*.wav")):  # made for Play until the engine did it itself
+        old.unlink(missing_ok=True)
     db_path = data / "f0craft.sqlite"
     with closing(db.connect(db_path)) as c:  # an analysis cut off by a restart won't finish
         c.execute("UPDATE import_jobs SET state='failed', error='Interrupted: f0craft-api was restarted. Import the file again.',"
@@ -366,14 +336,17 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         return out
 
     @app.get("/api/v1/songs/{song_id}")
-    def get_song(song_id: str, takes: bool = True, c=Depends(conn)):
-        doc = db.get_document(c, song_id)
+    def get_song(song_id: str, takes: bool = True, contours: bool = True, c=Depends(conn)):
+        """contours: with the pitch curve of every note. They are most of a song's size; left out, the
+        notes have no pitch_contour at all, and patch_track keeps the stored ones."""
+        doc = db.get_document(c, song_id, contours)
         if not doc:
             raise HTTPException(404, "song not found")
-        d = json.loads(doc.model_dump_json())
         if not takes:
-            d["tracks"] = [t for t in d["tracks"] if t["role"] != "user_take"]
-        return d
+            doc = doc.model_copy(update={"tracks": [t for t in doc.tracks if t.role != "user_take"]})
+        # As text at once: FastAPI would take the thousands of notes apart again.
+        left_out = None if contours else {"tracks": {"__all__": {"notes": {"__all__": {"pitch_contour"}}}}}
+        return Response(doc.model_dump_json(exclude=left_out), media_type="application/json")
 
     @app.patch("/api/v1/songs/{song_id}")
     def rename_song(song_id: str, body: TitleIn, c=Depends(conn)):
@@ -396,7 +369,7 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         if row["audio_path"] and src.parent == files and src.is_file() \
                 and not c.execute("SELECT 1 FROM songs WHERE audio_path=?", (row["audio_path"],)).fetchone():
             tag = file_tag(src)
-            for p in [src, *files.glob(f"stretch_{tag}_*"), files / f"peaks_{tag}.json", files / f"wav_{uuid.UUID(song_id).hex}.wav"]:
+            for p in [src, files / f"peaks_{tag}.json", files / f"wav_{uuid.UUID(song_id).hex}.wav"]:
                 p.unlink(missing_ok=True)
         return {"song_id": song_id}
 
@@ -416,12 +389,17 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
                 "jobs": active_jobs(c)}
 
     @app.get("/api/v1/songs/{song_id}/export.mid")
-    def export_midi(song_id: str, tracks: str | None = None, c=Depends(conn)):
+    def export_midi(song_id: str, tracks: str | None = None, from_sec: float = 0, to_sec: float = 0, c=Depends(conn)):
         """The song as a Standard MIDI file, for a DAW or notation program: its parts (or the
-        comma-separated track ids asked for), tempo, meter, sections and chord symbols."""
+        comma-separated track ids asked for), tempo, meter, sections and chord symbols. With to_sec,
+        only what lies between the two, beginning at the first beat of the file."""
         doc = db.get_document(c, song_id)
         if not doc:
             raise HTTPException(404, "song not found")
+        if to_sec:
+            if not 0 <= from_sec < to_sec:
+                raise HTTPException(422, "from_sec must be before to_sec")
+            doc = cut(doc, from_sec, to_sec)
         mid = midi_from_document(doc, tracks.split(",") if tracks else None)
         if len(mid.tracks) < 2:
             raise HTTPException(422, "no part with notes to export")
@@ -430,14 +408,6 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         name = re.sub(r"[^\w\- ]+", "", doc.metadata.title or "").strip() or "song"
         return Response(out.getvalue(), media_type="audio/midi",
                         headers={"Content-Disposition": f'attachment; filename="{name}.mid"'})
-
-    @app.post("/api/v1/songs/{song_id}/tracks/{track_id}/guide")
-    def guide_audio(song_id: str, track_id: str, c=Depends(conn)):
-        """A WAV of the part played by a plain synth, for songs without a recording; cached per content."""
-        row = c.execute("SELECT umds_payload FROM tracks WHERE song_id=? AND track_id=?", (song_id, track_id)).fetchone()
-        if not row:
-            raise HTTPException(404, "track not found")
-        return {"audio_path": guide_file(files, row["umds_payload"])}
 
     @app.get("/api/v1/songs/{song_id}/audio")
     def song_audio(song_id: str, wav: bool = False, c=Depends(conn)):
@@ -481,11 +451,13 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
             tmp.rename(path)
         return json.loads(path.read_text())
 
-    @app.post("/api/v1/stretch")
-    def stretch_audio(body: StretchIn):
-        """The audio at another tempo, pitch kept, for f0craft-rt's playback_rate; cached per file and rate."""
-        path = str(files / Path(body.audio_path).name) if password else body.audio_path  # no other file of the server's
-        return {"audio_path": stretched_file(files, path, body.rate)}
+    @app.post("/api/v1/recording")
+    def recording(body: RecordingIn):
+        """The recording as a file on this computer, for f0craft-rt. With a server elsewhere, the relay fetches it."""
+        path = files / Path(body.audio_path).name if password else Path(body.audio_path)  # no other file of the server's
+        if not path.is_file():
+            raise HTTPException(404, f"no audio file at {body.audio_path}")
+        return {"audio_path": str(path)}
 
     @app.patch("/api/v1/songs/{song_id}/tracks/{track_id}")
     def patch_track(song_id: str, track_id: str, body: dict, c=Depends(conn)):
@@ -495,8 +467,12 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         editable = {"notes", "chords", "sections", "beats"}
         if extra := set(body) - editable:
             raise HTTPException(422, f"only {sorted(editable)} can be corrected, not {sorted(extra)}")
+        stored = json.loads(row["umds_payload"])
+        curves = {n["note_id"]: n.get("pitch_contour") for n in stored["notes"]}
+        if isinstance(body.get("notes"), list):  # a page that wasn't sent them can't send them back
+            body = body | {"notes": [{"pitch_contour": curves.get(n.get("note_id"))} | n if isinstance(n, dict) else n for n in body["notes"]]}
         try:
-            track = Track.model_validate(json.loads(row["umds_payload"]) | body | {"provenance": "human_verified"},
+            track = Track.model_validate(stored | body | {"provenance": "human_verified"},
                                          strict=False)
         except ValidationError as e:
             raise HTTPException(422, json.loads(e.json())[:5])
@@ -532,7 +508,7 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
             if not ref.chords:  # a part without its own chords is played over the song's
                 ref = next((t for t in db.get_document(c, s.song_id).tracks if t.chords and t.role != "user_take"), ref)
             try:
-                report = score_chords(transposed(ref, s.transpose), take, loop, s.end_sec)
+                report = score_chords(transposed(ref, s.transpose), take, loop, s.end_sec, start_sec=s.start_sec)
             except ValueError as e:
                 raise HTTPException(422, str(e))
         else:
@@ -540,7 +516,7 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
                 ref = surer(transposed(ref, s.transpose), s.min_confidence)
             except ValueError:
                 raise HTTPException(422, "moved that far, the part has notes that don't exist")
-            report = score(ref, take, s.mode, s.instrument, loop, end_sec=s.end_sec)
+            report = score(ref, take, s.mode, s.instrument, loop, end_sec=s.end_sec, start_sec=s.start_sec)
         report["telemetry"] = s.telemetry
         report["transpose"] = s.transpose
         report["min_confidence"] = s.min_confidence

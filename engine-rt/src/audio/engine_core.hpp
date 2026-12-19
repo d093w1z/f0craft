@@ -6,12 +6,14 @@
 // and calls begin(), push_midi() and run(), which never allocate, lock, log or make syscalls.
 #pragma once
 
+#include "audio/jam_stream.hpp"
 #include "audio/output_guard.hpp"
 #include "rt/spsc_queue.hpp"
 
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -30,21 +32,20 @@ struct MidiEvent {
     std::uint8_t status, d1, d2;
 };
 
-// Reference audio for jam playback. Written by the control thread only while playback is
-// stopped (see JackEngine::stop_jam); read by the callback only while it runs.
+// What to play. Positions and lengths are in played frames: at half speed a song has twice as many.
 struct JamParams {
-    std::vector<float> stereo;        // interleaved L/R at the engine rate
-    std::vector<float> part;          // optional second stream on the same timeline (the part by a synth)
-    std::uint64_t start_sample = 0;   // master clock where song time == loop_start
-    std::uint64_t loop_start = 0, loop_end = 0;  // song frames; loop_end > loop_start
+    std::shared_ptr<const std::vector<float>> recording;  // interleaved L/R at the engine rate and the song's own speed
+    std::vector<SynthNote> backing, part;  // or notes, in played seconds; the part has a volume of its own
+    std::int64_t start_sample = 0;    // master clock where song time == loop_start; can be before the clock began
+    std::uint64_t from = 0;           // it sounds from start_sample + from on
+    std::uint64_t loop_start = 0, loop_end = 0;  // loop_end > loop_start
     bool loop = false;                // repeat the region; otherwise play it once, then silence
     double bpm = 0;                   // beat grid for clicks; 0 = none
     bool click = true;                // clicks while the song plays; the count-in clicks whenever bpm > 0
     double beat_offset_sec = 0;       // song time of a beat (first downbeat)
     int beats_per_bar = 0;            // the first beat of each bar clicks higher and louder; 0 = all alike
     float gain = 0.8f;
-    // Song seconds per played second: 0.5 plays at half speed. The audio is already stretched to
-    // match (pitch kept, off the audio thread); every field above is in played frames.
+    // Song seconds per played second: 0.5 plays at half speed, pitch kept.
     double rate = 1.0;
 };
 
@@ -68,6 +69,8 @@ public:
     // The output guard: periods the limiter held down, and whether the output is muted (NaN or a
     // runaway level reached it; cleared by the next start_jam).
     std::uint64_t limited_periods() const noexcept { return limited_.load(std::memory_order_relaxed); }
+    // Samples of a jam that weren't made in time, and were silent.
+    std::uint64_t late_samples() const noexcept { return late_.load(std::memory_order_relaxed); }
     bool output_muted() const noexcept { return out_muted_.load(std::memory_order_relaxed); }
 
     // --- what only the audio system knows; non-RT ---
@@ -106,9 +109,13 @@ public:
     static constexpr std::uint32_t kBurstLen = 480;  // 10 ms at 48 kHz
     const std::array<float, kBurstLen>& burst() const noexcept { return burst_; }
 
-    // Jam playback. start_jam takes ownership of p; stop_jam waits for the callback to let go.
-    void start_jam(JamParams p);
+    // Jam playback. start_jam gives the start_sample it kept to: a later one if the first sounds took
+    // longer to make. stop_jam waits for the callback to let go.
+    std::int64_t start_jam(JamParams p);
     void stop_jam();
+    // The same song in another way, e.g. at another speed, from master sample start_sample + from on,
+    // without a gap: what plays now goes on until then. False: that moment has passed, or nothing plays.
+    bool change_jam(JamParams p);
     bool playing() const noexcept { return playing_.load(std::memory_order_acquire); }
     // Volumes of the two streams, 0..1, any time, also mid-jam (a crossfader). Ramped per period.
     void set_mix(float stereo, float part) noexcept {
@@ -138,7 +145,17 @@ protected:
     std::uint32_t sample_rate_ = 48000, buffer_size_ = 0;
 
 private:
-    void render_jam(std::uint64_t t0, float* l, float* r, std::uint32_t n) noexcept;
+    struct Jam {
+        JamParams p;
+        std::unique_ptr<JamStream> stream;  // null: clicks only
+        Jam* before = nullptr;              // what this one takes over from at its first sample
+        std::uint64_t first() const noexcept { return std::uint64_t(p.start_sample + std::int64_t(p.from)); }
+        double song_time(std::uint64_t s, double sample_rate) const noexcept;
+    };
+    static constexpr std::uint32_t kFade = 480;  // from one jam to the next
+    std::unique_ptr<Jam> make_jam(JamParams p) const;
+    void wait_past(std::uint64_t sample) const;
+    void render_jams(std::uint64_t t0, float* l, float* r, std::uint32_t n) noexcept;
 
     std::atomic<std::uint32_t> period_{0};  // the last period's length: the system may change it
     std::array<float, kBurstLen> burst_{};
@@ -153,7 +170,9 @@ private:
     std::atomic<std::uint64_t> limited_{0};  // largest |mic sample| since the last take_input_peak()
     static_assert(std::atomic<float>::is_always_lock_free);
     float cur_stereo_ = 1.0f, cur_part_ = 1.0f;  // callback-private: the volumes last rendered
-    JamParams jam_;
+    std::unique_ptr<Jam> jam_, old_;     // control thread; the callback reads them through rt_jam_
+    std::atomic<Jam*> rt_jam_{nullptr};
+    std::atomic<std::uint64_t> late_{0};
 };
 
 }  // namespace f0craft::audio

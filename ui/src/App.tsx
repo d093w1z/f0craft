@@ -3,7 +3,7 @@ import { api } from './api'
 import { drawFretboard, drawHarp, drawKeyboard, expectedAt, drawPitchScope, drawScope, scopeValue, stateColor, type NoteBar, type PitchPoint,
          type ScopePoint, SCOPE_SECONDS } from './draw'
 import { chordName, chordTones, guitarPositions, HARP_KEYS, harpTab, noteName, prettyChord, profile, PROFILES } from './instrument'
-import { Palette, toast, Toasts, useCommands } from './commands'
+import { Menu, Palette, toast, Toasts, useCommands } from './commands'
 import { Value } from './Value'
 import Studio from './Studio'
 import { currentTheme, setTheme, setUiScale, THEMES, uiScale, type ThemeName } from './theme'
@@ -432,6 +432,7 @@ export default function App() {
       </section>
       <Palette />
       <Toasts />
+      <Menu />
     </div>
   )
 }

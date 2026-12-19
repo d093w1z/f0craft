@@ -5,10 +5,14 @@ as you play it.
 
 How it fits together:
 
-- `core/stretch.py` renders the song at the chosen speed: ffmpeg decodes it, then RubberBand's R3
-  engine stretches it. `POST /api/v1/stretch {audio_path, rate}` caches one file per source file
-  and rate in the data directory.
-- `start_jam` takes `playback_rate` with the stretched file. The region, BPM and drill length stay
+- The engine stretches the song while it plays (`engine-rt/src/audio/jam_stream.cpp`): a thread keeps
+  up to 0.7 s ahead of the audio callback with RubberBand's R3 engine, and plays the notes of a part
+  by a plain synth at that speed. The callback only copies. Until 19 December 2026 the whole song
+  was made into a file first, which took 30 s for three minutes of music.
+- `start_jam` takes `playback_rate` with the recording as it is; `set_speed {playback_rate}` changes it
+  while it plays, 70 ms after the command and without a gap. What was played until then is handed in as
+  a take of its own (reason `speed`), and the next one says where it began (`jam.start_sec`).
+  `prepare {audio_path}` reads a recording before it is played. The region, BPM and drill length stay
   in song units, and the engine converts them. `song_time_sec`, the jam's `elapsed_sec`, the
   pitch frames' `aligned_song_time_sec`, each held key's `song_time_sec`, and the takes all
   stay on the song's own timeline. Scoring is unchanged.
@@ -27,12 +31,13 @@ engine's mic, after calibrating on that loop.
 
 | Rate | Notes heard | Median onset (song ms) | Expected (rate x 1x) | Note accuracy |
 | ---: | ---: | ---: | ---: | ---: |
-| 0.5 | 12 / 12 | 0.7 | 3.7 | 1.0 |
-| 0.75 | 12 / 12 | 3.0 | 5.5 | 1.0 |
-| 1.0 | 12 / 12 | 7.3 | 7.3 | 1.0 |
-| 1.25 | 12 / 12 | 5.0 | 9.2 | 1.0 |
+| 0.5 | 12 / 12 | -0.7 | -2.5 | 1.0 |
+| 0.75 | 12 / 12 | -3.0 | -3.8 | 1.0 |
+| 1.0 | 12 / 12 | -5.0 | -5.0 | 1.0 |
+| 1.25 | 12 / 12 | -8.3 | -6.3 | 1.0 |
 
-All four rates are within 5 ms of the expected onset, so the gate passes. Two runs gave identical
-numbers. The 7 ms at 1x is the pitch tracker's detection delay: it is a fixed time as played, so
-in song time it scales with the rate. `python -m core.stretch` checks the stretch itself: it keeps
-pitch within 5 cents and length within 1%.
+All four rates are within 5 ms of the expected onset, so the gate passes (run of 19 December 2026,
+stretched while playing). The pitch tracker's offset at 1x is a fixed time as played, so in song time
+it scales with the rate. `jam_stream_test` checks the stretching itself: the pitch is kept, and clicks
+are within 8 ms of their places to the end of a three-minute song and round a loop.
+`live_session_test` changes the speed while playing, and looks for gaps.

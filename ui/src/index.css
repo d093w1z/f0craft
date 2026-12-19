@@ -478,6 +478,12 @@ li.take { grid-template-columns: 1fr; }
 .palette ul { margin: 0; padding: 4px; list-style: none; max-height: 50vh; overflow-y: auto; }
 .palette li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 10px; border-radius: 4px; cursor: pointer; }
 .palette li.on { background: var(--accent-select-soft); box-shadow: inset 2px 0 0 var(--accent-select); }
+.menu { position: fixed; inset: auto; margin: 0; padding: 4px; min-width: 200px; border: 1px solid var(--border-strong); border-radius: 6px;
+        background: var(--surface-raised); color: var(--text-primary); box-shadow: 0 4px 16px oklch(0 0 0 / 0.4); }
+.menu button { display: flex; justify-content: space-between; gap: 24px; width: 100%; padding: 6px 10px; border: 0; border-radius: 4px;
+               background: transparent; text-align: left; }
+.menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--accent-select-soft); outline: none; }
+.menu hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--border-subtle); }
 .toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 20; pointer-events: none; }
 .toast { margin: 0; padding: 8px 14px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface-raised);
          color: var(--text-primary); box-shadow: 0 4px 16px oklch(0 0 0 / 0.4); }

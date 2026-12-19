@@ -32,11 +32,11 @@ T
 die() { echo "f0craft: $*" >&2; exit 1; }
 
 check_tools() {
-    local missing=() tools=(uv node npm g++ pkg-config ffmpeg rubberband)
-    [[ ${1:-} != --server ]] || tools=(uv g++ ffmpeg rubberband openssl)
+    local missing=() tools=(uv node npm g++ pkg-config ffmpeg)
+    [[ ${1:-} != --server ]] || tools=(uv g++ ffmpeg openssl)
     for c in "${tools[@]}"; do command -v "$c" >/dev/null || missing+=("$c"); done
     if [[ ${1:-} != --server ]] && command -v pkg-config >/dev/null; then
-        for m in aubio jack alsa; do pkg-config --exists "$m" || missing+=("$m (library)"); done
+        for m in aubio jack alsa rubberband; do pkg-config --exists "$m" || missing+=("$m (library)"); done
     fi
     ((${#missing[@]} == 0)) || die "missing: $(IFS=,; echo "${missing[*]}"). README.md lists the packages to install."
 }

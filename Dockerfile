@@ -10,7 +10,7 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --locked --no-dev
 
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg rubberband-cli openssl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/bin/uv /usr/local/bin/
 COPY --from=build /opt /opt
 COPY --from=build /app /app

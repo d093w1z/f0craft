@@ -125,22 +125,14 @@ def create_relay(data: Path, server: Connection) -> FastAPI:
             ahead.submit(fetch_ahead, str(song_id))
         return r
 
-    @app.post("/api/v1/songs/{song_id}/tracks/{track_id}/guide")
-    def guide(song_id: uuid.UUID, track_id: str):
-        r = get(f"/api/v1/songs/{song_id}")
-        if r.status_code != 200:
-            return r
-        track = next((t for t in json.loads(r.body)["tracks"] if t["track_id"] == track_id), None)
-        if not track:
-            raise HTTPException(404, "track not found")
-        return {"audio_path": main.guide_file(files, json.dumps(track))}
-
-    @app.post("/api/v1/stretch")
-    def stretch(body: main.StretchIn):
+    @app.post("/api/v1/recording")
+    def local_recording(body: main.RecordingIn):
         path = Path(body.audio_path)
         if path.parent == audio:
             recording(path)
-        return {"audio_path": main.stretched_file(files, body.audio_path, body.rate)}
+        if not path.is_file():
+            raise HTTPException(404, f"no audio file at {path}")
+        return {"audio_path": str(path)}
 
     @app.api_route("/api/v1/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     async def pass_on(request: Request, path: str):

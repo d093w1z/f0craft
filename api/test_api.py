@@ -275,37 +275,6 @@ def test_midi_export(client):
     assert api.get("/api/v1/songs/nope/export.mid").status_code == 404
 
 
-def test_guide_audio_for_a_song_without_a_recording(client):
-    api, tmp = client
-    mid = tmp / "x.mid"
-    write_midi(mid, MELODY)
-    with mid.open("rb") as f:
-        song_id = api.post("/api/v1/songs/import", files={"file": ("x.mid", f)}).json()["song_id"]
-    r = api.post(f"/api/v1/songs/{song_id}/tracks/midi_ch1/guide")
-    assert r.status_code == 200
-    path = Path(r.json()["audio_path"])
-    with wave.open(str(path)) as w:
-        end = max(t for _, t in MELODY)
-        assert w.getframerate() == 48000 and end < w.getnframes() / 48000 < end + 1.5
-    assert api.post(f"/api/v1/songs/{song_id}/tracks/midi_ch1/guide").json()["audio_path"] == str(path)  # cached
-    assert api.post(f"/api/v1/songs/{song_id}/tracks/nope/guide").status_code == 404
-
-
-def test_stretch_is_cached_and_bounded(client):
-    import numpy as np
-    import soundfile as sf
-
-    c, tmp = client
-    src = tmp / "tone.wav"
-    sf.write(src, 0.1 * np.sin(2 * np.pi * 440 * np.arange(24000) / 48000), 48000)
-    a = c.post("/api/v1/stretch", json={"audio_path": str(src), "rate": 0.5}).json()["audio_path"]
-    assert abs(sf.info(a).duration - 1.0) < 0.01
-    assert c.post("/api/v1/stretch", json={"audio_path": str(src), "rate": 0.5}).json()["audio_path"] == a
-    assert c.post("/api/v1/stretch", json={"audio_path": str(src), "rate": 1.0}).json()["audio_path"] == str(src)
-    assert c.post("/api/v1/stretch", json={"audio_path": str(src), "rate": 2.0}).status_code == 422
-    assert c.post("/api/v1/stretch", json={"audio_path": str(tmp / "nope.wav"), "rate": 0.5}).status_code == 404
-
-
 def test_peaks_follow_the_recording(client):
     import numpy as np
     import soundfile as sf
@@ -488,3 +457,42 @@ def test_hidden_notes_are_not_expected(client):
     body = {"song_id": song, "reference_track_id": "midi_ch1", "user_take": take([MELODY[i] for i in (0, 2, 4)])}
     all_, some = (api.post("/api/v1/sessions", json=body | x).json()["summary"] for x in ({}, {"min_confidence": 0.5}))
     assert (all_["reference_notes"], all_["missed"], some["reference_notes"], some["missed"]) == (5, 2, 3, 0)
+
+
+def test_pitch_curves_can_be_left_out_and_are_kept(client):
+    api, tmp = client
+    write_midi(tmp / "m.mid", MELODY)
+    with (tmp / "m.mid").open("rb") as f:
+        song = api.post("/api/v1/songs/import", files={"file": ("m.mid", f)}).json()["song_id"]
+    url = f"/api/v1/songs/{song}"
+    notes = lambda q="": api.get(url + q).json()["tracks"][0]["notes"]  # noqa: E731
+    curve = [{"t_offset_sec": 0.0, "freq_hz": 440.0, "cents": 3.0}]
+    api.patch(f"{url}/tracks/midi_ch1", json={"notes": [n | {"pitch_contour": curve} for n in notes()]})
+    slim = notes("?contours=false")
+    assert all("pitch_contour" not in n for n in slim)
+    slim[0]["start_sec"] += 0.01
+    slim[1] |= {"pitch_midi": 50, "pitch_contour": None}  # another pitch: the measured curve is wrong
+    assert api.patch(f"{url}/tracks/midi_ch1", json={"notes": slim}).status_code == 200
+    assert [bool(n["pitch_contour"]) for n in notes()] == [True, False, True, True, True]
+
+
+def test_recording_is_named_if_it_is_there(client):
+    api, tmp = client
+    (tmp / "x.wav").write_bytes(b"x")
+    assert api.post("/api/v1/recording", json={"audio_path": str(tmp / "x.wav")}).json()["audio_path"] == str(tmp / "x.wav")
+    assert api.post("/api/v1/recording", json={"audio_path": str(tmp / "no.wav")}).status_code == 404
+
+
+def test_export_of_a_stretch(client):
+    api, tmp = client
+    write_midi(tmp / "m.mid", MELODY)
+    with (tmp / "m.mid").open("rb") as f:
+        url = f"/api/v1/songs/{api.post('/api/v1/songs/import', files={'file': ('m.mid', f)}).json()['song_id']}"
+    notes = api.get(url).json()["tracks"][0]["notes"]
+    a, b = notes[1]["start_sec"], notes[3]["start_sec"]
+    r = api.get(f"{url}/export.mid?from_sec={a}&to_sec={b}")
+    (tmp / "part.mid").write_bytes(r.content)
+    with (tmp / "part.mid").open("rb") as f:
+        again = api.get(f"/api/v1/songs/{api.post('/api/v1/songs/import', files={'file': ('p.mid', f)}).json()['song_id']}").json()["tracks"][0]["notes"]
+    assert [(n["pitch_midi"], round(n["start_sec"], 2)) for n in again] == [(n["pitch_midi"], round(n["start_sec"] - a, 2)) for n in notes[1:3]]
+    assert api.get(f"{url}/export.mid?from_sec=5&to_sec=2").status_code == 422

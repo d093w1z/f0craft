@@ -92,3 +92,10 @@ def test_end_sec_counts_unplayed_notes():
 def test_self_paced_single_chord_has_no_tempo():
     s = score(track([(60, 1.0), (64, 1.0), (67, 1.0)]), track([(60, 3.0), (64, 3.01), (67, 3.02)], "user_take"), mode="dtw_practice")["summary"]
     assert s["matched"] == 3 and s["tempo_ratio"] is None and s["timing_ms"]["max_abs"] == pytest.approx(10)
+
+
+def test_start_sec_leaves_out_what_came_before():
+    """A loop taken up in the middle, after a change of speed: the first time round begins there."""
+    take = [(p, t) for p, t in MELODY if 2.5 <= t < 3] + [(p, t + 2) for p, t in MELODY if 1 <= t < 3]
+    s = score(track(MELODY), track(take, "user_take"), loop=(1.0, 3.0), start_sec=2.2, end_sec=5.0)["summary"]
+    assert (s["reference_notes"], s["matched"], s["missed"]) == (5, 5, 0)

@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -36,6 +37,18 @@ struct HandEngine : audio::EngineCore {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     }
+    // As the sound card does it: a period every 5.3 ms, whatever the session is busy with.
+    void run_alone(std::atomic<bool>& stop) {
+        auto next = std::chrono::steady_clock::now();
+        float in[256]{}, l[256], r[256];
+        while (!stop) {
+            const auto t0 = clock();
+            begin(256, 0);
+            run(t0, in, l, r, 256);
+            played.insert(played.end(), l, l + 256);
+            std::this_thread::sleep_until(next += std::chrono::microseconds(5333));
+        }
+    }
     void skip(std::uint64_t n) { begin(256, n); float l[256], r[256], in[256]{}; run(clock() + n, in, l, r, 256); }
     float phase = 0;
     std::vector<float> played;
@@ -46,7 +59,11 @@ int main() {
     std::vector<json> said;
     const auto folder = std::filesystem::temp_directory_path() / ("f0craft-test-" + std::to_string(getpid()));
     session::LiveSession s(eng, {.takes = folder}, [&](const std::string& m) { said.push_back(json::parse(m)); },
-                           [](const std::string&, std::uint32_t) { return std::vector<float>(48000, 0.25f); });  // any file: half a second of it
+                           [](const std::string& path, std::uint32_t) {  // any file: half a second of the same; or a tone
+                               std::vector<float> x(path == "tone.wav" ? 2 * 48000 * 30 : 48000, 0.25f);
+                               if (path == "tone.wav") for (std::size_t i = 0; i < x.size(); ++i) x[i] *= float(std::sin(2 * std::numbers::pi * 330 * double(i / 2) / 48000));
+                               return x;
+                           });
     auto command = [&](const char* text) {
         said.clear();
         s.command(text);
@@ -128,6 +145,53 @@ int main() {
     for (std::int16_t v = 0; !v; ++at) std::memcpy(&v, wav.data() + 44 + 2 * at, 2);
     // The jam starts 0.1 s after the command, give or take the period the engine was in.
     assert(std::abs(double(note) - double(begin + 4800 + 960) - double(at)) < 600);
+
+    // Another speed while it plays: heard within 100 ms, no gap, and the take so far is handed in.
+    for (const bool loop : {false, true}) {
+        eng.played.clear();
+        eng.played.reserve(48000 * 20);
+        std::atomic<bool> done{false};
+        const auto base = eng.clock();
+        const auto late = eng.late_samples();
+        std::thread card([&] { eng.run_alone(done); });
+        const auto wait = [&](int ms) { for (int i = 0; i < ms / 5; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5)), s.tick(true); };
+        assert(command(loop ? R"({"type":"command","action":"start_jam","params":{"audio_path":"tone.wav","loop":true,"loop_start_sec":1,"loop_end_sec":2.2,"tag":{"kind":"song"}}})"
+                            : R"({"type":"command","action":"start_jam","params":{"audio_path":"tone.wav","tag":{"kind":"song"}}})"));
+        wait(800);
+        for (const double rate : {0.5, 1.25, 0.75}) {
+            const auto before = eng.song_time(eng.clock());
+            said.clear();
+            const auto asked = eng.clock();
+            s.command(json{{"type", "command"}, {"action", "set_speed"}, {"params", {{"playback_rate", rate}}}}.dump());
+            const double took = double(eng.clock() - asked) / 48;
+            assert(said.back()["ok"] == true && said.front()["type"] == "session_take" && said.front()["reason"] == "speed");
+            const double start = said.front()["jam"]["start_sec"], end = said.front()["jam"]["end_sec"];
+            assert(end > start && (loop || std::abs(end - before) < 0.15));
+            assert(took < 70);
+            wait(100);
+            const auto c0 = eng.clock();
+            const double t0 = eng.song_time(c0);
+            wait(300);
+            const auto c1 = eng.clock();
+            double moved = eng.song_time(c1) - t0;
+            if (loop && moved < 0) moved += 1.2;
+            assert(std::abs(moved - double(c1 - c0) / 48000 * rate) < 1e-3);
+            std::printf("to %.2fx in %.0f ms\n", rate, took);
+        }
+        said.clear();
+        s.command(R"({"type":"command","action":"stop_jam"})");
+        done = true;
+        card.join();
+        assert(said.front()["jam"]["playback_rate"] == 0.75 && eng.late_samples() == late);
+        // No gap and no jump in loudness anywhere between the first sound and the last.
+        const auto& p = eng.played;
+        const auto from = std::size_t(eng.clock() - base) - p.size() + 48 * 250, to = p.size() - 48 * 150;
+        for (std::size_t i = from; i + 480 < to; i += 480) {
+            float peak = 0;
+            for (std::size_t k = i; k < i + 480; ++k) peak = std::max(peak, std::abs(p[k]));
+            assert(peak > 0.08f && peak < 0.35f);
+        }
+    }
     std::filesystem::remove_all(folder);
     std::puts("ok");
 }

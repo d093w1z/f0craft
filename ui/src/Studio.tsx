@@ -14,7 +14,7 @@ import ProgressView from './Progress'
 import { partColor, partSwatch } from './theme'
 import { LessonView, marksOf, ON_TIME_MS, ReportView } from './Review'
 import { Value } from './Value'
-import { toast, useCommands } from './commands'
+import { openMenu, toast, useCommands } from './commands'
 import { jamSongTime, type CommandResult, type JamTag, type SessionTake, type Telemetry } from './telemetry'
 
 const clock = (sec: number) => `${Math.floor(Math.max(0, sec) / 60)}:${String(Math.floor(Math.max(0, sec) % 60)).padStart(2, '0')}`
@@ -71,7 +71,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const [fade, setFade] = useState(() => Number(localStorage.getItem('f0craft.fade') ?? 0))
   const [speed, setSpeed] = useState(1)  // playback rate, pitch kept: 0.5 = half speed
   const [preparing, setPreparing] = useState('')
-  const prep = useRef<AbortController | null>(null)  // the guide and stretch requests before Play, to cancel them
+  const prep = useRef<AbortController | null>(null)  // the request for the recording before Play, to cancel it
   const [doc, setDoc] = useState<SongDoc | null>(null)
   const [part, setPart] = useState<PartTrack | null>(null)
   const [partVersion, setPartVersion] = useState(0)  // bumped after an edit is saved
@@ -142,7 +142,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
 
   useEffect(() => {
     if (!songId) return setDoc(null)
-    api<SongDoc>(`/songs/${songId}`).then(setDoc, () => setDoc(null))
+    api<SongDoc>(`/songs/${songId}?contours=false`).then(setDoc, () => setDoc(null))
   }, [songId, partVersion])
   // The song's own sections, chords and beats: on an imported recording they sit on the analysis
   // track, not on the transcribed parts.
@@ -172,8 +172,10 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     const saved = (refused = false) => send('take_saved', { take_id: id, refused })
     const label = tag?.kind === 'drill' ? `Drill: ${tag.title}` : 'New take'
     if (!tag || take.passes === 0) return saved()  // stopped during the count-in, or a jam started elsewhere
-    // Stopped or moved at once: that was not a take.
-    if (tag.kind === 'song' && !take.jam.loop && take.jam.end_sec - take.jam.loop_start_sec < 2 * take.jam.playback_rate) return saved()
+    // Stopped, moved or put to another speed at once: that was not a take.
+    const began = take.jam.start_sec ?? take.jam.loop_start_sec
+    if (((tag.kind === 'song' && !take.jam.loop) || take.reason === 'speed' || began > take.jam.loop_start_sec)
+      && take.jam.end_sec - began < 2 * take.jam.playback_rate) return saved()
     setDock('takes')
     dockAfter.current = true
     if (!keys.current.playing) setDockOpen(true)
@@ -195,7 +197,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
       instrument: take.instrument.kind === 'chords' ? 'chords' : kind === 'midi' ? 'midi' : 'audio', user_take: heard,
       loop_start_sec: take.jam.loop_start_sec, loop_end_sec: take.jam.loop_end_sec,
       min_confidence: tag.kind === 'song' ? tag.min_confidence ?? 0 : 0,
-      end_sec: take.jam.end_sec, playback_rate: take.jam.playback_rate,
+      start_sec: began, end_sec: take.jam.end_sec, playback_rate: take.jam.playback_rate,
       telemetry: { compensation_ms: take.compensation_ms, calibrated: take.calibrated, passes: take.passes,
                    reason: take.reason, instrument: take.instrument },
     } }).then((s) => {
@@ -268,12 +270,12 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     const notes = surer(part?.notes ?? [], hide).map((n) => [+(n.pitch_midi + n.cents_offset / 100).toFixed(2), +n.start_sec.toFixed(3), +n.duration_sec.toFixed(3), n.velocity ?? 90])
     if (!path && !notes.length) return setPlayError('This part has no notes to play')
     const synth = song.audio_path ? { part: notes } : path ? undefined : { backing: notes }
-    if (path && (speed !== 1 || song.audio_path)) {  // at full speed too: it fetches a recording that is on a server
-      setPreparing(speed === 1 ? 'Getting the recording…' : `Preparing the song at ${Math.round(speed * 100)}%…`)
+    if (song.audio_path) {  // it may have to come from a server first
+      setPreparing('Getting the recording…')
       try {
-        path = (await api<{ audio_path: string }>('/stretch', { method: 'POST', json: { audio_path: path, rate: speed }, signal: ac.signal })).audio_path
+        path = (await api<{ audio_path: string }>('/recording', { method: 'POST', json: { audio_path: path }, signal: ac.signal })).audio_path
       } catch (e) {
-        return failed(speed === 1 ? 'Could not get the recording' : 'Could not change the speed', e)
+        return failed('Could not get the recording', e)
       } finally {
         setPreparing('')
       }
@@ -292,6 +294,20 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
       setLoop({ from: jamSongTime(j), to: 0 })
     send('stop_jam')
   }
+
+  // Also while playing: the engine goes on at the new speed within a tenth of a second.
+  const rateNow = playing ? panel?.jam?.playback_rate : undefined
+  useEffect(() => {
+    if (rateNow === undefined || Math.abs(rateNow - speed) < 1e-6) return
+    const t = window.setTimeout(() => send('set_speed', { playback_rate: speed }), 40)  // a drag passes many values
+    return () => clearTimeout(t)
+  }, [speed])
+  // An opened song is likely to be played: the engine reads its recording now.
+  const audio = song?.audio_path
+  useEffect(() => {
+    if (connected && audio)
+      api<{ audio_path: string }>('/recording', { method: 'POST', json: { audio_path: audio } }).then((r) => send('prepare', r), () => {})
+  }, [audio, connected])
 
   const pause = () => stop(true)  // Play goes on from there
   // A bar back or forward, also while playing: what was played so far is a take of its own.
@@ -411,8 +427,14 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     const r = await fetch(`${import.meta.env.BASE_URL}demo.mid`)
     upload(new File([await r.blob()], 'Demo - First steps.mid', { type: 'audio/midi' }), true)
   }
+  const editSong = (s: Song) => setEditing({ what: 'song', id: s.song_id, name: s.title, loses: 'The song, its recording, and its takes and drills are removed.' })
+  const editTake = (h: SessionRow) => setEditing({ what: 'take', id: h.session_id, name: h.title ?? '', placeholder: plainLabel(h),
+                                                   loses: 'The take, its score and the drills written from it are removed.' })
   const exported = (what: string) => toast(`${what} exported as MIDI to your downloads`)
-  const exportUrl = (tracks?: string) => `${API_URL}/songs/${song?.song_id}/export.mid${tracks ? `?tracks=${encodeURIComponent(tracks)}` : ''}`
+  const exportUrl = (tracks?: string, from?: number, to?: number, id = song?.song_id) => {
+    const q = new URLSearchParams({ ...(tracks && { tracks }), ...(to && { from_sec: `${from}`, to_sec: `${to}` }) })
+    return `${API_URL}/songs/${id}/export.mid${q.size ? `?${q}` : ''}`
+  }
   const download = (url: string, what: string) => { const a = document.createElement('a'); a.href = url; a.download = ''; a.click(); exported(what) }
 
   // Take labels: song takes numbered in the order they were played; drill takes by drill title.
@@ -464,6 +486,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     { label: 'Import a song…', run: () => fileInput.current?.click(), off: playing },
     { label: 'Add the demo song', run: demo, off: playing },
     { label: 'Export all parts as MIDI', run: () => download(exportUrl(), 'All parts'), off: !song || !parts.length },
+    { label: 'Export the loop as MIDI, all parts', run: () => download(exportUrl(undefined, loop.from, loop.to), 'The loop'), off: !song || !parts.length || !loop.to },
     { label: 'Export this part as MIDI', run: () => download(exportUrl(trackId), 'This part'), off: !song || !trackId },
     { label: browserOpen ? 'Hide the song list' : 'Show the song list', run: () => setBrowserOpen(!browserOpen) },
     { label: dockOpen ? 'Hide takes, coach and progress' : 'Show takes, coach and progress', run: () => setDockOpen(!dockOpen) },
@@ -525,14 +548,18 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
                 ))}
                 {songs?.filter((s) => `${s.title} ${s.artist ?? ''}`.toLowerCase().includes(find.trim().toLowerCase())).map((s) => (
                   <li key={s.song_id} className="with-more">
-                    <button className={`song${song?.song_id === s.song_id ? ' on' : ''}`} aria-current={song?.song_id === s.song_id}
+                    <button onContextMenu={(e) => openMenu(e, [
+                      { label: 'Open', run: () => openSong(s.song_id), off: playing || song?.song_id === s.song_id },
+                      { label: 'Rename or remove…', run: () => editSong(s), off: playing }, null,
+                      { label: 'Export all parts as MIDI', run: () => download(exportUrl(undefined, 0, 0, s.song_id), s.title) }])}
+                      className={`song${song?.song_id === s.song_id ? ' on' : ''}`} aria-current={song?.song_id === s.song_id}
                       disabled={playing} onClick={() => openSong(s.song_id)}>
                       <span className="song-title">{s.title}</span>
                       <span className="muted">{[s.musical_key, s.bpm ? `${Math.round(s.bpm)} BPM` : null,
                         s.audio_path ? 'recording' : s.source_type === 'musicxml' ? 'score' : 'MIDI'].filter(Boolean).join(', ')}</span>
                     </button>
                     <button className="more" disabled={playing} aria-label={`Rename or remove ${s.title}`} title="Rename or remove"
-                      onClick={() => setEditing({ what: 'song', id: s.song_id, name: s.title, loses: 'The song, its recording, and its takes and drills are removed.' })}>⋯</button>
+                      onClick={() => editSong(s)}>⋯</button>
                   </li>
                 ))}
                 {songs && !songs.length && !imports.length && <li className="pad empty-songs">
@@ -567,7 +594,8 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
               setOpenImport('')
             }} />
           ) : song && shown ? (
-            <Arrangement key={`${song.song_id}/${shown.track_id}`} songId={song.song_id} part={shown} readOnly={!!drill} editing={edit} setEditing={setEdit} hide={hide} setHide={setHide} playing={playing} partLabel={drill ? drill.title : partName(shown)}
+            <Arrangement playFrom={(t) => { const r = { from: t, to: 0 }; setLoop(r); play(r) }} exportMidi={(a, b) => download(exportUrl(trackId, a, b), 'The stretch')}
+              key={`${song.song_id}/${shown.track_id}`} songId={song.song_id} part={shown} readOnly={!!drill} editing={edit} setEditing={setEdit} hide={hide} setHide={setHide} playing={playing} partLabel={drill ? drill.title : partName(shown)}
               bpm={drill ? drill.tempo_bpm : song.bpm} beats={drill ? [] : lanes?.beats ?? []}
               duration={drill ? 0 : doc?.metadata.duration_sec ?? 0} instrument={instrument} hasAudio={!drill && !!song.audio_path}
               loop={drill ? { from: 0, to: 0 } : loop} setLoop={drill ? () => {} : setLoop} latest={latest}
@@ -615,15 +643,17 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
               ))}
               {history.map((h) => (
                 <li key={h.session_id} className="with-more">
-                  <button className={`take${h.session_id === selected ? ' selected' : ''}`} onClick={() => setSelected(h.session_id)}
+                  <button onContextMenu={(e) => openMenu(e, [
+                    { label: 'Show how it went', run: () => setSelected(h.session_id) },
+                    { label: 'Rename or remove…', run: () => editTake(h), off: playing }])}
+                    className={`take${h.session_id === selected ? ' selected' : ''}`} onClick={() => setSelected(h.session_id)}
                     aria-pressed={h.session_id === selected}>
                     <span className="take-name">{labelOf(h)}</span>
                     <span className="muted">{howOf(h)}</span>
                     <span className="take-score">{Math.round(h.composite_score)}</span>
                   </button>
                   <button className="more" disabled={playing} aria-label={`Rename or remove ${labelOf(h)}`} title="Rename or remove"
-                    onClick={() => setEditing({ what: 'take', id: h.session_id, name: h.title ?? '', placeholder: plainLabel(h),
-                                                loses: 'The take, its score and the drills written from it are removed.' })}>⋯</button>
+                    onClick={() => editTake(h)}>⋯</button>
                 </li>
               ))}
               {!pending.length && !history.length && <li className="muted">Your takes appear here. Press Play or Space, play
@@ -874,10 +904,10 @@ function Transport({ playing, blocked, play, stop, pause, jump, latest, readout,
 
       <div className="t-options">
         <span className="inline speed" role="group" aria-label="Speed of the song">Speed
-          <button className="tool" disabled={playing || speed <= 0.5} onClick={() => setSpeed(+Math.max(0.5, speed - 0.05).toFixed(2))} aria-label="Slower" title="Slower">−</button>
-          <Value label="Speed" value={speed} min={0.5} max={1.25} step={0.05} reset={1} disabled={playing}
+          <button className="tool" disabled={speed <= 0.5} onClick={() => setSpeed(+Math.max(0.5, speed - 0.05).toFixed(2))} aria-label="Slower" title="Slower">−</button>
+          <Value label="Speed" value={speed} min={0.5} max={1.25} step={0.05} reset={1}
             onChange={setSpeed} format={(v) => `${Math.round(v * 100)}%`} parse={(s) => parseFloat(s) / 100} />
-          <button className="tool" disabled={playing || speed >= 1.25} onClick={() => setSpeed(+Math.min(1.25, speed + 0.05).toFixed(2))} aria-label="Faster" title="Faster">+</button>
+          <button className="tool" disabled={speed >= 1.25} onClick={() => setSpeed(+Math.min(1.25, speed + 0.05).toFixed(2))} aria-label="Faster" title="Faster">+</button>
           {bpm && <span title="The song's tempo at this speed">{Math.round(bpm * speed)} BPM</span>}
         </span>
         {fade !== null && <span className="xfade">

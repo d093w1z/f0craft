@@ -88,6 +88,19 @@ def _monophonic(notes) -> bool:
     return all(notes[i + 1].start_sec >= ends[i] - 1e-3 for i in range(len(notes) - 1))
 
 
+def cut(doc: UMDSDocument, start: float, end: float) -> UMDSDocument:
+    """The song between two places, beginning at 0: the notes that start there, shortened at its end."""
+    def spans(items):
+        return [x.model_copy(update={"start_sec": max(x.start_sec, start) - start, "end_sec": min(x.end_sec, end) - start})
+                for x in items if x.start_sec < end - 1e-6 and x.end_sec > start + 1e-6]
+
+    def part(t):
+        notes = [n.model_copy(update={"start_sec": max(0.0, n.start_sec - start), "duration_sec": min(n.duration_sec, end - n.start_sec)})
+                 for n in t.notes if start - 0.03 <= n.start_sec < end - 0.03]  # one a little early on the first beat belongs to it
+        return t.model_copy(update={"notes": notes, "chords": spans(t.chords), "sections": spans(t.sections)})
+    return doc.model_copy(update={"tracks": [part(t) for t in doc.tracks]})
+
+
 def midi_from_document(doc: UMDSDocument, track_ids: list[str] | None = None) -> mido.MidiFile:
     """A type-1 MIDI file: a conductor track (tempo, meter, sections as markers, chord symbols as
     text) and one track per part with notes, each on its own channel (skipping 10, percussion).

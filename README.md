@@ -15,7 +15,7 @@ Arch, EndeavourOS and Manjaro:
 
 Ubuntu 24.04:
 
-    sudo apt install git g++ pkg-config libaubio-dev libasound2-dev libjack-jackd2-dev pipewire-jack ffmpeg rubberband-cli
+    sudo apt install git g++ pkg-config libaubio-dev libasound2-dev libjack-jackd2-dev pipewire-jack ffmpeg librubberband-dev
 
 and also [uv](https://docs.astral.sh/uv/getting-started/installation/) and
 [Node.js](https://nodejs.org/en/download) 22.12 or later, which Ubuntu 24.04 lacks or has too old.
@@ -113,7 +113,7 @@ which is left as it was.
 On Debian, Ubuntu or Arch. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and, on
 Debian and Ubuntu:
 
-    sudo apt install git g++ ffmpeg rubberband-cli openssl
+    sudo apt install git g++ ffmpeg openssl
 
 Get F0Craft as above. `./f0craft serve` starts it, and `./f0craft code`, `backup` and `restore` work as above
 without `docker compose exec f0craft`. `./f0craft setup --server --analysis` adds the full analysis. To update:

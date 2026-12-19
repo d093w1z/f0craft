@@ -5,7 +5,7 @@
 // touched keeps its confidence and source; anything edited becomes "human_edit" at confidence 1.
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { api } from './api'
-import { useCommands } from './commands'
+import { openMenu, useCommands } from './commands'
 import type { Instrument } from './App'
 import { chordTones, guitarSpot, harpTabFor, noteName, parseChord, prettyChord, profile } from './instrument'
 import { advice, dueAt, extend, heardNow, judge, noTrail, surer, type Right } from './live'
@@ -52,7 +52,7 @@ const SOURCE: Record<string, string> = { chordino_nnls: 'Chordino', f0craft_chro
 const sourceName = (s: string) => SOURCE[s] ?? s
 
 export default function Arrangement({ songId, part, partLabel, readOnly, editing, setEditing, playing, hide, setHide, bpm, beats, duration, instrument, hasAudio,
-                                      loop, setLoop, latest, playheadKind, marks, toolbar, onSaved }: {
+                                      loop, setLoop, latest, playheadKind, marks, toolbar, onSaved, playFrom, exportMidi }: {
   songId: string
   part: PartTrack
   partLabel: string
@@ -74,6 +74,8 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
   marks: Map<string, Mark> | null  // the selected take, note by note
   toolbar: ReactNode       // the part picker, from the studio
   onSaved: () => void
+  playFrom: (sec: number) => void
+  exportMidi: (from: number, to: number) => void  // this part between two places
 }) {
   const locked = readOnly || !editing
   const draftKey = `f0craft.draft.${songId}.${part.track_id}`
@@ -639,6 +641,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
   const loopEdge = (px: number) => loop.to > 0 ? (Math.abs(px - X(loop.from)) < 5 ? loop.to : Math.abs(px - X(loop.to)) < 5 ? loop.from : null) : null
 
   const onPointerDown = (e: React.PointerEvent) => {
+    if (e.button) return  // the right button opens a menu
     const { px, py } = where(e)
     if (px < HEAD) return
     if (py < RULER + wave) {  // ruler or waveform: drag a loop (or an edge of it), click a start point
@@ -789,7 +792,50 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
     }
   }
 
-  const remove = () => {
+  const onContextMenu = (e: React.MouseEvent) => {
+    const { px, py } = where(e)
+    const t = px < HEAD ? loop.from : Math.max(0, snap(T(px), e.altKey))
+    const n = px >= HEAD && py >= topH ? noteAt(px, py) : undefined
+    const s = px >= HEAD && py >= secTop && py < chordTop ? spanAt(draft.sections, px) : undefined
+    const ids = n ? (picked.includes(n.note_id) ? picked : [n.note_id]) : []
+    const its = new Set(ids), these = ids.length > 1 ? `${ids.length} notes` : 'note'
+    if (n && !locked) choose(ids, n.note_id)
+    const edit = (what: string, how: (n: Note) => Partial<Note>) => () =>
+      change({ ...draft, notes: draft.notes.map((m) => its.has(m.note_id) ? editNote(m, how(m)) : m) }, what)
+    const double = () => {  // right behind themselves, on the grid
+      const all = draft.notes.filter((m) => its.has(m.note_id))
+      const from = Math.min(...all.map((m) => m.start_sec)), by = Math.max(gridStep(), snap(Math.max(...all.map((m) => m.start_sec + m.duration_sec))) - from)
+      const more = all.map((m) => ({ ...m, ...EDITED, note_id: newId('n'), start_sec: m.start_sec + by }))
+      change({ ...draft, notes: [...draft.notes, ...more].sort((a, b) => a.start_sec - b.start_sec) }, `Duplicate ${these}`)
+      choose(more.map((m) => m.note_id))
+    }
+    openMenu(e, [
+      ...(n && !readOnly ? locked
+        ? [{ label: 'Correct this note', off: playing, run: () => { setEditing(true); choose([n.note_id]) } }, null]
+        : [{ label: `Duplicate ${these}`, run: double },
+           { label: 'An octave higher', keys: 'Shift+↑', run: edit('Octave up', (m) => ({ pitch_midi: Math.min(127, m.pitch_midi + 12) })) },
+           { label: 'An octave lower', keys: 'Shift+↓', run: edit('Octave down', (m) => ({ pitch_midi: Math.max(0, m.pitch_midi - 12) })) },
+           { label: 'Start on the grid', run: edit(`Quantize ${these}`, (m) => ({ start_sec: snap(m.start_sec) })) },
+           { label: `Remove ${these}`, keys: 'Del', run: () => remove([...its]) }, null] : []),
+      ...(readOnly ? [] : [
+        { label: 'Play from here', off: playing, run: () => playFrom(n ? n.start_sec : t) },
+        ...(s ? [{ label: `Loop “${s.label}”`, off: playing, run: () => setLoop({ from: s.start_sec, to: s.end_sec }) }] : []),
+        ...(loop.to ? [{ label: 'Clear the loop', off: playing, run: () => setLoop({ from: 0, to: 0 }) }] : []),
+        null,
+        ...(s ? [{ label: `Export “${s.label}” as MIDI`, off: !!undo.length, run: () => exportMidi(s.start_sec, s.end_sec) }] : []),
+        { label: loop.to ? `Export the loop as MIDI${undo.length ? ' (save first)' : ''}` : 'Export as MIDI: drag on the ruler first', off: !loop.to || !!undo.length, run: () => exportMidi(loop.from, loop.to) },
+        null]),
+      { label: 'Fit the whole song', keys: 'Z', run: fit },
+      ...(readOnly ? [] : [{ label: locked ? 'Edit this part' : 'Back to practising', keys: 'E', off: playing, run: () => setEditing(locked) }]),
+    ])
+  }
+
+  const remove = (ids?: string[]) => {
+    if (ids) {
+      const gone = new Set(ids)
+      change({ ...draft, notes: draft.notes.filter((n) => !gone.has(n.note_id)) }, ids.length > 1 ? `Remove ${ids.length} notes` : 'Remove note')
+      return choose([])
+    }
     if (!sel || locked) return
     const gone = new Set([sel.id, ...picked])
     const what = sel.kind === 'note' ? (gone.size > 1 ? `Remove ${gone.size} notes` : 'Remove note') : `Remove ${sel.kind}`
@@ -914,7 +960,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
                aria-label={`Arrangement timeline. Drag on the ruler to set a loop, click it to play from there. ${locked ? '' : 'Double-click a lane to add a note, chord or section; drag notes to move them, their right edge to resize. Shift-click or drag a box to select several notes, Alt-drag to copy them. Arrow keys nudge, Delete removes, Ctrl+Z undoes. '}Plus and minus zoom, Z fits the song.`}>
             <div style={{ width: contentW, height: contentH }}>
               <canvas ref={canvas} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
-                      onDoubleClick={onDoubleClick} onPointerLeave={() => setGhost(null)} />
+                      onDoubleClick={onDoubleClick} onContextMenu={onContextMenu} onPointerLeave={() => setGhost(null)} />
             </div>
           </div>
           <canvas ref={liveCanvas} className="live-notes" aria-hidden="true" />
@@ -924,7 +970,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
         </div>
         {!locked && <Inspector sel={sel} picked={picked.length} item={selected} part={part} draft={draft} marks={marks} status={status}
           undo={undo} redo={redo} backN={backN} fwdN={fwdN}
-          setNote={setNote} setChord={setChord} setSection={setSection} remove={remove}
+          setNote={setNote} setChord={setChord} setSection={setSection} remove={() => remove()}
           hidden={draft.notes.length - sure.length} removeHidden={() => change({ ...draft, notes: sure }, `Remove ${draft.notes.length - sure.length} unsure notes`)}
           loopTo={(a, b) => setLoop({ from: a, to: b })} />}
       </div>

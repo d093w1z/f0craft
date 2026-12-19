@@ -173,10 +173,8 @@ def test_playing_goes_on_without_the_server(tmp_path):
         r = httpx2.get(f"{api.base}/songs")
         assert r.status_code == 200 and "isn't answering" in r.headers["X-F0Craft-Away"] and len(r.json()) == 2
         assert api("GET", f"/songs/{j['song_id']}") == doc
-        for rate in (1.0, 0.75):
-            assert Path(api("POST", "/stretch", {"audio_path": song["audio_path"], "rate": rate})["audio_path"]).stat().st_size
+        assert Path(api("POST", "/recording", {"audio_path": song["audio_path"]})["audio_path"]).stat().st_size
         ref = next(s for s in api("GET", "/songs") if s["song_id"] == tune)["tracks"][0]["track_id"]
-        assert Path(api("POST", f"/songs/{tune}/tracks/{ref}/guide")["audio_path"]).stat().st_size
         cal = {"device_uid": "mic", "device_name": "Mic", "sample_rate": 48000, "buffer_size": 256, "input_latency_offset_ms": 12.5}
         api("PUT", "/hardware/calibration", cal)
         assert api("GET", "/hardware/calibration?device_uid=mic")["input_latency_offset_ms"] == 12.5

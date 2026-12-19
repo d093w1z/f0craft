@@ -1,7 +1,6 @@
 #include "session/live_session.hpp"
 
 #include "audio/latency_detect.hpp"
-#include "audio/render_notes.hpp"
 #include "dsp/bend_classifier.hpp"
 #include "dsp/chord_tracker.hpp"
 #include "dsp/hum.hpp"
@@ -21,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -66,7 +66,8 @@ struct Shared {
     struct Expect { double start, end; dsp::ReedPosition pos; };
     struct Guide {
         std::vector<Expect> notes;  // sorted by start
-        std::uint64_t start_sample = 0, loop_start = 0, len = 1;
+        std::int64_t start_sample = 0;
+        std::uint64_t loop_start = 0, len = 1;
         bool loop = false;
         double rate = 1.0;
     } guide;
@@ -208,8 +209,9 @@ private:
     // (one round trip earlier, as in the IPC thread's aligned_song_time_sec).
     std::optional<dsp::ReedPosition> expected(std::uint64_t sample) const {
         const auto& g = guide_;
-        if (g.notes.empty() || sample < g.start_sample + rtt_) return std::nullopt;
-        const auto rel = sample - rtt_ - g.start_sample;
+        const auto since = std::int64_t(sample) - std::int64_t(rtt_) - g.start_sample;
+        if (g.notes.empty() || since < 0) return std::nullopt;
+        const auto rel = std::uint64_t(since);
         const double t = double(g.loop_start + (g.loop ? rel % g.len : std::min(rel, g.len))) / eng_.sample_rate() * g.rate;
         auto it = std::upper_bound(g.notes.begin(), g.notes.end(), t, [](double v, const Shared::Expect& e) { return v < e.start; });
         if (it == g.notes.begin() || t >= std::prev(it)->end) return std::nullopt;
@@ -341,7 +343,8 @@ struct LiveSession::Impl {
     // thread isn't real-time, the reserve just avoids regrowth mid-session.
     struct Recording {
         bool active = false;
-        std::uint64_t start_sample = 0;
+        std::int64_t start_sample = 0;  // where the region began, or would have: see from
+        std::uint64_t from = 0;         // it was played from start_sample + from on, after a change of speed
         double loop_start = 0, loop_end = 0;
         bool loop = false;
         std::uint64_t length = 0;  // samples per pass
@@ -427,6 +430,93 @@ struct LiveSession::Impl {
         return std::max<std::int64_t>(0, rtt - in);
     }
 
+    // What was asked to be played, in song seconds whatever the speed.
+    struct Plan {
+        std::string audio_path;    // "" for notes or clicks only (drills)
+        std::shared_ptr<const std::vector<float>> recording;
+        std::vector<audio::SynthNote> backing, part;
+        double length = 0, loop_start = 0, loop_end = 0;
+        bool loop = false, click = false, count_in = false, with_sound = false;
+        bool keep = true;          // false: what is played isn't wanted, e.g. a metronome left on for an hour
+        double bpm = 0, beat_offset = 0, rate = 1;
+        int beats_per_bar = 0;
+        std::vector<Shared::Expect> expected;
+        json tag;                  // the client's label for this jam, echoed in session_take
+    } plan;
+
+    static bool rate_ok(double rate) { return rate >= 0.5 && rate <= 1.25; }
+
+    // The last recording asked for stays in memory. `prepare` reads it before it is played.
+    struct { std::string path; std::filesystem::file_time_type changed; std::shared_future<std::shared_ptr<const std::vector<float>>> sound; } loaded;
+    auto recording(const std::string& path) {
+        std::error_code none;
+        const auto changed = std::filesystem::last_write_time(path, none);
+        if (!loaded.sound.valid() || loaded.path != path || loaded.changed != changed) {
+            loaded.sound = {};
+            loaded.path = path, loaded.changed = changed;
+            loaded.sound = std::async(std::launch::async, [this, path]() -> std::shared_ptr<const std::vector<float>> {
+                return std::make_shared<const std::vector<float>>(load(path, std::uint32_t(sr)));
+            }).share();
+        }
+        return loaded.sound;
+    }
+
+    audio::JamParams params_of(const Plan& p) const {
+        const auto frames = [&](double song_sec) { return std::uint64_t(song_sec / p.rate * sr); };
+        audio::JamParams jp;
+        jp.recording = p.recording, jp.backing = p.backing, jp.part = p.part;
+        for (auto* notes : {&jp.backing, &jp.part})
+            for (auto& n : *notes) n.start_sec /= p.rate, n.duration_sec /= p.rate;
+        jp.loop_start = frames(p.loop_start), jp.loop_end = frames(p.loop_end), jp.loop = p.loop;
+        jp.rate = p.rate, jp.click = p.click, jp.bpm = p.bpm * p.rate;
+        jp.beat_offset_sec = p.beat_offset / p.rate, jp.beats_per_bar = p.beats_per_bar;
+        return jp;
+    }
+
+    // Plays from the beginning of the region, after the count-in.
+    void begin(audio::JamParams jp) {
+        eng.stop_jam();
+        finish_recording("stopped");  // a jam restarted without stopping still hands in its take
+        const double count_in = plan.count_in && jp.bpm > 0 ? (jp.beats_per_bar ? jp.beats_per_bar : 4) * 60.0 / jp.bpm : 0.0;  // one bar of clicks
+        jp.start_sample = std::int64_t(eng.clock() + std::uint64_t((0.1 + count_in) * sr));
+        jp.start_sample = eng.start_jam(jp);
+        record(jp);
+    }
+
+    // From here on what is heard belongs to this jam.
+    void record(const audio::JamParams& jp) {
+        {
+            std::lock_guard lk(shared.mu);
+            shared.guide = {.notes = plan.expected, .start_sample = jp.start_sample, .loop_start = jp.loop_start,
+                            .len = jp.loop_end - jp.loop_start, .loop = jp.loop, .rate = jp.rate};
+            shared.guide_changed = true;
+        }
+        rec.active = true;
+        rec.cal = calibration();
+        rec.start_sample = jp.start_sample;
+        rec.from = jp.from;
+        rec.loop_start = double(jp.loop_start) / sr * jp.rate;
+        rec.loop_end = double(jp.loop_end) / sr * jp.rate;
+        rec.rate = jp.rate;
+        rec.loop = jp.loop;
+        rec.length = jp.loop_end - jp.loop_start;
+        rec.bpm = plan.bpm;
+        rec.audio_path = plan.audio_path;
+        rec.tag = plan.tag;
+        rec.keep = plan.keep;
+        rec.id = new_id();
+        if (plan.with_sound) {
+            rec.sound = std::make_unique<WavWriter>(takes_dir / (rec.id + ".wav"), std::uint32_t(sr));
+            if (!rec.sound->ok()) {
+                rec.active = false, rec.sound.reset(), eng.stop_jam();
+                throw std::runtime_error("the recording can't be written to " + takes_dir.string());
+            }
+            std::lock_guard lk(shared.mu);
+            shared.sound_next = std::uint64_t(jp.start_sample + std::int64_t(jp.from) + (rec.cal.state == "done" ? rec.cal.round_trip_samples : 0));
+            shared.sound.clear(), shared.sound_on = true;
+        }
+    }
+
     // Sends the takes of the jam that just ended, on the song timeline (see session_take.hpp).
     void finish_recording(const char* reason) {
         if (!rec.active) return;
@@ -448,13 +538,19 @@ struct LiveSession::Impl {
         // Takes are timed in played samples, then moved onto the song's timeline.
         const auto loop_start_samples = std::int64_t(rec.loop_start / rec.rate * sr);
         auto timeline = [&](std::int64_t comp) {
-            return session::Timeline{.sample_rate = std::uint32_t(sr), .origin = std::int64_t(rec.start_sample) + comp,
+            return session::Timeline{.sample_rate = std::uint32_t(sr), .origin = rec.start_sample + comp,
                                      .loop_start = double(loop_start_samples) / sr};
         };
         std::string kind, key;
         {
             std::lock_guard lk(shared.mu);
             kind = shared.instrument, key = shared.key;
+        }
+        if (rec.from) {  // what was played before it belongs to the take before
+            const auto first = rec.start_sample + std::int64_t(rec.from);
+            std::erase_if(rec.midi, [&](const auto& m) { return (m.status & 0xF0) == 0x90 && std::int64_t(m.sample) < first + midi_comp; });
+            std::erase_if(rec.frames, [&](const auto& f) { return std::int64_t(f.sample) < first + rtt; });
+            std::erase_if(rec.chords, [&](const auto& c) { return std::int64_t(c.sample_index) < first + rtt; });
         }
         json takes = json::object();
         if (!rec.midi.empty()) {
@@ -470,16 +566,17 @@ struct LiveSession::Impl {
         if (!heard.notes.empty() || !heard.chords.empty()) takes["audio"] = std::move(heard);
         // Song seconds since the region started, and per pass.
         const double played = (double(eng.clock()) - double(rec.start_sample)) / sr * rec.rate;
-        const double len = double(rec.length) / sr * rec.rate;
+        const double len = double(rec.length) / sr * rec.rate, from = double(rec.from) / sr * rec.rate;
         const auto& id = rec.id;
         const std::string msg = json{{"type", "session_take"},
                           {"take_id", id},
-                          {"reason", reason},  // stopped | finished
+                          {"reason", reason},  // stopped | finished | speed: it goes on at another
                           {"tag", rec.tag},
                           {"instrument", {{"kind", kind}, {"key", key}}},
-                          {"passes", played <= 0 ? 0 : rec.loop ? int(std::ceil(played / len)) : 1},
+                          {"passes", played <= from ? 0 : rec.loop ? int(std::ceil(played / len)) : 1},
                           {"jam", {{"audio_path", rec.audio_path}, {"loop_start_sec", rec.loop_start},
                                    {"loop_end_sec", rec.loop_end}, {"loop", rec.loop}, {"playback_rate", rec.rate},
+                                   {"start_sec", rec.loop_start + from},  // it was played from here on
                                    // continuous song time (across loop passes) when playback stopped
                                    {"end_sec", rec.loop_start + (rec.loop ? played : std::min(played, len))}}},
                           {"compensation_ms", {{"mic", double(rtt) * 1000 / sr}, {"midi", double(midi_comp) * 1000 / sr}}},
@@ -488,7 +585,7 @@ struct LiveSession::Impl {
                           {"takes", takes}}
                          .dump();
         // A jam nobody labelled has nowhere to be stored.
-        if (!rec.tag.is_null() && played > 0 && !(takes.empty() && sound.is_null())) box.add(id, msg);
+        if (!rec.tag.is_null() && played > from && !(takes.empty() && sound.is_null())) box.add(id, msg);
         send(msg);
         rec.midi.clear();
         rec.frames.clear();
@@ -533,101 +630,93 @@ struct LiveSession::Impl {
                 shared.inst_changed = true;
                 reply(true, "");
             } else if (action == "start_jam") {
-                // At a rate other than 1, audio_path is the song already stretched to it (f0craft-api
-                // POST /stretch); region, bpm and duration stay in song units and are converted here.
-                const double rate = params.value("playback_rate", 1.0);
-                if (!(rate >= 0.5 && rate <= 1.25)) return reply(false, "playback_rate must be 0.5 to 1.25");
-                audio::JamParams jp;
-                jp.rate = rate;
-                const auto path = params.value("audio_path", std::string());
-                std::size_t frames = 0;
-                // Or notes for the built-in synth, [midi, start_sec, duration_sec, velocity] in song seconds:
-                // any rate without stretching. "backing" is played like the recording, "part" like part_path.
-                // With audio_path too, the recording is the backing.
+                Plan p;
+                p.rate = params.value("playback_rate", 1.0);
+                if (!rate_ok(p.rate)) return reply(false, "playback_rate must be 0.5 to 1.25");
+                p.audio_path = params.value("audio_path", std::string());
+                // Notes for the built-in synth, [midi, start_sec, duration_sec, velocity] in song seconds.
+                // "backing" is played like the recording, "part" has its own volume (set_mix). With
+                // audio_path too, the recording is the backing.
                 const json synth = params.value("synth", json(nullptr));
                 const auto notes = [&](const char* which) {
                     std::vector<audio::SynthNote> out;
                     for (const auto& n : synth.value(which, json::array())) {
-                        const audio::SynthNote s{n.at(0).get<double>(), n.at(1).get<double>() / rate, n.at(2).get<double>() / rate, n.at(3).get<int>()};
+                        const audio::SynthNote s{n.at(0).get<double>(), n.at(1).get<double>(), n.at(2).get<double>(), n.at(3).get<int>()};
                         if (!(s.midi >= 0 && s.midi <= 128 && s.start_sec >= 0 && s.duration_sec >= 0 && s.start_sec + s.duration_sec <= 3600 && s.velocity >= 0 && s.velocity <= 127))
                             throw std::runtime_error("a synth note is out of range");
+                        p.length = std::max(p.length, s.start_sec + s.duration_sec + audio::kSynthTail * p.rate);
                         out.push_back(s);
                     }
                     return out;
                 };
+                const double d = params.value("duration_sec", 0.0);
+                if (!(d >= 0 && d <= 3600)) return reply(false, "duration_sec is up to 3600");
                 if (!synth.is_null()) {
-                    const double d = params.value("duration_sec", 0.0);
-                    if (!(d >= 0 && d / rate <= 3600)) return reply(false, "duration_sec is up to 3600");
-                    jp.stereo = path.empty() ? audio::render_notes(notes("backing"), std::uint32_t(sr), std::size_t(d / rate * sr)) : load(path, std::uint32_t(sr));
-                    jp.part = audio::render_notes(notes("part"), std::uint32_t(sr));
-                    frames = std::max(jp.stereo.size(), jp.part.size()) / 2;
-                } else if (!path.empty()) {
-                    jp.stereo = load(path, std::uint32_t(sr));
-                    frames = jp.stereo.size() / 2;
-                } else {  // click track only, e.g. a drill: silence of the given length
-                    const double d = params.value("duration_sec", 0.0);
-                    if (!(d > 0 && d <= 3600)) return reply(false, "give audio_path, or duration_sec up to 3600");
-                    frames = std::size_t(d / rate * sr);
+                    if (p.audio_path.empty()) p.backing = notes("backing");
+                    p.part = notes("part");
                 }
-                const bool with_sound = params.value("record_sound", false);
-                if (with_sound && takes_dir.empty()) return reply(false, "no folder for recordings");
-                // The part by a synth beside the recording, for the crossfader (set_mix); already
-                // stretched to the same rate.
-                if (const auto part = params.value("part_path", std::string()); !part.empty())
-                    jp.part = load(part, std::uint32_t(sr));
-                jp.loop_start = std::uint64_t(std::max(0.0, params.value("loop_start_sec", 0.0)) / rate * sr);
-                const double le = params.value("loop_end_sec", 0.0);
-                jp.loop_end = le > 0 ? std::min<std::uint64_t>(std::uint64_t(le / rate * sr), frames) : frames;
-                if (jp.loop_end <= jp.loop_start) return reply(false, "empty loop");
+                if (!p.audio_path.empty()) {
+                    p.recording = recording(p.audio_path).get();  // throws if it can't be read
+                    p.length = std::max(p.length, double(p.recording->size() / 2) / sr);
+                } else p.length = std::max(p.length, d);  // click track only, e.g. a drill: silence of the given length
+                if (!(p.length > 0)) return reply(false, "give audio_path, or duration_sec up to 3600");
+                p.with_sound = params.value("record_sound", false);
+                if (p.with_sound && takes_dir.empty()) return reply(false, "no folder for recordings");
+                p.loop_start = std::max(0.0, params.value("loop_start_sec", 0.0));
+                p.loop_end = params.value("loop_end_sec", 0.0);
+                p.loop_end = p.loop_end > 0 ? std::min(p.loop_end, p.length) : p.length;
+                p.loop = params.value("loop", false);
                 // count_in: one bar of clicks before the song, with or without the click after it.
-                const bool click = params.value("metronome_enabled", false), lead = params.value("count_in", click);
-                if (click || lead) jp.bpm = params.value("bpm", 0.0) * rate;
-                jp.click = click;
-                jp.loop = params.value("loop", false);
-                jp.beat_offset_sec = params.value("beat_offset_sec", 0.0) / rate;
-                jp.beats_per_bar = params.value("beats_per_bar", 0);
-                if (jp.beats_per_bar < 0 || jp.beats_per_bar > 16) return reply(false, "beats_per_bar must be 1 to 16");
-                const double count_in = lead && jp.bpm > 0 ? (jp.beats_per_bar ? jp.beats_per_bar : 4) * 60.0 / jp.bpm : 0.0;  // one bar of clicks
-                jp.start_sample = eng.clock() + std::uint64_t((0.1 + count_in) * sr);
-                {
-                    // expected: [{start_sec, end_sec, hole, breath: "blow"|"draw", bend}] in song seconds.
-                    Shared::Guide g{.start_sample = jp.start_sample, .loop_start = jp.loop_start,
-                                    .len = jp.loop_end - jp.loop_start, .loop = jp.loop, .rate = rate};
-                    for (const auto& e : params.value("expected", json::array())) {
-                        const int hole = e.at("hole").get<int>();
-                        if (hole < 1 || hole > 10) return reply(false, "expected hole must be 1 to 10");
-                        const auto breath = e.at("breath").get<std::string>() == "draw" ? dsp::Breath::Draw : dsp::Breath::Blow;
-                        g.notes.push_back({e.at("start_sec").get<double>(), e.at("end_sec").get<double>(),
-                                           {.hole = hole, .breath = breath, .bend = e.value("bend", 0), .midi = 0}});
-                    }
-                    std::sort(g.notes.begin(), g.notes.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
-                    std::lock_guard lk(shared.mu);
-                    shared.guide = std::move(g), shared.guide_changed = true;
+                p.click = params.value("metronome_enabled", false), p.count_in = params.value("count_in", p.click);
+                if (p.click || p.count_in) p.bpm = params.value("bpm", 0.0);
+                p.beat_offset = params.value("beat_offset_sec", 0.0);
+                p.beats_per_bar = params.value("beats_per_bar", 0);
+                if (p.beats_per_bar < 0 || p.beats_per_bar > 16) return reply(false, "beats_per_bar must be 1 to 16");
+                // expected: [{start_sec, end_sec, hole, breath: "blow"|"draw", bend}] in song seconds.
+                for (const auto& e : params.value("expected", json::array())) {
+                    const int hole = e.at("hole").get<int>();
+                    if (hole < 1 || hole > 10) return reply(false, "expected hole must be 1 to 10");
+                    const auto breath = e.at("breath").get<std::string>() == "draw" ? dsp::Breath::Draw : dsp::Breath::Blow;
+                    p.expected.push_back({e.at("start_sec").get<double>(), e.at("end_sec").get<double>(),
+                                          {.hole = hole, .breath = breath, .bend = e.value("bend", 0), .midi = 0}});
                 }
-                eng.stop_jam();
-                finish_recording("stopped");  // a jam restarted without stopping still hands in its take
-                rec.active = true;
-                rec.cal = calibration();
-                rec.start_sample = jp.start_sample;
-                rec.loop_start = double(jp.loop_start) / sr * rate;
-                rec.loop_end = double(jp.loop_end) / sr * rate;
-                rec.rate = rate;
-                rec.loop = jp.loop;
-                rec.length = jp.loop_end - jp.loop_start;
-                rec.bpm = jp.bpm / rate;
-                rec.audio_path = path;
-                rec.tag = params.value("tag", json(nullptr));
-                rec.keep = params.value("record", true);
-                rec.id = new_id();
-                if (with_sound) {
-                    rec.sound = std::make_unique<WavWriter>(takes_dir / (rec.id + ".wav"), std::uint32_t(sr));
-                    if (!rec.sound->ok()) return rec.active = false, rec.sound.reset(), reply(false, "the recording can't be written to " + takes_dir.string());
-                    std::lock_guard lk(shared.mu);
-                    shared.sound_next = jp.start_sample + std::uint64_t(rec.cal.state == "done" ? rec.cal.round_trip_samples : 0);
-                    shared.sound.clear(), shared.sound_on = true;
-                }
-                eng.start_jam(std::move(jp));
+                std::sort(p.expected.begin(), p.expected.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
+                p.tag = params.value("tag", json(nullptr));
+                p.keep = params.value("record", true);
+                auto jp = params_of(p);
+                if (jp.loop_end <= jp.loop_start) return reply(false, "empty loop");
+                plan = std::move(p);
+                begin(std::move(jp));
                 reply(true, "");
+            } else if (action == "prepare") {  // a song was opened: its recording is likely to be played
+                recording(params.value("audio_path", std::string()));
+                reply(true, "");
+            } else if (action == "set_speed") {
+                // While it plays, without a gap. What was played so far is a take of its own.
+                const double rate = params.value("playback_rate", 1.0);
+                if (!rate_ok(rate)) return reply(false, "playback_rate must be 0.5 to 1.25");
+                if (!rec.active) return reply(false, "nothing is playing");
+                if (rate == plan.rate) return reply(true, "");
+                plan.rate = rate;
+                // The new speed takes over a moment ahead, which has to be longer than making its first sounds takes.
+                for (double lead = 0.07; lead < 2; lead *= 2) {
+                    const auto at = std::int64_t(eng.clock() + std::uint64_t(lead * sr));
+                    const auto rel = at - rec.start_sample;
+                    if (!rec.loop && rel >= std::int64_t(rec.length)) return reply(false, "the song is at its end");
+                    auto jp = params_of(plan);
+                    if (rel <= 0) {  // still counting in: again, at the new speed
+                        begin(std::move(jp));
+                        return reply(true, "");
+                    }
+                    const double song = double(rec.loop ? std::uint64_t(rel) % rec.length : std::uint64_t(rel)) * rec.rate;
+                    jp.from = std::min(std::uint64_t(song / rate), jp.loop_end - jp.loop_start - 1);
+                    jp.start_sample = at - std::int64_t(jp.from);
+                    if (!eng.change_jam(jp)) continue;
+                    finish_recording("speed");
+                    record(jp);
+                    return reply(true, "");
+                }
+                reply(false, "the computer is too busy to change the speed");
             } else if (action == "set_audio_devices") {
                 // The mic's capture port and the playback device; "" = the first physical one.
                 const auto in = params.value("input", std::string()), out = params.value("output", std::string());
@@ -743,7 +832,7 @@ struct LiveSession::Impl {
         if (rec.active && !rec.loop) {
             const auto c = calibration();
             const auto tail = std::uint64_t((c.state == "done" ? c.round_trip_samples : 0) + std::int64_t(0.4 * sr));
-            if (eng.clock() >= rec.start_sample + rec.length + tail) {
+            if (std::int64_t(eng.clock()) >= rec.start_sample + std::int64_t(rec.length + tail)) {
                 eng.stop_jam();
                 finish_recording("finished");
                 urgent = true;
@@ -851,7 +940,7 @@ struct LiveSession::Impl {
                              {"bursts_detected", cal.detected}, {"bursts_attempted", cal.attempts}, {"error", cal.error},
                              {"reported_ms", double(eng.reported_capture_latency() + eng.reported_playback_latency()) * 1000.0 / sr}}},
             {"stats", {{"buffer_size", eng.buffer_size()}, {"input_drops", eng.input_drops()}, {"midi_drops", eng.midi_drops()},
-                       {"lost_samples", eng.lost_samples()},
+                       {"lost_samples", eng.lost_samples()}, {"late_samples", eng.late_samples()},
                        {"limited_periods", eng.limited_periods()}, {"output_muted", eng.output_muted()}}},
         };
         send(frame.dump());

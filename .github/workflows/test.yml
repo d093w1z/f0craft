@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: {node-version: 24}
-      - run: sudo apt-get update && sudo apt-get install -y g++ pkg-config libaubio-dev libasound2-dev libjack-jackd2-dev ffmpeg rubberband-cli
+      - run: sudo apt-get update && sudo apt-get install -y g++ pkg-config libaubio-dev libasound2-dev libjack-jackd2-dev ffmpeg librubberband-dev
       - run: curl -LsSf https://astral.sh/uv/install.sh | sh && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: ./f0craft test
 
@@ -29,7 +29,7 @@ jobs:
       - run: ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
         working-directory: android
       # The app's own code against a real server.
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg rubberband-cli
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: curl -LsSf https://astral.sh/uv/install.sh | sh && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: uv run pytest -q experiments/16-phone-sync
 

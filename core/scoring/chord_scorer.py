@@ -64,14 +64,14 @@ def _expected(ref: list[Chord], loop: tuple[float, float] | None, end: float) ->
 
 
 def score_chords(ref: Track, take: Track, loop: tuple[float, float] | None = None, end_sec: float | None = None,
-                 tolerance_ms: float | None = None) -> dict:
-    """ref: the track holding the song's chords. end_sec as in scorer.score."""
+                 tolerance_ms: float | None = None, start_sec: float = 0.0) -> dict:
+    """ref: the track holding the song's chords. start_sec and end_sec as in scorer.score."""
     if not ref.chords:
         raise ValueError("this song has no chords to compare with: add them in the chord lane")
     tol = tolerance_ms or TOLERANCE_MS
     played = sorted(take.chords, key=lambda c: c.start_sec)
     end = end_sec if end_sec is not None else max((c.end_sec for c in played), default=0.0)
-    expected = [e for e in _expected(ref.chords, loop, end) if e[3] - e[2] > 0.1]  # not one cut off by Stop
+    expected = [e for e in _expected(ref.chords, loop, end) if e[3] - e[2] > 0.1 and e[2] >= start_sec]  # not one cut off by Stop
 
     notes, timings, right, exact, total, used = [], [], 0.0, 0, 0.0, set()
     before: Chord | None = None

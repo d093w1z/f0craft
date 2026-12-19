@@ -101,11 +101,12 @@ export type UmdsTrack = { notes: unknown[] } & Record<string, unknown>
 export type SessionTake = {
   type: 'session_take'
   take_id: string  // the engine keeps the take, and sends it again on send_takes, until take_saved names it
-  reason: 'stopped' | 'finished'
+  reason: 'stopped' | 'finished' | 'speed'  // speed: the song goes on at another one, as another take
   tag: JamTag | null
   instrument: { kind: InstrumentKind; key: string }
   passes: number
-  jam: { audio_path: string; loop_start_sec: number; loop_end_sec: number; loop: boolean; playback_rate: number; end_sec: number }
+  jam: { audio_path: string; loop_start_sec: number; loop_end_sec: number; loop: boolean; playback_rate: number
+         start_sec?: number; end_sec: number }  // start_sec: where in the region it began
   compensation_ms: { mic: number; midi: number }
   calibrated: boolean
   takes: { midi?: UmdsTrack; audio?: UmdsTrack }

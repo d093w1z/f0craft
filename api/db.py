@@ -175,10 +175,13 @@ def put_document(conn: sqlite3.Connection, doc: UMDSDocument, audio_path: str | 
     return song_id
 
 
-def get_document(conn: sqlite3.Connection, song_id: str) -> UMDSDocument | None:
+def get_document(conn: sqlite3.Connection, song_id: str, contours: bool = True) -> UMDSDocument | None:
     row = conn.execute("SELECT document_payload FROM songs WHERE song_id = ?", (song_id,)).fetchone()
     if not row:
         return None
     tracks = [json.loads(r["umds_payload"]) for r in
               conn.execute("SELECT umds_payload FROM tracks WHERE song_id = ? ORDER BY rowid", (song_id,))]
+    if not contours:
+        for n in (n for t in tracks for n in t["notes"]):
+            n["pitch_contour"] = None
     return UMDSDocument.model_validate({**json.loads(row["document_payload"]), "tracks": tracks}, strict=False)

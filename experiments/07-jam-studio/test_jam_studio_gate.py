@@ -1,7 +1,7 @@
 """Phase 7 exit gate (spec §9, P7): jamming at 0.5x-1.25x, pitch kept, on the song's timeline.
 
-1. Stretched backing keeps pitch within ±5 cents and length within ±1% (core.stretch, on a
-   tone, and here on the tune: the take's notes keep their pitches at every rate).
+1. The engine's stretching keeps pitch and length (engine-rt/tests/jam_stream_test.cpp on a tone,
+   and here on the tune: the take's notes keep their pitches at every rate).
 2. Takes at any rate land in song time within ±5 ms: the same harmonica tune is jammed through
    f0craft-rt at 0.5, 0.75, 1 and 1.25 with its output looped into its mic (jam_probe delay 0),
    after calibrating on that loop. What remains of the onset offset at rate 1 is the pitch
@@ -36,7 +36,6 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "experiments/06-practice-loop"))
 import test_practice_loop_gate as p5  # noqa: E402
 
-from core import stretch  # noqa: E402
 from core.midi_file import tracks_from_midi  # noqa: E402
 from core.schema.umds import Track  # noqa: E402
 from core.scoring.scorer import score  # noqa: E402
@@ -52,8 +51,8 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-async def jam_all(wavs: dict[float, Path], duration: float) -> dict[float, dict]:
-    """Calibrate once on the graph loop, then jam each rate's WAV; return each session_take."""
+async def jam_all(wav: Path, duration: float) -> dict[float, dict]:
+    """Calibrate once on the graph loop, then jam at each rate; return each session_take."""
     import websockets
 
     port = free_port()
@@ -70,7 +69,7 @@ async def jam_all(wavs: dict[float, Path], duration: float) -> dict[float, dict]
                                          and m["calibration"]["state"] in ("done", "failed")))["calibration"]
                 assert cal["state"] == "done", cal
                 await p5.command(ws, "set_instrument", kind="harmonica", key="C")
-                for rate, wav in wavs.items():
+                for rate in RATES:
                     # Plays once and stops itself: the take arrives as reason "finished".
                     await p5.command(ws, "start_jam", audio_path=str(wav), playback_rate=rate)
                     takes[rate] = await p5.next_msg(ws, lambda m: m["type"] == "session_take",
@@ -96,14 +95,7 @@ def measure() -> dict:
         wav, midi, notes = p5.make_song(tmp)
         duration = notes[-1][1] + p5.TAIL_SEC
         (ref,), _ = tracks_from_midi(midi)
-        wavs = {}
-        for rate in RATES:
-            if rate == 1.0:
-                wavs[rate] = wav
-            else:
-                wavs[rate] = tmp / f"tune_{rate}.wav"
-                stretch.stretch(wav, wavs[rate], rate)
-        takes = asyncio.run(jam_all(wavs, duration))
+        takes = asyncio.run(jam_all(wav, duration))
         for rate, t in takes.items():
             audio = t["takes"].get("audio") or {"notes": []}
             offs = onset_offsets_ms(audio, notes)
@@ -137,8 +129,6 @@ def _missing() -> str | None:
         return "build f0craft-rt and jam_probe first (cmake --build build)"
     if not shutil.which("pw-jack") or subprocess.run(["pw-jack", "true"], capture_output=True).returncode:
         return "needs PipeWire with pipewire-jack"
-    if not shutil.which("rubberband") or not shutil.which("ffmpeg"):
-        return "needs the rubberband and ffmpeg command-line tools"
     return None
 
 
