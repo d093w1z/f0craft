@@ -8,7 +8,7 @@ On a computer connected to such a server, the first form runs api/relay.py inste
 Additions to the spec's endpoint table, needed by the practice loop:
 GET /api/v1/songs (library), GET /api/v1/jobs (imports being analysed),
 GET /api/v1/jobs/{id} (audio analysis progress), POST /api/v1/jobs/{id}/cancel, GET /api/v1/songs/{id}/export.mid,
-GET /api/v1/songs/{id}/audio (the recording), GET /api/v1/sync (what a phone compares itself with), GET /api/v1/lessons/{id}, GET /api/v1/hardware/calibration?device_uid=..., and import with
+PATCH and DELETE /api/v1/songs/{id} and /api/v1/sessions/{id} (rename, remove), GET /api/v1/songs/{id}/audio (the recording), GET /api/v1/sync (what a phone compares itself with), GET /api/v1/lessons/{id}, GET /api/v1/hardware/calibration?device_uid=..., and import with
 a song_id form field to attach a MIDI file's tracks to an existing song (e.g. a melody
 reference for an analysed recording). The built interface (ui/dist) is served at /.
 """
@@ -26,7 +26,7 @@ import sqlite3
 import subprocess
 import sys
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -80,6 +80,10 @@ class LessonIn(BaseModel):
     difficulty_level: int | None = Field(None, ge=1, le=5)  # None: the song's level from its progress
 
 
+class TitleIn(BaseModel):
+    title: str = Field(max_length=200)
+
+
 class StretchIn(BaseModel):
     audio_path: str
     rate: float = Field(ge=stretch.RATES[0], le=stretch.RATES[1])
@@ -127,6 +131,12 @@ def guide_file(files: Path, payload: str) -> str:
     return str(path)
 
 
+def file_tag(src: Path) -> str:
+    """Names what was made from a file, as long as the file is the same."""
+    st = src.stat()
+    return hashlib.sha256(f"{src.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+
+
 def stretched_file(files: Path, audio_path: str, rate: float) -> str:
     """The audio at another tempo, pitch kept; made once per file and rate."""
     if rate == 1.0:
@@ -134,9 +144,7 @@ def stretched_file(files: Path, audio_path: str, rate: float) -> str:
     src = Path(audio_path)
     if not src.is_file():
         raise HTTPException(404, f"no audio file at {audio_path}")
-    st = src.stat()
-    tag = hashlib.sha256(f"{src.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
-    path = files / f"stretch_{tag}_{rate:.2f}.wav"
+    path = files / f"stretch_{file_tag(src)}_{rate:.2f}.wav"
     if not path.exists():
         tmp = path.with_suffix(".part")
         try:
@@ -167,6 +175,18 @@ def moved(pitch_class: str, by: int) -> str:
 
 PITCHES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
 PITCHES_AT = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+
+
+@contextmanager
+def whole(c: sqlite3.Connection):
+    """All of it, or nothing."""
+    c.execute("BEGIN")
+    try:
+        yield
+        c.execute("COMMIT")
+    except BaseException:
+        c.execute("ROLLBACK")
+        raise
 
 
 def database(db_path: Path):
@@ -349,6 +369,31 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
             d["tracks"] = [t for t in d["tracks"] if t["role"] != "user_take"]
         return d
 
+    @app.patch("/api/v1/songs/{song_id}")
+    def rename_song(song_id: str, body: TitleIn, c=Depends(conn)):
+        if not (title := body.title.strip()):
+            raise HTTPException(422, "a song needs a name")
+        if not c.execute("UPDATE songs SET title=?, document_payload=json_set(document_payload, '$.metadata.title', ?) WHERE song_id=?",
+                         (title, title, song_id)).rowcount:
+            raise HTTPException(404, "song not found")
+        return {"song_id": song_id, "title": title}
+
+    @app.delete("/api/v1/songs/{song_id}")
+    def remove_song(song_id: str, c=Depends(conn)):
+        """The song, its takes and lessons, and the recording that was imported for it."""
+        row = c.execute("SELECT audio_path FROM songs WHERE song_id=?", (song_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "song not found")
+        with whole(c):
+            db.remove_song(c, song_id)
+        src = Path(row["audio_path"] or "")
+        if row["audio_path"] and src.parent == files and src.is_file() \
+                and not c.execute("SELECT 1 FROM songs WHERE audio_path=?", (row["audio_path"],)).fetchone():
+            tag = file_tag(src)
+            for p in [src, *files.glob(f"stretch_{tag}_*"), files / f"peaks_{tag}.json", files / f"wav_{uuid.UUID(song_id).hex}.wav"]:
+                p.unlink(missing_ok=True)
+        return {"song_id": song_id}
+
     @app.get("/api/v1/sync")
     def sync(c=Depends(conn)):
         """What is here, for a phone to fetch and send what is missing. `revision` changes when the song's parts do."""
@@ -361,6 +406,7 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
                           "recording": bool(r["audio_path"]) and Path(r["audio_path"]).is_file()})
         return {"songs": songs, "takes": [r[0] for r in c.execute("SELECT session_id FROM practice_sessions ORDER BY created_at")],
                 "lessons": [dict(r) for r in c.execute("SELECT lesson_id, song_id FROM lessons ORDER BY created_at")],
+                "removed": [r[0] for r in c.execute("SELECT id FROM removed")],
                 "jobs": active_jobs(c)}
 
     @app.get("/api/v1/songs/{song_id}/export.mid")
@@ -418,8 +464,7 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         src = Path(row["audio_path"] or "")
         if not row["audio_path"] or not src.is_file():
             raise HTTPException(404, "this song has no recording")
-        st = src.stat()
-        path = files / f"peaks_{hashlib.sha256(f'{src.resolve()}|{st.st_size}|{st.st_mtime_ns}'.encode()).hexdigest()[:16]}.json"
+        path = files / f"peaks_{file_tag(src)}.json"
         if not path.exists():
             raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-ac", "1", "-ar", "8000", "-f", "f32le", "-"],
                                  check=True, capture_output=True).stdout
@@ -515,10 +560,27 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
             raise
         return {"session_id": session_id, "user_track_id": take.track_id, "summary": summ, "report": report}
 
+    @app.patch("/api/v1/sessions/{session_id}")
+    def rename_take(session_id: str, body: TitleIn, c=Depends(conn)):
+        """A name for the take; an empty one goes back to its number."""
+        title = body.title.strip() or None
+        if not c.execute("UPDATE practice_sessions SET title=? WHERE session_id=?", (title, session_id)).rowcount:
+            raise HTTPException(404, "session not found")
+        return {"session_id": session_id, "title": title}
+
+    @app.delete("/api/v1/sessions/{session_id}")
+    def remove_take(session_id: str, c=Depends(conn)):
+        if not c.execute("SELECT 1 FROM practice_sessions WHERE session_id=?", (session_id,)).fetchone():
+            raise HTTPException(404, "session not found")
+        with whole(c):
+            db.remove_take(c, session_id)
+        return {"session_id": session_id}
+
     @app.get("/api/v1/sessions")
     def list_sessions(song_id: str, c=Depends(conn)):
         rows = c.execute("SELECT s.session_id, s.reference_track_id, s.mode, s.composite_score, s.note_accuracy,"
-                         " s.timing_error_ms, s.intonation_error_cents, s.created_at,"
+                         " s.timing_error_ms, s.intonation_error_cents, s.created_at, s.title, s.playback_rate,"
+                         " json_extract(s.report_payload, '$.telemetry.instrument.kind') AS instrument,"
                          " (SELECT lesson_id FROM lessons l WHERE l.session_id = s.session_id"
                          "  ORDER BY l.created_at DESC LIMIT 1) AS lesson_id"
                          " FROM practice_sessions s WHERE s.song_id=? ORDER BY s.created_at DESC, s.rowid DESC LIMIT 100",

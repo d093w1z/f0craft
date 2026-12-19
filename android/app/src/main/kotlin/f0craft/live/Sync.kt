@@ -12,7 +12,8 @@ class Elsewhere(val id: String, val title: String)
 
 /**
  * Songs and takes, the same on the phone and the server. Takes never change, so they are only added; a
- * song that was corrected on the desktop is fetched again. Nothing is ever deleted on the other side.
+ * song that was corrected on the desktop is fetched again. Nothing is ever deleted on the other side,
+ * and what was deleted there isn't sent again.
  * [outbox]: recordings to be analysed, each in a folder of its own. [main] runs something on the main thread.
  */
 class Sync(private val songs: Songs, private val takes: Takes, private val lessons: Lessons, private val outbox: File, private val main: (() -> Unit) -> Unit) {
@@ -36,8 +37,9 @@ class Sync(private val songs: Songs, private val takes: Takes, private val lesso
         val there = server.get("/sync")
         val theirs = there.getJSONArray("songs").objects().associateBy { it.getString("song_id") }
         val takesThere = there.getJSONArray("takes").let { a -> List(a.length()) { a.getString(it) } }.toSet()
+        val gone = there.optJSONArray("removed")?.let { a -> List(a.length()) { a.getString(it) } }?.toSet() ?: emptySet()
 
-        for (s in songs.all.toList()) if (s.id !in theirs && s.id !in refused) {
+        for (s in songs.all.toList()) if (s.id !in theirs && s.id !in gone && s.id !in refused) {
             step()
             try { server.import(songs.file(s), "${s.id}.f0c") } catch (e: Refused) { refused += s.id; failed = "${s.title} could not be sent: ${e.message}" }
         }
@@ -47,7 +49,7 @@ class Sync(private val songs: Songs, private val takes: Takes, private val lesso
             catch (e: Refused) { failed = "${f.name} could not be analysed: ${e.message}" }
             f.delete(); f.parentFile!!.delete()
         }
-        for (t in takes.all.toList()) if (t.song.isNotEmpty() && t.score != null && t.id !in takesThere && t.id !in refused) {
+        for (t in takes.all.toList()) if (t.song.isNotEmpty() && t.score != null && t.id !in takesThere && t.id !in gone && t.song !in gone && t.id !in refused) {
             step()
             val body = takes.forServer(t) ?: continue
             try { server.post("/sessions", body) } catch (e: Refused) { if (e.status < 500) refused += t.id }  // it stays on the phone

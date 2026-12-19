@@ -155,6 +155,9 @@ def create_relay(data: Path, server: Connection) -> FastAPI:
                 headers["Content-Type"] = ct
             f.seek(0)
             status, head, body = await run_in_threadpool(ask, request.method, raw, headers, f)
+        if request.method == "DELETE" and status == 200 and path.startswith("songs/"):
+            for p in audio.glob(f"{uuid.UUID(path[6:])}.*"):  # its recording, kept here
+                p.unlink(missing_ok=True)
         return Response(body, status, head)
 
     main.serve_page(app)

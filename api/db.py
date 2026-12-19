@@ -93,6 +93,11 @@ CREATE TABLE IF NOT EXISTS import_jobs (
     created_at TEXT NOT NULL,
     finished_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS removed (  -- songs and takes: a phone that still has one doesn't send it again
+    id TEXT PRIMARY KEY,
+    removed_at TEXT NOT NULL
+);
 """
 
 
@@ -108,10 +113,10 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.executescript(SCHEMA)
-    have = {r[1] for r in conn.execute("PRAGMA table_info(import_jobs)")}
-    for col in ("stage TEXT", "progress REAL"):  # libraries made before import progress existed
-        if col.split()[0] not in have:
-            conn.execute(f"ALTER TABLE import_jobs ADD COLUMN {col}")
+    for table, col in (("import_jobs", "stage TEXT"), ("import_jobs", "progress REAL"),  # libraries made before these existed
+                       ("practice_sessions", "title TEXT")):  # a take's name, if it was given one
+        if col.split()[0] not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
     return conn
 
 
@@ -125,6 +130,28 @@ def put_track(conn: sqlite3.Connection, song_id: str, track: Track) -> None:
          track.model_dump_json(), now()))
 
 
+def remove_take(conn: sqlite3.Connection, session_id: str) -> None:
+    """The take, what was played, and the exercises written for it, but for those that were practised."""
+    s = conn.execute("SELECT song_id, user_track_id FROM practice_sessions WHERE session_id=?", (session_id,)).fetchone()
+    lessons = [r[0] for r in conn.execute("SELECT lesson_id FROM lessons WHERE session_id=?", (session_id,))]
+    conn.execute("DELETE FROM lessons WHERE session_id=?", (session_id,))
+    conn.execute("DELETE FROM practice_sessions WHERE session_id=?", (session_id,))
+    conn.execute("DELETE FROM tracks WHERE song_id=? AND track_id=?", (s["song_id"], s["user_track_id"]))
+    for lesson in lessons:
+        conn.execute("DELETE FROM tracks WHERE song_id=? AND instr(track_id, ?)=1 AND track_id NOT IN"
+                     " (SELECT reference_track_id FROM practice_sessions WHERE song_id=?)",
+                     (s["song_id"], f"drill_{lesson[:8]}", s["song_id"]))
+    conn.execute("INSERT OR REPLACE INTO removed VALUES (?,?)", (session_id, now()))
+
+
+def remove_song(conn: sqlite3.Connection, song_id: str) -> None:
+    """The song with its takes and lessons."""
+    conn.execute("INSERT OR REPLACE INTO removed SELECT session_id, ? FROM practice_sessions WHERE song_id=?", (now(), song_id))
+    for table in ("lessons", "practice_sessions", "tracks", "songs"):  # in this order: each refers to the next
+        conn.execute(f"DELETE FROM {table} WHERE song_id=?", (song_id,))
+    conn.execute("INSERT OR REPLACE INTO removed VALUES (?,?)", (song_id, now()))
+
+
 def put_document(conn: sqlite3.Connection, doc: UMDSDocument, audio_path: str | None) -> str:
     g, m = doc.global_analysis, doc.metadata
     song_id = str(doc.song_id)
@@ -132,6 +159,7 @@ def put_document(conn: sqlite3.Connection, doc: UMDSDocument, audio_path: str | 
     ts = g.time_signature
     conn.execute("BEGIN")
     try:
+        conn.execute("DELETE FROM removed WHERE id=?", (song_id,))  # imported again
         conn.execute(
             "INSERT INTO songs (song_id, title, artist, duration_sec, source_type, audio_path, tuning_a4_hz, bpm,"
             " musical_key, time_signature, document_payload, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",

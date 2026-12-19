@@ -5,12 +5,14 @@ import json
 import wave
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 import mido
 import pytest
 from fastapi.testclient import TestClient
 
+from api import db
 from api.main import create_app
 from core.midi_file import tracks_from_midi
 
@@ -429,3 +431,44 @@ def test_exercises_are_for_the_part_as_it_was_played(tmp_path):
     assert api.get(f"/api/v1/lessons/{r.json()['lesson_id']}").json()["song_id"] == song
     r = api.post("/api/v1/tutor/lesson", json={"session_id": sid, "instrument": "guitar"})
     assert r.status_code == 503 and r.json()["detail"] == "no Ollama"
+
+
+def test_rename_and_remove(client, monkeypatch):
+    api, tmp = client
+    write_midi(tmp / "tune.mid", MELODY)
+    ids = []
+    for _ in range(2):
+        with (tmp / "tune.mid").open("rb") as f:
+            ids.append(api.post("/api/v1/songs/import", files={"file": ("tune.mid", f)}).json()["song_id"])
+    song, other = ids
+    rev = lambda: {s["song_id"]: (s["title"], s["revision"]) for s in api.get("/api/v1/sync").json()["songs"]}
+    was = rev()
+    assert api.patch(f"/api/v1/songs/{song}", json={"title": " "}).status_code == 422
+    assert api.patch(f"/api/v1/songs/{song}", json={"title": " Ode "}).json()["title"] == "Ode"
+    assert api.get(f"/api/v1/songs/{song}").json()["metadata"]["title"] == "Ode"
+    assert rev()[song][0] == "Ode" and rev()[song][1] != was[song][1] and rev()[other] == was[other]  # phones fetch the new name
+
+    body = {"song_id": song, "reference_track_id": "midi_ch1", "user_take": take(MELODY),
+            "telemetry": {"instrument": {"kind": "guitar", "key": "C"}}}
+    a, b = (api.post("/api/v1/sessions", json=body).json()["session_id"] for _ in range(2))
+    lesson = api.post("/api/v1/tutor/lesson", json={"session_id": a, "instrument": "piano", "key": "C"}).json()
+    drill = api.post("/api/v1/sessions", json=body | {"reference_track_id": lesson["drills"][0]["track"]["track_id"]}).json()["session_id"]
+    api.post("/api/v1/tutor/lesson", json={"session_id": a, "instrument": "piano", "key": "C"})  # not practised
+    assert api.patch(f"/api/v1/sessions/{b}", json={"title": "Good one"}).status_code == 200
+    rows = {r["session_id"]: r for r in api.get(f"/api/v1/sessions?song_id={song}").json()}
+    assert (rows[b]["title"], rows[b]["instrument"], rows[b]["playback_rate"], rows[a]["title"]) == ("Good one", "guitar", 1, None)
+    assert api.delete(f"/api/v1/sessions/{a}").status_code == 200 and api.delete(f"/api/v1/sessions/{a}").status_code == 404
+    left = {t["track_id"] for t in api.get(f"/api/v1/songs/{song}").json()["tracks"]}
+    assert left == {"midi_ch1", f"take_{b[:8]}", f"take_{drill[:8]}", lesson["drills"][0]["track"]["track_id"]}
+
+    recording = tmp / "files" / "x.wav"
+    recording.write_bytes(b"x")
+    with closing(db.connect(tmp / "f0craft.sqlite")) as c:
+        c.execute("UPDATE songs SET audio_path=?", (str(recording),))
+    f0c = api.get(f"/api/v1/songs/{song}", params={"takes": False}).content
+    assert api.delete(f"/api/v1/songs/{song}").status_code == 200 and recording.exists()  # the other song uses it
+    assert api.delete(f"/api/v1/songs/{other}").status_code == 200 and not recording.exists()
+    now = api.get("/api/v1/sync").json()
+    assert now["songs"] == now["takes"] == now["lessons"] == [] and set(now["removed"]) == {song, other, a, b, drill}
+    assert api.post("/api/v1/songs/import", files={"file": ("x.f0c", f0c)}).json()["song_id"] == song  # wanted after all
+    assert song not in api.get("/api/v1/sync").json()["removed"]

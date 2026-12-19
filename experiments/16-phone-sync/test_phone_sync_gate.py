@@ -67,8 +67,13 @@ def test_phone_and_desktop_share_songs_and_takes(tmp_path, monkeypatch):
                        "confidence": 1, "source": "usb_midi"} for i, (a, _, p) in enumerate(notes)]}}
         api("POST", "/sessions", take)
 
+        with midi.open("rb") as f:  # removed on the desktop; a phone still has it
+            extra = api("POST", "/songs/import", files={"file": ("Removed.mid", f)})["song_id"]
+        removed = api("GET", f"/songs/{extra}")
+        api("DELETE", f"/songs/{extra}")
+
         env = os.environ | {"F0CRAFT_TEST_SERVER": f"127.0.0.1:{server.port}", "F0CRAFT_TEST_CODE": code.strip(), "F0CRAFT_TEST_WAV": str(wav),
-                            "F0CRAFT_TEST_DESKTOP": json.dumps({"song": song, "take": take["take_id"]})}
+                            "F0CRAFT_TEST_DESKTOP": json.dumps({"song": song, "take": take["take_id"], "removed": removed})}
         gradle = ROOT / "android/gradlew"
         r = subprocess.run([gradle, "--no-daemon", "-q", ":app:testDebugUnitTest", "--tests", "f0craft.live.SyncTest", "--rerun"],
                            cwd=ROOT / "android", env=env, capture_output=True, text=True)

@@ -27,7 +27,7 @@ def fill(data: Path) -> None:
         "metadata": {"title": "One", "duration_sec": 1.0, "source_type": "audio_file", "sample_rate": 48000, "source_uri": str(audio)}}, strict=False)
     with closing(db.connect(data / "f0craft.sqlite")) as c:
         db.put_document(c, doc, str(audio))
-        c.execute("INSERT INTO practice_sessions VALUES ('p1',?,'t','take','jam_sync',1,90,1,0,0,'{}','now')", (SONG,))
+        c.execute("INSERT INTO practice_sessions VALUES ('p1',?,'t','take','jam_sync',1,90,1,0,0,'{}','now',NULL)", (SONG,))
         c.execute("INSERT INTO lessons VALUES ('l1',?,'p1','voice',1,'{}','now')", (SONG,))
         c.execute("INSERT INTO hardware_profiles VALUES ('mic','Mic',48000,256,12.5,'now')")
 

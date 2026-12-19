@@ -131,6 +131,11 @@ class SyncTest {
         b.songs.delete(item); b.removed += item.id
         assertEquals(listOf(item.id), b.run(server).elsewhere.map { it.id }); assertEquals(1, b.songs.all.size)
 
+        // Deleted on the desktop: this phone keeps it, and doesn't bring it back there (the gate counts).
+        val c = Phone()
+        c.songs.show(c.songs.save(desktop.getJSONObject("removed")))
+        assertEquals(null, c.run(server).failed); assertEquals(3, c.songs.all.size)
+
         // A recording shared to the phone is analysed on the server and can then be played without it.
         File(System.getenv("F0CRAFT_TEST_WAV")!!).inputStream().use { a.sync.send("My tune \"live\".wav", it) }
         assertEquals(1, a.sync.waiting().size)
