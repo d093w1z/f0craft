@@ -1,6 +1,6 @@
 # Plan: F0Craft as one desktop application
 
-Draft of 19 December 2026. D0 is built; the rest is a plan.
+Draft of 19 December 2026. D0 and the proof of D1 are built; the rest is a plan.
 
 **Recommendation:** first take the waits out of today's app (D0). Then build a native desktop app on JUCE and Tracktion Engine, one program with no browser and no separate engine (D1 to D7), with a go or no-go decision after a small proof (D1). The web Studio stays usable until the new app does everything it does.
 
@@ -113,6 +113,35 @@ Measured from command to engine, so the 5 ms of the buffer and the sound card's 
 
 **D1. Proof.** A window that opens one imported song from the library, shows all its parts, plays it at any speed, makes sound from a MIDI key and draws your pitch on the roll.
 *Check:* targets met with 10,000 notes at 60 frames a second; the two proofs above; a package built on GitHub starts on a clean Linux. **Then decide: go on, or take the fallback.**
+
+*Built on 19 December 2026, in `desktop/`.* Measured without a sound card: a thread asks for 128 samples every 2.7 ms, as the card would. What the sound card adds comes on top; for the USB headset here, PipeWire reports 32 ms in and out together.
+
+| | Measured | Target |
+|---|---|---|
+| Play until sound, 10 parts with 10,000 notes | 1 to 3 ms | 50 ms |
+| New speed until it is heard, 50 to 125 % | 10 ms, the limit of the measurement; no gap, and what is heard stays within 30 ms of the line | 100 ms |
+| MIDI key until sound | under 1 ms inside the app; not yet tried with a real keyboard | 15 ms |
+| Drawing, 10,000 notes, playing | 99 pictures a second, 1 ms each, 4 ms at worst; on a virtual screen | 60 a second |
+| Open 10,000 notes, or the largest song in the library | 63 ms, 142 ms | 200 ms |
+| Paste, undo 1,000 notes | 2 ms, 3 ms | 50 ms |
+| One block of 10 parts | 0.2 ms, 0.5 ms at worst, of 2.7 ms | |
+| A note into the microphone until its pitch is known | at most 21 ms | |
+
+**Note details:** confidence, source, algorithm, cents and pitch curves survive copy, split, undo, and saving and reading back.
+
+**The sound callback does not pass our rule.** Clang's RealtimeSanitizer finds 131 places, all in Tracktion or JUCE; our own microphone callback has none.
+
+- *Locks:* in every block: its lists of devices, the cache it reads recordings from, the simple synth. They are held briefly, and no block came late in these tests, but a lock can make one late when the computer is busy.
+- *Memory:* playing a recording, changing its speed, and silence ask for none. Starting notes does, about four times a note: 660 times in 3 s of ten parts. So do Play and opening a song.
+- *Files:* recordings are read through a cache filled by another thread.
+
+Removing all of this would mean rewriting the core of Tracktion. The suggested exception: Tracktion and JUCE may do this; our own code in the callback may not; and D5's two hours without drop-outs stays the condition. f0craft-rt keeps the rule unchanged.
+
+**Changed in Tracktion:** it stretches with RubberBand's finer engine, as f0craft-rt does, and one line that Clang can't compile.
+
+**Package:** one 72 MB AppImage, built on Ubuntu 24.04. It starts on a Debian 13 that has none of our libraries, only what every desktop brings. Rehearsed on this computer in containers; `.github/workflows/desktop.yml` does the same on GitHub once it is pushed.
+
+**Not proven here:** the build on GitHub itself, how it sounds, a real keyboard, Wayland and screen scaling, and the long run without drop-outs.
 
 **D2. Projects.** New empty project, audio and MIDI tracks, drag in files, transport, loop, undo, autosave, open the existing library.
 *Check:* the program is killed while editing and loses at most the last 10 seconds.
