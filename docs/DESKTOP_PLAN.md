@@ -1,0 +1,151 @@
+# Plan: F0Craft as one desktop application
+
+Draft of 19 December 2026. Nothing here is built unless it says so.
+
+**Recommendation:** first take the waits out of today's app (D0). Then build a native desktop app on JUCE and Tracktion Engine, one program with no browser and no separate engine (D1 to D7), with a go or no-go decision after a small proof (D1). The web Studio stays usable until the new app does everything it does.
+
+## 1. Why it feels slow
+
+Measured on the development computer. The waits come from preparing whole files before the first sound, not from drawing and hardly from the connection to the engine.
+
+| What you do | Time today | Why |
+|---|---|---|
+| First Play at a new speed, 3:05 song at 75 % | **30 s** (35 s at 50 %) | The whole song is remade at that speed before anything plays. Kept on disk afterwards |
+| First Play after correcting a note | 2 to 4 s (removed on 19 December 2026) | The part was made into a sound file first. The engine now plays the notes itself |
+| Play, with count-in at 100 BPM | 2.4 s | One bar of clicks, on by default |
+| Open a song | 0.5 to 1 s | 3 to 9 MB are sent, about 80 % of it pitch curves |
+| Save a correction | 0.3 to 0.4 s, then the song loads again | The same |
+| Play a key on a MIDI keyboard | **no sound at all** | There are no instruments |
+| Drawing while scrolling or playing | 60 frames a second | Not a problem |
+| Click on Play until the engine has the command | 11 ms | Not a problem |
+| A key pressed until it is on the screen | 13 to 14 ms | Not a problem |
+| A note sung until it is on the screen | 37 to 42 ms | Mostly hearing enough of the note to name it |
+| Sound out and back in through the USB headset | 43 ms | Mostly the headset. The engine's own buffer is 5.3 ms |
+
+The time stretcher that takes 30 s for a whole file needs 0.3 ms for each 5.3 ms of sound when run while playing: about 6 % of one processor core, and 0.7 ms at worst. So **speed can change while the music plays**, as it does in a DAW.
+
+A rewrite alone would therefore not cure the slowness; the first stage should. The reason for a native app is the rest of what a DAW does: instruments, plugins, recording, clips and a mixer all sit in the audio engine, and a browser tab is a poor front for them.
+
+## 2. What a DAW user expects
+
+| Expected | Today | Stage |
+|---|---|---|
+| Change speed while playing | No | D0 |
+| One application, one icon, one window | Engine, server and browser tab | D1 |
+| New empty project | No, only import | D2 |
+| Several tracks seen together | One part at a time | D2 |
+| Drag in audio and MIDI files | Yes, but each becomes a new song | D2 |
+| Undo for everything, autosave, recovery after a crash | Undo for the notes of one part | D2 |
+| Clips: move, split, trim, duplicate, loop | No | D3 |
+| Right-click menus | **None anywhere** | D0 for notes and songs, D3 everywhere |
+| Copy, cut, paste, duplicate, select all | Only Alt-drag | D3 |
+| Draw, resize and quantize notes, velocity | Draw, move, resize and snap; no quantize, no velocity lane | D3 |
+| Shortcuts that can be changed | Fixed | D3 |
+| Separate a recording and turn it into MIDI | At import, whole song only | D4, also for a selected stretch |
+| Export a part of it | One part or all, whole length, MIDI only | D0 for a stretch as MIDI; D4 for any tracks as MIDI, audio, score or tab |
+| Play instruments from a keyboard | No | D5, a simple one in D1 |
+| Volume, pan, mute, solo, effects | One crossfader | D5 |
+| Plugins (VST3, LV2) | No | D5 |
+| Record audio and MIDI to a track | Takes are kept as notes for scoring | D5 |
+| Automation, tempo changes | No | D5 |
+| Practise with feedback, takes, coach, tab | **Yes; this is what F0Craft adds** | D6 |
+
+F0Craft won't match the breadth of FL Studio or Ableton Live, which large teams have built over decades. It should match them in response and dependability, and in the actions above. Its reason to exist is the last row: load any tune, get notes or a tab for your instrument, play it, and see how you did.
+
+## 3. Latency targets
+
+Each stage is tested against these. A stage that misses one is not finished.
+
+| Action | Target |
+|---|---|
+| Play until sound, count-in off | under 150 ms in D0, under 50 ms from D1 |
+| New speed until it is heard | under 100 ms |
+| MIDI key until sound, wired audio at 128 samples | under 15 ms |
+| Any click or drag until it is drawn | under 33 ms |
+| Open a song or project | under 200 ms |
+| Undo, paste or move 1,000 notes | under 50 ms |
+| Sound drop-outs in two hours, buffer of 256 | none |
+
+Bluetooth and some USB headsets add delay that no program can remove. The app should show the measured delay and say so.
+
+## 4. The technology
+
+| Choice | For | Against | Verdict |
+|---|---|---|---|
+| Keep the web app and remove the waits | Least work | Still three pieces; every DAW function would be built in our engine, then again in the browser | First step, not the end |
+| Our engine and web page in a desktop shell (Electron or Tauri) | One icon, keeps the interface | Still no clips, plugins, mixer or recording. Tauri's web view on Linux has known graphics problems; Electron is large but predictable | Fallback if D1 fails |
+| **JUCE 9 and Tracktion Engine** | Tracks, clips, tempo, live stretching, plugin hosting, recording, automation, undo and export exist already; C++20 like our engine; Linux, Windows and macOS | A new interface has to be written, as Tracktion brings none; on Linux JUCE runs through X11 | **Recommended** |
+| JUCE with our own engine grown into a DAW | Full control | We would write what Tracktion already has | No |
+
+**Licences:** Tracktion Engine is GPLv3 and JUCE 9 is AGPLv3, or either commercially. Both fit our AGPL-3.0-or-later. The VST3 kit is MIT since 2025.
+
+**It can be done:** MAGDA, an open-source DAW by one developer on Tracktion Engine, went from 0.1 to 0.20 during 2026. Users also report trouble with plugin scanning on Windows, so that risk is real.
+
+### How it fits together
+
+- **One program:** window, audio, project and our own C++ parts (pitch and chord trackers, harmonica logic) linked in. No sockets between them.
+- **Analysis and scoring stay in Python, as a helper started only when needed:** separating voices, notes from audio, scoring a take, the coach. The large models (about 7 GB) are downloaded on request. A crash in the helper can't stop the music.
+- **The library stays:** the same SQLite file and song format, so songs, takes and server sync carry on. A project refers to songs in it.
+- **The Android app stays** as it is and shares the C++ parts.
+- **The rules stay:** no allocation, locks, files or Python in the audio callback; times from the sample clock; every analysed note keeps its confidence, source and algorithm.
+
+Two things D1 has to prove, because Tracktion wasn't made for them:
+
+- our note details (confidence, source, algorithm, cents) survive copy, split, undo and saving when attached to its notes;
+- its audio callback passes our no-allocation, no-lock rule. Where it doesn't, the exception is written down and you decide.
+
+## 5. Stages
+
+Each ends with a check; the next one starts only when it passes.
+
+**D0. No more waiting in today's app.** Stretch while playing, on a worker thread that keeps ahead of the audio callback. Send songs without pitch curves where they aren't needed. A right-click menu for notes and songs. Export of the selected stretch as MIDI.
+*Check:* the D0 targets of section 3, with the 3:05 song at 50 to 125 %. The stretching code is C++ and can be tried again in D1 beside Tracktion's own.
+
+**D1. Proof.** A window that opens one imported song from the library, shows all its parts, plays it at any speed, makes sound from a MIDI key and draws your pitch on the roll.
+*Check:* targets met with 10,000 notes at 60 frames a second; the two proofs above; a package built on GitHub starts on a clean Linux. **Then decide: go on, or take the fallback.**
+
+**D2. Projects.** New empty project, audio and MIDI tracks, drag in files, transport, loop, undo, autosave, open the existing library.
+*Check:* the program is killed while editing and loses at most the last 10 seconds.
+
+**D3. Arrange and edit.** Clips, piano roll, clipboard, quantize, velocities, right-click menus everywhere, changeable shortcuts.
+*Check:* a list of 30 everyday actions, each possible by menu and by key.
+
+**D4. Import and export.** Right-click a clip: "Separate into parts" or "Turn into MIDI", for the whole clip or the selected stretch. Export any stretch and any tracks as MIDI, WAV, FLAC, MusicXML or tab.
+*Check:* 8 bars of 2 tracks exported in each format and opened in another program, starting on the right beat.
+
+**D5. Sound.** Instruments, mixer, effects, plugins, recording, automation.
+*Check:* a plugin that crashes during the scan doesn't take the app with it; a recorded take lies within 2 ms of the beat after calibration; two hours without drop-outs.
+
+**D6. Practise.** Everything the web Studio has: live notes, scoring, takes, coach, tab, hiding unsure notes. Then phases P18 to P21 of [TAB_PLAN.md](TAB_PLAN.md).
+*Check:* the same take gets the same score in both apps.
+
+**D7. Release.** AppImage and Windows installer; macOS if someone can test it. The web Studio is retired; the server stays for sync.
+*Check:* installed, and the first note heard, on a clean computer without a terminal.
+
+Practising comes late because the web app already has it and stays usable. If you miss it in the new app sooner, D6 can come before D5.
+
+## 6. Risks
+
+| Risk | What we do |
+|---|---|
+| The new interface is by far the largest piece; the 4,300 lines of web interface can't be reused | D1 shows the real pace before we commit |
+| Two apps to keep up for a while | After D1 the web Studio gets repairs only |
+| Plugins crash | Scan in a separate process; keep a block list |
+| Screen scaling and Wayland on Linux | Tried in D1 on this computer |
+| It becomes a weak DAW instead of a strong practice app | Import, notes and export come before effects and plugins |
+
+## 7. To decide
+
+1. **Right-click on a note:** a menu, as in most programs, or delete, as in FL Studio. Suggested: a menu, with an "as in FL Studio" setting.
+2. **Windows:** from D1, or at D7. Suggested: build it from D1, test it properly at D7.
+3. **Plugins in the first release:** suggested no; built-in instruments first.
+
+## Sources
+
+- Tracktion Engine: https://github.com/Tracktion/tracktion_engine/
+- JUCE and its licence: https://github.com/juce-framework/JUCE, https://forum.juce.com/t/juce-9-is-available-now/69175
+- MAGDA: https://www.kvraudio.com/forum/viewtopic.php?p=9226385
+- VST3 licence: https://librearts.org/2025/11/steinberg-relicenses-vst3-and-asio/
+- Tauri graphics on Linux: https://v2.tauri.app/develop/debug/linux-graphics/
+- FL Studio piano roll: https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/pianoroll_menu.htm
+- Ableton Live, separating and converting to MIDI: https://www.ableton.com/en/live-manual/12/stem-separation/, https://www.ableton.com/en/manual/converting-audio-to-midi/
