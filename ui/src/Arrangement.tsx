@@ -51,12 +51,15 @@ const SOURCE: Record<string, string> = { chordino_nnls: 'Chordino', f0craft_chro
   human_edit: 'you', basic_pitch_icassp_2022: 'Basic Pitch', f0craft_novelty_sections: 'novelty analysis' }
 const sourceName = (s: string) => SOURCE[s] ?? s
 
-export default function Arrangement({ songId, part, partLabel, readOnly, bpm, beats, duration, instrument, hasAudio,
+export default function Arrangement({ songId, part, partLabel, readOnly, editing, setEditing, playing, bpm, beats, duration, instrument, hasAudio,
                                       loop, setLoop, latest, playheadKind, marks, toolbar, onSaved }: {
   songId: string
   part: PartTrack
   partLabel: string
   readOnly: boolean        // a drill: shown, not edited
+  editing: boolean         // else practising: nothing here changes by a click, and the tools for it are away
+  setEditing: (e: boolean) => void
+  playing: boolean
   bpm: number | null
   beats: Beat[]            // the song's detected beats, if any: bars are drawn where they fell
   duration: number
@@ -70,6 +73,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
   toolbar: ReactNode       // the part picker, from the studio
   onSaved: () => void
 }) {
+  const locked = readOnly || !editing
   const draftKey = `f0craft.draft.${songId}.${part.track_id}`
   const base = useMemo(() => sig(pick(part)), [part])  // what the part is, as saved
   const [draft, setDraft] = useState<Draft>(() => keptDraft(draftKey, base) ?? pick(part))
@@ -216,6 +220,8 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
   const setSection = (id: string, patch: Partial<Section>) =>
     change({ ...draft, sections: draft.sections.map((s) => (s.section_id === id ? { ...s, ...patch, ...EDITED } : s)) }, 'Rename section')
   const choose = (ids: string[], primary = ids[ids.length - 1]) => { setPicked(ids); setSel(primary ? { kind: 'note', id: primary } : null) }
+
+  useEffect(() => { if (locked) choose([]) }, [locked])
 
   // --- drawing ---------------------------------------------------------------------------------
   useEffect(() => {
@@ -634,6 +640,11 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
       return
     }
     setGhost(null)
+    if (locked) {  // practising: a click on a section loops it
+      const s = py >= secTop && py < chordTop ? spanAt(draft.sections, px) : undefined
+      if (s) setLoop({ from: s.start_sec, to: s.end_sec })
+      return
+    }
     if (tab && py >= tabTop) return choose([])
     if (py >= topH) {
       const n = noteAt(px, py)
@@ -649,7 +660,6 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
       }
       const group = picked.includes(n.note_id) ? picked : [n.note_id]
       choose(group, n.note_id)
-      if (readOnly) return
       const resize = px > X(n.start_sec + n.duration_sec) - 6
       let origs = draft.notes.filter((m) => group.includes(m.note_id))
       let what = group.length > 1 ? `Move ${group.length} notes` : 'Move note'
@@ -664,8 +674,6 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
       drag.current = { id, mode: resize ? 'resize' : 'move', x: px, y: py, origs: resize ? origs.filter((m) => m.note_id === id) : origs,
                        before: draft, what: resize ? 'Change length' : what, from: group, clicked: n.note_id }
       canvas.current!.setPointerCapture(e.pointerId)
-    } else if (!lanes) {
-      choose([])
     } else if (py >= chordTop) {
       const c = spanAt(draft.chords, px)
       setPicked([]); setSel(c ? { kind: 'chord', id: c.chord_id } : null)
@@ -695,9 +703,10 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     const d = drag.current
     const hover = !d && py >= topH && px > HEAD ? noteAt(px, py) : undefined
     if (canvas.current) canvas.current.style.cursor = d ? 'grabbing' : py < RULER + wave && px > HEAD ? (loopEdge(px) !== null ? 'ew-resize' : 'text')
-      : hover && !readOnly ? (px > X(hover.start_sec + hover.duration_sec) - 6 ? 'ew-resize' : e.altKey ? 'copy' : 'grab') : 'default'
+      : locked ? (lanes && px > HEAD && py >= secTop && py < chordTop && spanAt(draft.sections, px) ? 'pointer' : 'default')
+      : hover ? (px > X(hover.start_sec + hover.duration_sec) - 6 ? 'ew-resize' : e.altKey ? 'copy' : 'grab') : 'default'
     if (!d) {
-      const g = !readOnly && py >= topH && px > HEAD && !hover && !(tab && py >= tabTop) ? { t: snap(T(px), e.altKey), p: hi - Math.floor((py - topH + view.y) / ROW) } : null
+      const g = !locked && py >= topH && px > HEAD && !hover && !(tab && py >= tabTop) ? { t: snap(T(px), e.altKey), p: hi - Math.floor((py - topH + view.y) / ROW) } : null
       if (g?.t !== ghost?.t || g?.p !== ghost?.p) setGhost(g && g.p >= lo && g.p <= hi ? g : null)
       return
     }
@@ -741,7 +750,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
   }
 
   const onDoubleClick = (e: React.MouseEvent) => {
-    if (readOnly) return
+    if (locked) return
     const { px, py } = where(e)
     if (px < HEAD || py < RULER + wave || (tab && py >= tabTop)) return
     const t = snap(T(px), e.altKey)
@@ -773,7 +782,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
   }
 
   const remove = () => {
-    if (!sel || readOnly) return
+    if (!sel || locked) return
     const gone = new Set([sel.id, ...picked])
     const what = sel.kind === 'note' ? (gone.size > 1 ? `Remove ${gone.size} notes` : 'Remove note') : `Remove ${sel.kind}`
     change({ notes: draft.notes.filter((n) => !gone.has(n.note_id)), chords: draft.chords.filter((c) => c.chord_id !== sel.id),
@@ -782,13 +791,14 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
   }
   const onKeyDown = (e: React.KeyboardEvent) => {
     const mod = e.ctrlKey || e.metaKey
+    if (mod && locked) return
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) fwd(); else back(); return }
     if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); fwd(); return }
     if (e.key === '+' || e.key === '=') { zoomAt(1.5); return }
     if (e.key === '-') { zoomAt(1 / 1.5); return }
     if (e.key.toLowerCase() === 'z' && !mod) { fit(); return }
     if (e.key === 'Escape') { choose([]); return }
-    if (!sel || readOnly) return
+    if (!sel || locked) return
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); remove(); return }
     const ids = sel.kind === 'note' ? new Set([sel.id, ...picked]) : new Set<string>()
     if (!ids.size) return
@@ -841,11 +851,11 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     { label: 'Zoom in', keys: '+', run: () => zoomAt(1.5) },
     { label: 'Zoom out', keys: '−', run: () => zoomAt(1 / 1.5) },
     { label: follow ? 'Stop following the playhead' : 'Follow the playhead', run: () => { setFollow(!follow); setFollowLost(false) } },
-    { label: `Undo${undo.length ? `: ${undo[undo.length - 1].what}` : ''}`, keys: 'Ctrl+Z', run: back, off: readOnly || !undo.length },
-    { label: `Redo${redo.length ? `: ${redo[redo.length - 1].what}` : ''}`, keys: 'Ctrl+Shift+Z', run: fwd, off: readOnly || !redo.length },
-    { label: 'Save changes', run: save, off: readOnly || !undo.length },
-    { label: 'Discard changes', run: () => { setDraft(pick(part)); setUndo([]); setRedo([]); choose([]) }, off: readOnly || !undo.length },
-    ...['Auto', 'Beat', '1/8', '1/16', 'Off'].map((k) => ({ label: `Snap: ${k}`, run: () => setSnapName(k), off: snapName === k })),
+    { label: `Undo${undo.length ? `: ${undo[undo.length - 1].what}` : ''}`, keys: 'Ctrl+Z', run: back, off: locked || !undo.length },
+    { label: `Redo${redo.length ? `: ${redo[redo.length - 1].what}` : ''}`, keys: 'Ctrl+Shift+Z', run: fwd, off: locked || !redo.length },
+    { label: 'Save changes', run: save, off: locked || !undo.length },
+    { label: 'Discard changes', run: () => { setDraft(pick(part)); setUndo([]); setRedo([]); choose([]) }, off: locked || !undo.length },
+    ...['Auto', 'Beat', '1/8', '1/16', 'Off'].map((k) => ({ label: `Snap: ${k}`, run: () => setSnapName(k), off: locked || snapName === k })),
   ])
   const checked = part.provenance === 'human_verified'
   const selected = sel?.kind === 'note' ? draft.notes.find((n) => n.note_id === sel.id)
@@ -856,10 +866,17 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     <div className="arrangement">
       <div className="toolbar" role="toolbar" aria-label="Arrangement">
         {toolbar}
+        {!readOnly && <div className="seg" role="group" aria-label="What you are doing">
+          <button className={`tool${editing ? '' : ' on'}`} aria-pressed={!editing} title="Play along: a click changes nothing (E)"
+            onClick={() => setEditing(false)}>Practise</button>
+          <button className={`tool${editing ? ' on' : ''}`} aria-pressed={editing} title={dirty ? 'There are changes you have not saved (E)' : 'Correct notes, chords and sections (E)'}
+            onClick={() => setEditing(true)}>Edit{dirty && !editing ? ' (unsaved)' : ''}</button>
+        </div>}
+        {locked && <Legend marks={marks} playing={playing} sections={lanes > 0 && draft.sections.length > 0} loop={loop.to > 0} drill={readOnly} />}
         <span className="spacer" />
-        <label className="inline" title="Where notes and the loop land. Hold Alt to place freely.">Snap<select value={snapName} onChange={(e) => setSnapName(e.target.value)}>
+        {!locked && <label className="inline" title="Where notes and the loop land. Hold Alt to place freely.">Snap<select value={snapName} onChange={(e) => setSnapName(e.target.value)}>
           {Object.keys(SNAPS).map((k) => <option key={k} value={k}>{k === 'Auto' ? `Auto (${['', 'beat', '1/8', '', '1/16'][div]})` : k}</option>)}
-        </select></label>
+        </select></label>}
         <div className="seg" role="group" aria-label="Zoom">
           <button className="tool" onClick={() => zoomAt(1 / 1.5)} aria-label="Zoom out" title="Zoom out (−)">−</button>
           <button className="tool" onClick={() => zoomAt(1.5)} aria-label="Zoom in" title="Zoom in (+, or Ctrl+wheel)">+</button>
@@ -869,21 +886,20 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
           title="Keep the playhead in view">Follow</button>
         {tab > 0 && <button className={`tool${tabNames ? ' on' : ''}`} aria-pressed={tabNames} onClick={() => { setTabNames(!tabNames); localStorage.setItem('f0craft.tabNames', tabNames ? '0' : '1') }}
           title={instrument.kind === 'harmonica' ? 'Holes on the notes instead of their names: − is draw, each \' a half-step bend' : 'String:fret on the notes instead of their names'}>Tab on notes</button>}
-        {!readOnly && <>
+        {!locked && <>
           <div className="seg" role="group" aria-label="History">
             <button className="tool" disabled={!edits} onClick={back} title="Undo (Ctrl+Z)">Undo</button>
             <button className="tool" disabled={!redo.length} onClick={fwd} title="Redo (Ctrl+Shift+Z)">Redo</button>
           </div>
-          <span className="save-state" role="status">{edits ? 'Unsaved, kept in this browser' : ''}</span>
-          <button className="tool" disabled={!edits} onClick={() => { setDraft(pick(part)); setUndo([]); setRedo([]); choose([]) }}>Discard</button>
-          <button className="primary small" onClick={save} disabled={!edits && checked}>
+          <button className="primary small" onClick={save} disabled={!edits && checked}
+            title={edits ? 'Not saved yet, but kept in this browser' : checked ? 'You have checked or corrected this part' : 'Say that the notes are right as they are'}>
             {edits ? 'Save changes' : checked ? 'Checked' : 'Mark as checked'}</button>
         </>}
       </div>
-      <div className="arr-body">
+      <div className={`arr-body${locked ? ' practising' : ''}`}>
         <div className="arr-stage">
           <div ref={scroller} className="arr-scroll" tabIndex={0} onKeyDown={onKeyDown} onScroll={onScroll} onWheel={onWheel}
-               aria-label="Arrangement timeline. Drag on the ruler to set a loop, click it to play from there. Double-click a lane to add a note, chord or section; drag notes to move them, their right edge to resize. Shift-click or drag a box to select several notes, Alt-drag to copy them. Arrow keys nudge, Delete removes, Ctrl+Z undoes, plus and minus zoom, Z fits the song.">
+               aria-label={`Arrangement timeline. Drag on the ruler to set a loop, click it to play from there. ${locked ? '' : 'Double-click a lane to add a note, chord or section; drag notes to move them, their right edge to resize. Shift-click or drag a box to select several notes, Alt-drag to copy them. Arrow keys nudge, Delete removes, Ctrl+Z undoes. '}Plus and minus zoom, Z fits the song.`}>
             <div style={{ width: contentW, height: contentH }}>
               <canvas ref={canvas} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
                       onDoubleClick={onDoubleClick} onPointerLeave={() => setGhost(null)} />
@@ -894,18 +910,26 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
           {followLost && !follow && <button className="tool follow-back" onClick={() => { setFollow(true); setFollowLost(false) }}>
             Follow is off: back to the playhead</button>}
         </div>
-        <Inspector sel={sel} picked={picked.length} item={selected} part={part} draft={draft} readOnly={readOnly} marks={marks} status={status}
+        {!locked && <Inspector sel={sel} picked={picked.length} item={selected} part={part} draft={draft} marks={marks} status={status}
           undo={undo} redo={redo} backN={backN} fwdN={fwdN}
           setNote={setNote} setChord={setChord} setSection={setSection} remove={remove}
-          loopTo={(a, b) => setLoop({ from: a, to: b })} />
+          loopTo={(a, b) => setLoop({ from: a, to: b })} />}
       </div>
     </div>
   )
 }
 
+// Beside the part while practising: how to choose what to play, what the colours of your playing
+// mean while it runs, and what the marks of the chosen take mean afterwards.
+function Legend({ marks, playing, sections, loop, drill }: { marks: Map<string, Mark> | null; playing: boolean; sections: boolean; loop: boolean; drill: boolean }) {
+  if (playing) return <p className="legend">Your playing: <i><span className="hit" /> right</i> <i><span className="octave" /> another octave</i> <i><span className="other" /> another note</i></p>
+  if (marks) return <p className="legend">Your take: <i><span className="hit" /> on time</i> <i><span className="early" /> early</i> <i><span className="late" /> late</i> <i><span className="missed" /> missed</i></p>
+  return drill || loop ? null : <p className="legend">Drag along the bar numbers{sections ? ', or click a section,' : ''} to loop it</p>
+}
+
 // The selected note, chord or section, with every field the analysis gave it; else the part.
-function Inspector({ sel, picked, item, part, draft, readOnly, marks, status, undo, redo, backN, fwdN, setNote, setChord, setSection, remove, loopTo }: {
-  sel: Sel; picked: number; item: Note | Chord | Section | undefined; part: PartTrack; draft: Draft; readOnly: boolean; marks: Map<string, Mark> | null
+function Inspector({ sel, picked, item, part, draft, marks, status, undo, redo, backN, fwdN, setNote, setChord, setSection, remove, loopTo }: {
+  sel: Sel; picked: number; item: Note | Chord | Section | undefined; part: PartTrack; draft: Draft; marks: Map<string, Mark> | null
   undo: Step[]; redo: Step[]; backN: (k: number) => void; fwdN: (k: number) => void
   status: string; setNote: (id: string, p: Partial<Note>) => void; setChord: (id: string, p: Partial<Chord>) => void
   setSection: (id: string, p: Partial<Section>) => void; remove: () => void; loopTo: (a: number, b: number) => void
@@ -931,13 +955,13 @@ function Inspector({ sel, picked, item, part, draft, readOnly, marks, status, un
       {m && <p className={`mark ${m}`}>In the selected take: {m === 'hit' ? 'played on time' : m === 'missed' ? 'missed' : `played ${m}`}</p>}
       <div className="fields">
         <label>Pitch<span className="stepper">
-          <button className="tool" disabled={readOnly} onClick={() => setNote(n.note_id, { pitch_midi: n.pitch_midi - 1 })} aria-label="Down a semitone">−</button>
+          <button className="tool" onClick={() => setNote(n.note_id, { pitch_midi: n.pitch_midi - 1 })} aria-label="Down a semitone">−</button>
           <output>{noteName(n.pitch_midi)}</output>
-          <button className="tool" disabled={readOnly} onClick={() => setNote(n.note_id, { pitch_midi: n.pitch_midi + 1 })} aria-label="Up a semitone">+</button>
+          <button className="tool" onClick={() => setNote(n.note_id, { pitch_midi: n.pitch_midi + 1 })} aria-label="Up a semitone">+</button>
         </span></label>
-        <NumField label="Start (s)" value={n.start_sec} disabled={readOnly} onSet={(v) => setNote(n.note_id, { start_sec: Math.max(0, v) })} />
-        <NumField label="Length (s)" value={n.duration_sec} disabled={readOnly} onSet={(v) => setNote(n.note_id, { duration_sec: Math.max(0.01, v) })} />
-        {n.velocity != null && <NumField label="Velocity" value={n.velocity} step={1} disabled={readOnly}
+        <NumField label="Start (s)" value={n.start_sec} onSet={(v) => setNote(n.note_id, { start_sec: Math.max(0, v) })} />
+        <NumField label="Length (s)" value={n.duration_sec} onSet={(v) => setNote(n.note_id, { duration_sec: Math.max(0.01, v) })} />
+        {n.velocity != null && <NumField label="Velocity" value={n.velocity} step={1}
           onSet={(v) => setNote(n.note_id, { velocity: Math.round(Math.min(127, Math.max(1, v))) })} />}
       </div>
       {n.cents_offset ? <p className="muted">Sung or played {Math.abs(n.cents_offset).toFixed(0)} cents {n.cents_offset > 0 ? 'sharp' : 'flat'} of {noteName(n.pitch_midi)}.</p> : null}
@@ -954,14 +978,14 @@ function Inspector({ sel, picked, item, part, draft, readOnly, marks, status, un
       <h3>Chord {c.symbol}</h3>
       <p className="muted">{sure(c.confidence, c.source)}</p>
       <form className="fields" onSubmit={(e) => { e.preventDefault(); apply(symbol) }}>
-        <label>Symbol<input value={symbol} disabled={readOnly} onChange={(e) => setSymbol(e.target.value)} placeholder="G, Am7, D/F#" /></label>
-        <button className="tool" disabled={readOnly || symbol.trim() === c.symbol}>Set</button>
+        <label>Symbol<input value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="G, Am7, D/F#" /></label>
+        <button className="tool" disabled={symbol.trim() === c.symbol}>Set</button>
       </form>
       {err && <p className="error">{err}</p>}
       {!!c.alternatives?.length && <div className="alts">
         <p className="muted">The analysis also considered</p>
         {c.alternatives.map((a) => (
-          <button key={a.symbol} className="tool alt" disabled={readOnly} onClick={() => apply(a.symbol)}>
+          <button key={a.symbol} className="tool alt" onClick={() => apply(a.symbol)}>
             <b>{a.symbol}</b> <Meter v={a.confidence} /> {Math.round(100 * a.confidence)}%</button>))}
       </div>}
       <p className="muted">{clock(c.start_sec)} to {clock(c.end_sec)}</p>
@@ -972,7 +996,7 @@ function Inspector({ sel, picked, item, part, draft, readOnly, marks, status, un
       <h3>Section</h3>
       <p className="muted">{sure(s.confidence, s.source)}</p>
       <div className="fields">
-        <label>Name<input defaultValue={s.label} key={s.section_id + s.label} disabled={readOnly}
+        <label>Name<input defaultValue={s.label} key={s.section_id + s.label}
           onBlur={(e) => e.target.value !== s.label && setSection(s.section_id, { label: e.target.value })}
           onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} /></label>
       </div>
@@ -983,18 +1007,16 @@ function Inspector({ sel, picked, item, part, draft, readOnly, marks, status, un
     const conf = draft.notes.length ? draft.notes.reduce((a, n) => a + n.confidence, 0) / draft.notes.length : 0
     const weak = draft.chords.filter((c) => c.source !== 'human_edit' && c.confidence < 0.4).length
     body = <>
-      <h3>{readOnly ? 'Drill' : 'This part'}</h3>
-      <p className="muted">{readOnly ? 'Written by the coach for your instrument. Play it from the transport.'
-        : part.provenance === 'human_verified' ? 'Checked by you.' : `Found by ${part.algorithm ?? 'analysis'}, not checked yet.`}</p>
+      <h3>This part</h3>
+      <p className="muted">{part.provenance === 'human_verified' ? 'Checked by you.' : `Found by ${part.algorithm ?? 'analysis'}, not checked yet.`}</p>
       <dl className="facts">
         <div><dt>Notes</dt><dd>{draft.notes.length}</dd></div>
-        {!readOnly && <div><dt>Average note confidence</dt><dd>{Math.round(100 * conf)}%</dd></div>}
-        {!readOnly && <div><dt>Chords</dt><dd>{draft.chords.length}{weak ? <span className="muted">, {weak} uncertain</span> : null}</dd></div>}
-        {!readOnly && <div><dt>Sections</dt><dd>{draft.sections.length}</dd></div>}
+        <div><dt>Average note confidence</dt><dd>{Math.round(100 * conf)}%</dd></div>
+        <div><dt>Chords</dt><dd>{draft.chords.length}{weak ? <span className="muted">, {weak} uncertain</span> : null}</dd></div>
+        <div><dt>Sections</dt><dd>{draft.sections.length}</dd></div>
       </dl>
       {marks && <p className="legend"><i><span className="hit" /> on time</i> <i><span className="early" /> early</i> <i><span className="late" /> late</i> <i><span className="missed" /> missed</i></p>}
-      <p className="legend">Your playing: <i><span className="hit" /> the right note</i> <i><span className="octave" /> right, in another octave</i> <i><span className="other" /> another note</i></p>
-      {!readOnly && <ul className="keys">
+      <ul className="keys">
         <li><kbd>Space</kbd> play or stop</li>
         <li>Drag the ruler to loop a stretch</li>
         <li>Double-click a lane to add</li>
@@ -1002,8 +1024,8 @@ function Inspector({ sel, picked, item, part, draft, readOnly, marks, status, un
         <li><kbd>Del</kbd> remove, <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo</li>
         <li><kbd>Shift</kbd>-click or drag a box to select, <kbd>Alt</kbd>-drag to copy</li>
         <li><kbd>Z</kbd> fit the song, <kbd>Ctrl</kbd>+wheel zoom</li>
-      </ul>}
-      {!readOnly && (undo.length > 0 || redo.length > 0) && <div className="history">
+      </ul>
+      {(undo.length > 0 || redo.length > 0) && <div className="history">
         <h3>History</h3>
         <ol>
           <li><button className={`tool${undo.length ? '' : ' on'}`} onClick={() => backN(undo.length)}>As saved</button></li>
@@ -1017,7 +1039,7 @@ function Inspector({ sel, picked, item, part, draft, readOnly, marks, status, un
   return (
     <aside className={`inspector${sel || status.startsWith('Not saved') ? '' : ' unused'}`} aria-label="Inspector">
       {body}
-      {sel && !readOnly && <button className="tool danger" onClick={remove}>Remove</button>}
+      {sel && <button className="tool danger" onClick={remove}>Remove</button>}
       {status && <p className={status.startsWith('Not saved') ? 'error' : 'muted'} role="status">{status}</p>}
     </aside>
   )
@@ -1025,9 +1047,9 @@ function Inspector({ sel, picked, item, part, draft, readOnly, marks, status, un
 
 const Meter = ({ v }: { v: number }) => <span className="meter" aria-hidden="true"><span style={{ width: `${Math.round(100 * v)}%` }} /></span>
 
-function NumField({ label, value, onSet, disabled, step = 0.01 }: { label: string; value: number; onSet: (v: number) => void; disabled: boolean; step?: number }) {
+function NumField({ label, value, onSet, step = 0.01 }: { label: string; value: number; onSet: (v: number) => void; step?: number }) {
   return (
-    <label>{label}<input type="number" step={step} defaultValue={+value.toFixed(3)} key={value} disabled={disabled}
+    <label>{label}<input type="number" step={step} defaultValue={+value.toFixed(3)} key={value}
       onBlur={(e) => { const v = +e.target.value; if (Number.isFinite(v) && v !== +value.toFixed(3)) onSet(v) }}
       onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} /></label>
   )

@@ -91,6 +91,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const [dockOpen, setDockOpen] = useState(true)
   const [browserOpen, setBrowserOpen] = useState(true)
   const [dropping, setDropping] = useState(false)  // a file is dragged over the studio
+  const [edit, setEdit] = useState(false)  // correcting the part, not practising it
   const [find, setFind] = useState('')
   const [editing, setEditing] = useState<Editing | null>(null)  // the song or take being renamed or removed
   const fileInput = useRef<HTMLInputElement>(null)
@@ -332,8 +333,10 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
       const el = e.target as HTMLElement
       if (e.key === 'Tab') pointed.current = false
       const control = el.closest('button, select, summary, input[type=file]')
-      if (control && pointed.current && e.code === 'Space') (control as HTMLElement).blur()  // else letting go of the key presses it
-      else if (control) return
+      if (control && e.code === 'Space') {
+        if (!pointed.current) return
+        (control as HTMLElement).blur()  // else letting go of the key presses it
+      } else if (control?.matches('select')) return  // letters choose in it
       if (el.closest('input:not([type=file]), textarea, dialog, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return
       if (e.code === 'Space') {
         e.preventDefault()
@@ -341,6 +344,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
         if (k.playing) k.stop()
         else if (!k.blocked) k.play()
       } else if (e.key.toLowerCase() === 'l' && !keys.current.playing) setRepeat((r) => !r)
+      else if (e.key.toLowerCase() === 'e') setEdit((x) => !x)
     }
     const onPointer = () => { pointed.current = true }
     window.addEventListener('keydown', onKey)
@@ -455,6 +459,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
 
   useCommands('studio', () => hidden ? [] : [
     { label: playing ? 'Stop' : 'Play', keys: 'Space', run: () => (playing ? stop() : play()), off: !playing && !!blocked },
+    { label: edit ? 'Practise this part' : 'Edit this part', keys: 'E', run: () => setEdit(!edit), off: !song || !!drill },
     { label: 'Pause', run: pause, off: !playing || !!drill || !!loop.to },
     { label: 'Back a bar', run: () => jump(-1), off: !song || !!drill || !!loop.to },
     { label: 'Forward a bar', run: () => jump(1), off: !song || !!drill || !!loop.to },
@@ -493,7 +498,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
         {!message && preparing && <button className="tool" onClick={() => { prep.current?.abort(); setPreparing('') }}>Cancel</button>}</p>}
       {instrument.kind === 'chords' && shown && !message && !preparing && (drill || !shown.chords.length) && <p className="banner">
         {drill ? 'This drill is single notes: choose a single-note instrument to play it.'
-          : 'This song has no chords to score you against. Double-click the Chords lane to add them.'}</p>}
+          : 'This song has no chords to score you against. Press Edit, then double-click the Chords lane to add them.'}</p>}
       {drill && <DrillSheet drill={drill} latest={latest} />}
 
       <div className={`studio-main${browserOpen ? '' : ' browser-closed'}`}>
@@ -568,7 +573,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
               setOpenImport('')
             }} />
           ) : song && shown ? (
-            <Arrangement key={`${song.song_id}/${shown.track_id}`} songId={song.song_id} part={shown} readOnly={!!drill} partLabel={drill ? drill.title : partName(shown)}
+            <Arrangement key={`${song.song_id}/${shown.track_id}`} songId={song.song_id} part={shown} readOnly={!!drill} editing={edit} setEditing={setEdit} playing={playing} partLabel={drill ? drill.title : partName(shown)}
               bpm={drill ? drill.tempo_bpm : song.bpm} beats={drill ? [] : lanes?.beats ?? []}
               duration={drill ? 0 : doc?.metadata.duration_sec ?? 0} instrument={instrument} hasAudio={!drill && !!song.audio_path}
               loop={drill ? { from: 0, to: 0 } : loop} setLoop={drill ? () => {} : setLoop} latest={latest}

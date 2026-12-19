@@ -122,7 +122,8 @@ the sensitivity to 0 % and goes on.
 **Step 1, small repairs: done on 19 December 2026.** Worst first 1 to 6 and 8, the wrong text in Setup, tab on the notes, larger
 transport. While playing, the lower panel folds away and the tab lane stays in view: 19 rows and the tab at 1280x720 and 1024x768.
 Pause and a bar back or forward end the take that was being played; under two seconds it isn't kept. The tables above say how it was before.
-**Step 2, Practise and Edit (7):** practising shows transport, roll, tab and your playing; Edit adds the tools and the inspector.
+**Step 2, Practise and Edit (7): done on 19 December 2026.** Practising shows transport, roll, tab and your playing, and a click
+changes nothing but the loop; Edit (or E) adds the tools and the inspector.
 **Step 3:** hiding unsure notes, then P18 to P20 with the ideas above.
 
 **Done when** at 1280x720 and 1024x768 a harmonica player sees at least twelve rows and the tab while playing; Space plays or stops

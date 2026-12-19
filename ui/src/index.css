@@ -313,6 +313,8 @@ canvas { display: block; }
 .toolbar select { max-width: 340px; }
 .part-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: none; }
 .arr-body { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 260px; min-height: 0; }
+.arr-body.practising { grid-template-columns: minmax(0, 1fr); }
+.toolbar .legend { margin-left: 8px; }
 .arr-stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .arr-scroll { position: absolute; inset: 0; overflow: auto; background: var(--surface-lane); scrollbar-color: var(--border-subtle) var(--surface-lane); }
 .arr-scroll:focus { outline: none; }
@@ -345,7 +347,6 @@ canvas { display: block; }
 .history .tool.on { border-color: var(--accent-select); }
 .history .undone .tool { color: var(--text-muted); font-style: italic; }
 .follow-back { position: absolute; right: 14px; bottom: 14px; background: var(--surface-raised); }
-.save-state { color: var(--text-muted); }
 
 /* Dock */
 .dock { flex: none; background: var(--surface-panel); border-top: 1px solid var(--border-subtle); min-height: 0; }

@@ -437,9 +437,9 @@ export default function App() {
 }
 
 const SHORTCUTS: [string, string][] = [
-  ['Ctrl K', 'every command, by name'], ['Space', 'play or stop'], ['L', 'loop on or off'], ['Alt 1, 2, 3', 'Live, Studio, Setup'],
+  ['Ctrl K', 'every command, by name'], ['Space', 'play or stop'], ['L', 'loop on or off'], ['E', 'practise or edit'], ['Alt 1, 2, 3', 'Live, Studio, Setup'],
   ['Z', 'fit the song'], ['+ −, Ctrl wheel', 'zoom'], ['Shift wheel', 'scroll along the song'], ['Ctrl Z, Ctrl Shift Z', 'undo, redo'],
-  ['Delete', 'remove the selection'], ['Arrows', 'nudge notes; Shift for an octave'], ['Shift click, drag a box', 'select several notes'],
+  ['Delete', 'while editing: remove the selection'], ['Arrows', 'nudge notes; Shift for an octave'], ['Shift click, drag a box', 'select several notes'],
   ['Alt drag', 'copy notes, or place without snapping'], ['Double-click a lane', 'add a note, chord or section'],
   ['Double-click a number', 'reset it'], ['Esc', 'clear the selection'],
 ]
