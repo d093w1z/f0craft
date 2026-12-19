@@ -29,6 +29,19 @@ Then, in the folder where you want F0Craft:
 The first start downloads and builds for a few minutes. Then the browser opens at
 <http://127.0.0.1:8000>. Press Ctrl+C in the terminal to stop.
 
+## Desktop app
+
+The same Studio, Live and Setup in a window of its own, without a browser. It's new: the browser version stays.
+Do the steps above first, as the desktop app uses the same library and analysis. Build it once, which can take
+a good while and about 2 GB of disk:
+
+    sudo pacman -S --needed cmake ninja libxrandr libxinerama libxcursor libxi   # Arch
+    sudo apt install cmake ninja-build libsqlite3-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev \
+      libxcursor-dev libxi-dev libfreetype-dev libfontconfig1-dev                # Ubuntu
+
+    cmake -S desktop -B build-desktop -G Ninja && ninja -C build-desktop
+    build-desktop/f0craft-desktop
+
 ## First song
 
 1. Open **Studio** at the top and press **Add the demo song**.
@@ -173,7 +186,7 @@ and is sent later.
   exit criteria. [Phases 11 to 17](docs/ANDROID_AND_NEXT_PHASES.md): the plan ahead, with the Android app.
 - [Publishing a version](docs/RELEASING.md): the app and the server's image.
 - `engine-rt/` is the live audio engine (C++), `core/` analysis, scoring and tutor, `api/` the library
-  and server, `ui/` the interface, `android/` the phone app.
+  and server, `ui/` the interface, `android/` the phone app, `desktop/` the desktop app.
 - `experiments/` has a check for each phase's exit criteria, with a README each. They need
   more: a sound font, PipeWire, public recordings. Run one with `.venv/bin/python -m pytest -rs experiments/02-harmonica-pitch`.
 

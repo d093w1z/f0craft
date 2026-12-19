@@ -1,6 +1,6 @@
 # Plan: F0Craft as one desktop application
 
-Draft of 19 December 2026. D0 and the proof of D1 are built; the rest is a plan.
+Draft of 19 December 2026. D0, the proof of D1 and the web app's interface (D6, brought forward) are built; the rest is a plan.
 
 **Recommendation:** first take the waits out of today's app (D0). Then build a native desktop app on JUCE and Tracktion Engine, one program with no browser and no separate engine (D1 to D7), with a go or no-go decision after a small proof (D1). The web Studio stays usable until the new app does everything it does.
 
@@ -143,6 +143,21 @@ Removing all of this would mean rewriting the core of Tracktion. The suggested e
 
 **Not proven here:** the build on GitHub itself, how it sounds, a real keyboard, Wayland and screen scaling, and the long run without drop-outs.
 
+**The web app's interface, brought forward from D6.** The desktop app now has the web app's Studio, Live and Setup, with the same layout, names, colours and keys, so there is one app to learn and D2 to D5 grow out of it.
+
+*Built on 19 December 2026.* How it fits together for now:
+
+- **Sound** comes from our own engine (`engine-rt`), linked into the program, so the rule for the sound callback holds without an exception. Tracktion is used only by the proof until D2 needs its tracks and clips. Playing sounds from a MIDI key, which the proof could do, waits for that too; the web app has no such sounds either.
+- **The library** is read straight from its file. Importing, scoring, saving and the coach go through the Python server, which the app starts if none is running and stops again with itself.
+- **The package** therefore opens, plays and follows songs by itself, but needs the server for the rest. Bringing Python along belongs to D7.
+
+| | Measured | Target |
+|---|---|---|
+| Open a song of five parts and 777 notes | 160 to 195 ms | 200 ms |
+| Drawing while playing | 99 pictures a second, 2 to 3 ms each, on a virtual screen | 60 a second |
+
+*Open:* how it sounds, a real MIDI keyboard, and D6's check, the same take scored the same in both apps. Both ask the same server for the score.
+
 **D2. Projects.** New empty project, audio and MIDI tracks, drag in files, transport, loop, undo, autosave, open the existing library.
 *Check:* the program is killed while editing and loses at most the last 10 seconds.
 
@@ -155,13 +170,11 @@ Removing all of this would mean rewriting the core of Tracktion. The suggested e
 **D5. Sound.** Instruments, mixer, effects, plugins, recording, automation.
 *Check:* a plugin that crashes during the scan doesn't take the app with it; a recorded take lies within 2 ms of the beat after calibration; two hours without drop-outs.
 
-**D6. Practise.** Everything the web Studio has: live notes, scoring, takes, coach, tab, hiding unsure notes. Then phases P18 to P21 of [TAB_PLAN.md](TAB_PLAN.md).
+**D6. Practise.** What the web Studio has is built, see above. Left: phases P18 to P21 of [TAB_PLAN.md](TAB_PLAN.md).
 *Check:* the same take gets the same score in both apps.
 
 **D7. Release.** AppImage and Windows installer; macOS if someone can test it. The web Studio is retired; the server stays for sync.
 *Check:* installed, and the first note heard, on a clean computer without a terminal.
-
-Practising comes late because the web app already has it and stays usable. If you miss it in the new app sooner, D6 can come before D5.
 
 ## 6. Risks
 
