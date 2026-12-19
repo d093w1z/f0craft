@@ -17,6 +17,10 @@ export function heardNow(t: Telemetry | null, input: 'midi' | 'audio'): number[]
   return a?.pitched && a.settled !== false && a.midi_float !== null ? [a.midi_float] : []
 }
 
+/** Without the notes the analysis was less sure of than [least]; what you corrected stays. */
+export const surer = <N extends { confidence: number; source: string }>(notes: N[], least: number) =>
+  least ? notes.filter((n) => n.source === 'human_edit' || n.confidence >= least) : notes
+
 export const dueAt = (notes: Due[], t: number) =>
   notes.filter((n) => n.start_sec - SLACK <= t && t <= n.start_sec + n.duration_sec + SLACK).map((n) => n.pitch_midi)
 

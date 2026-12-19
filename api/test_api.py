@@ -472,3 +472,19 @@ def test_rename_and_remove(client, monkeypatch):
     assert now["songs"] == now["takes"] == now["lessons"] == [] and set(now["removed"]) == {song, other, a, b, drill}
     assert api.post("/api/v1/songs/import", files={"file": ("x.f0c", f0c)}).json()["song_id"] == song  # wanted after all
     assert song not in api.get("/api/v1/sync").json()["removed"]
+
+
+def test_hidden_notes_are_not_expected(client):
+    """A transcribed part whose two least sure notes were hidden while it was played."""
+    api, tmp = client
+    write_midi(tmp / "m.mid", MELODY)
+    with (tmp / "m.mid").open("rb") as f:
+        song = api.post("/api/v1/songs/import", files={"file": ("m.mid", f)}).json()["song_id"]
+    notes = api.get(f"/api/v1/songs/{song}").json()["tracks"][0]["notes"]
+    for n, sure in zip(notes, (0.9, 0.2, 0.8, 0.3, 0.2)):
+        n |= {"confidence": sure, "source": "basic_pitch"}
+    notes[4]["source"] = "human_edit"
+    api.patch(f"/api/v1/songs/{song}/tracks/midi_ch1", json={"notes": notes})
+    body = {"song_id": song, "reference_track_id": "midi_ch1", "user_take": take([MELODY[i] for i in (0, 2, 4)])}
+    all_, some = (api.post("/api/v1/sessions", json=body | x).json()["summary"] for x in ({}, {"min_confidence": 0.5}))
+    assert (all_["reference_notes"], all_["missed"], some["reference_notes"], some["missed"]) == (5, 2, 3, 0)

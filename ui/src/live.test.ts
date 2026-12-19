@@ -1,7 +1,7 @@
 // node --test src/live.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { advice, extend, heardNow, judge, noTrail } from './live.ts'
+import { advice, extend, heardNow, judge, noTrail, surer } from './live.ts'
 import type { Telemetry } from './telemetry.ts'
 
 const notes = [{ pitch_midi: 64, start_sec: 1, duration_sec: 0.5 }, { pitch_midi: 67, start_sec: 1.5, duration_sec: 0.5 }]
@@ -30,4 +30,9 @@ test('keys for MIDI, the microphone for the rest', () => {
   assert.deepEqual([heardNow(t, 'midi'), heardNow(t, 'audio'), heardNow(null, 'midi')], [[60], [61.9], []])
   t.audio_input!.settled = false
   assert.deepEqual(heardNow(t, 'audio'), [])
+})
+
+test('unsure notes are left out, corrected ones never', () => {
+  const n = [{ confidence: 0.2, source: 'x' }, { confidence: 0.2, source: 'human_edit' }, { confidence: 0.5, source: 'x' }]
+  assert.deepEqual([surer(n, 0).length, surer(n, 0.5).length, surer(n, 0.6).length], [3, 2, 1])
 })

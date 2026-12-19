@@ -19,7 +19,7 @@ namespace f0craft::net {
 
 namespace {
 
-constexpr std::size_t kMaxMessage = 64 * 1024;
+constexpr std::size_t kMaxMessage = 1024 * 1024;  // start_jam carries the notes to play and to expect: some 30 bytes each
 constexpr std::size_t kMaxHeader = 8 * 1024;
 constexpr std::size_t kMaxBacklog = 64 * 1024 * 1024;  // unsent bytes before a client counts as stalled; a long take is several MB
 

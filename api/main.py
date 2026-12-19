@@ -69,6 +69,7 @@ class SessionIn(BaseModel):
     end_sec: float | None = None  # continuous song time when the jam stopped
     playback_rate: float = 1.0
     transpose: int = Field(0, ge=-72, le=72)  # half steps the part was moved by, when it was played in another key or octave
+    min_confidence: float = Field(0, ge=0, le=1)  # notes of the part less sure than this were hidden, so not played
     played_at: datetime | None = None  # a take made without the server arrives later; None: now
     telemetry: dict | None = None  # engine-side context (latency compensation etc.), kept with the report
 
@@ -154,6 +155,11 @@ def stretched_file(files: Path, audio_path: str, rate: float) -> str:
             raise HTTPException(422, f"could not stretch {src.name}: {e}")
         tmp.rename(path)
     return str(path)
+
+
+def surer(t: Track, least: float) -> Track:
+    """The part without the notes the analysis was less sure of; corrected ones stay."""
+    return t.model_copy(update={"notes": [n for n in t.notes if n.source == "human_edit" or n.confidence >= least]}) if least else t
 
 
 def transposed(t: Track, by: int) -> Track:
@@ -531,12 +537,13 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
                 raise HTTPException(422, str(e))
         else:
             try:
-                ref = transposed(ref, s.transpose)
+                ref = surer(transposed(ref, s.transpose), s.min_confidence)
             except ValueError:
                 raise HTTPException(422, "moved that far, the part has notes that don't exist")
             report = score(ref, take, s.mode, s.instrument, loop, end_sec=s.end_sec)
         report["telemetry"] = s.telemetry
         report["transpose"] = s.transpose
+        report["min_confidence"] = s.min_confidence
         summ = report["summary"]
         into = summ["intonation"]
         cents = None
@@ -626,7 +633,7 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         lesson_id = str(uuid.uuid4())
         try:
             report = json.loads(row["report_payload"])
-            ref = doc.track(row["reference_track_id"])
+            ref = surer(doc.track(row["reference_track_id"]), report.get("min_confidence", 0))
             if by := report.get("transpose", 0):  # exercises are for the part as it was played, over the chords in that key
                 ref = transposed(ref, by)
                 g = doc.global_analysis

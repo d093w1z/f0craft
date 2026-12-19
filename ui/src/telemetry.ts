@@ -68,7 +68,8 @@ export function jamSongTime(j: Jam): number {
 }
 
 // The UI's label for a jam, echoed back in session_take.
-export type JamTag = { kind: 'song'; song_id: string; track_id: string; mode?: 'jam_sync' | 'dtw_practice' }  // mode: how to score it
+export type JamTag = { kind: 'song'; song_id: string; track_id: string; mode?: 'jam_sync' | 'dtw_practice'  // mode: how to score it
+                       min_confidence?: number }  // notes less sure than this were hidden
   | { kind: 'drill'; song_id: string; track_id: string; title: string }
 
 export type Telemetry = {

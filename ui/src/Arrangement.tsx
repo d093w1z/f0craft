@@ -8,7 +8,7 @@ import { api } from './api'
 import { useCommands } from './commands'
 import type { Instrument } from './App'
 import { chordTones, guitarSpot, harpTabFor, noteName, parseChord, prettyChord, profile } from './instrument'
-import { advice, dueAt, extend, heardNow, judge, noTrail, type Right } from './live'
+import { advice, dueAt, extend, heardNow, judge, noTrail, surer, type Right } from './live'
 import { jamSongTime, type Telemetry } from './telemetry'
 import { partColor, partSwatch, theme, useThemeVersion } from './theme'
 
@@ -51,7 +51,7 @@ const SOURCE: Record<string, string> = { chordino_nnls: 'Chordino', f0craft_chro
   human_edit: 'you', basic_pitch_icassp_2022: 'Basic Pitch', f0craft_novelty_sections: 'novelty analysis' }
 const sourceName = (s: string) => SOURCE[s] ?? s
 
-export default function Arrangement({ songId, part, partLabel, readOnly, editing, setEditing, playing, bpm, beats, duration, instrument, hasAudio,
+export default function Arrangement({ songId, part, partLabel, readOnly, editing, setEditing, playing, hide, setHide, bpm, beats, duration, instrument, hasAudio,
                                       loop, setLoop, latest, playheadKind, marks, toolbar, onSaved }: {
   songId: string
   part: PartTrack
@@ -60,6 +60,8 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
   editing: boolean         // else practising: nothing here changes by a click, and the tools for it are away
   setEditing: (e: boolean) => void
   playing: boolean
+  hide: number             // notes less sure than this are hidden: not shown, played or judged
+  setHide: (least: number) => void
   bpm: number | null
   beats: Beat[]            // the song's detected beats, if any: bars are drawn where they fell
   duration: number
@@ -145,7 +147,12 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
   }, [])
 
   // --- geometry --------------------------------------------------------------------------------
-  const pitches = draft.notes.map((n) => n.pitch_midi)
+  const sure = useMemo(() => surer(draft.notes, hide), [draft.notes, hide])
+  const isHidden = (n: Note) => hide > 0 && n.source !== 'human_edit' && n.confidence < hide
+  // The surest note always stays; a score or a MIDI file has nothing to hide.
+  const found = draft.notes.filter((n) => n.source !== 'human_edit').map((n) => n.confidence)
+  const canHide = !readOnly && found.some((c) => c < 0.99)
+  const pitches = (locked ? sure : draft.notes).map((n) => n.pitch_midi)
   const lo = (pitches.length ? Math.min(...pitches) : 60) - 3
   const hi = Math.max(lo + 18, (pitches.length ? Math.max(...pitches) : 72) + 3)
   const wave = peaks ? WAVE : 0
@@ -296,8 +303,9 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
     }
     grid(topH, h)
     ctx.font = noteFont
-    for (const n of draft.notes) {
+    for (const n of locked ? sure : draft.notes) {
       if (!inView(n.start_sec, n.start_sec + n.duration_sec)) continue
+      const hidden = isHidden(n)  // faint while editing
       const x0 = X(n.start_sec), ww = Math.max(4, n.duration_sec * pps - 1), y = Y(n.pitch_midi)
       if (y < topH - ROW || y > h) continue
       const mark = marks?.get(n.note_id)
@@ -305,7 +313,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
       // The part's colour (a note is one row, so all header: THEMING's darker body would fall
       // under 3:1 on the lane); paler where the analysis was less sure. Your own notes are solid
       // with a pale line along the top.
-      ctx.globalAlpha = mark === 'missed' ? 0.3 : edited ? 1 : 0.4 + 0.6 * n.confidence
+      ctx.globalAlpha = hidden ? 0.15 : mark === 'missed' ? 0.3 : edited ? 1 : 0.4 + 0.6 * n.confidence
       ctx.fillStyle = col.note
       round(x0, y + 1, ww, ROW - 2)
       if (edited) { ctx.fillStyle = col.noteTint; ctx.fillRect(x0 + 1, y + 1, Math.max(2, ww - 2), 2) }
@@ -319,7 +327,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
       }
       if (sel?.id === n.note_id || picked.includes(n.note_id)) { ctx.strokeStyle = col.select; ctx.lineWidth = 2; ctx.strokeRect(x0 - 1, y, ww + 2, ROW) }
       const name = nameOf(n.pitch_midi)
-      if (ctx.measureText(name).width + 8 <= ww) label(name, x0 - 2, x0 + ww, y + ROW / 2 + 0.5, col.onNote)
+      if (!hidden && ctx.measureText(name).width + 8 <= ww) label(name, x0 - 2, x0 + ww, y + ROW / 2 + 0.5, col.onNote)
     }
     ctx.font = `12px ${FONT}`
     if (ghost) {  // where a double-click adds a note
@@ -336,7 +344,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
       ctx.fillStyle = col.line; ctx.fillRect(HEAD, tabTop, w - HEAD, 1)
       if (instrument.kind === 'harmonica') {
         ctx.font = `bold 13px ${FONT}`
-        for (const n of draft.notes) {
+        for (const n of sure) {
           if (!inView(n.start_sec, n.start_sec)) continue
           const t = harpTabFor(n.pitch_midi, instrument.key)
           ctx.fillStyle = t ? col.ink : col.error
@@ -347,7 +355,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
         ctx.fillStyle = col.line
         for (let s = 0; s < 6; s++) ctx.fillRect(HEAD, tabTop + 8 + s * gap, w - HEAD, 1)
         ctx.font = `bold 11px ${FONT}`; ctx.textAlign = 'center'
-        for (const n of draft.notes) {
+        for (const n of sure) {
           if (!inView(n.start_sec, n.start_sec)) continue
           const spot = guitarSpot(n.pitch_midi)
           if (!spot) continue
@@ -518,7 +526,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
     const heard = heardNow(t, input)
     // The mic hears what was played a round trip ago, and the engine says when that was.
     const when = at === null ? null : input === 'midi' ? at : t!.audio_input?.aligned_song_time_sec ?? null
-    if (when !== null) extend(trail.current, heard, when, draft.notes)
+    if (when !== null) extend(trail.current, heard, when, sure)
     if (heard.length || performance.now() - lastHeard.current.at > 150) lastHeard.current = { notes: heard, at: performance.now() }  // through short gaps
 
     const bottom = Math.min(h, tabTop)  // the tablature is below
@@ -541,7 +549,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
     }
     for (const b of trail.current.bands) {
       bar(b.p, b.from, b.to, b.right)
-      if (b.right === 'octave') for (const p of dueAt(draft.notes, b.from)) if ((p - b.p) % 12 === 0) bar(p, b.from, b.to, 'octave')  // and on the note it was meant for
+      if (b.right === 'octave') for (const p of dueAt(sure, b.from)) if ((p - b.p) % 12 === 0) bar(p, b.from, b.to, 'octave')  // and on the note it was meant for
     }
     ctx.strokeStyle = pale; ctx.lineWidth = 1.5; ctx.lineJoin = 'round'
     ctx.beginPath()
@@ -553,7 +561,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
     ctx.stroke()
     ctx.restore()
 
-    const due = at === null ? [] : dueAt(draft.notes, when ?? at)
+    const due = at === null ? [] : dueAt(sure, when ?? at)
     let free = -Infinity  // chords: one name under the other
     for (const p of now) {
       const y = Y(p) + ROW / 2, kept = Math.max(Math.min(Math.max(y, topH + 16), bottom - 16), free)
@@ -567,7 +575,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
   const keepRows = useRef<(t: number) => void>(() => {})
   keepRows.current = (t) => {
     const el = scroller.current
-    const ps = draft.notes.filter((n) => n.start_sec < t + 2 && n.start_sec + n.duration_sec > t).map((n) => n.pitch_midi)
+    const ps = sure.filter((n) => n.start_sec < t + 2 && n.start_sec + n.duration_sec > t).map((n) => n.pitch_midi)
     if (!el || !ps.length) return
     const top = (hi - Math.max(...ps)) * ROW, bottom = (hi - Math.min(...ps) + 1) * ROW, room = view.h - topH - tab
     if (top < el.scrollTop || bottom > el.scrollTop + room) el.scrollTop = Math.max(0, (top + bottom - room) / 2)
@@ -872,7 +880,11 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
           <button className={`tool${editing ? ' on' : ''}`} aria-pressed={editing} title={dirty ? 'There are changes you have not saved (E)' : 'Correct notes, chords and sections (E)'}
             onClick={() => setEditing(true)}>Edit{dirty && !editing ? ' (unsaved)' : ''}</button>
         </div>}
-        {locked && <Legend marks={marks} playing={playing} sections={lanes > 0 && draft.sections.length > 0} loop={loop.to > 0} drill={readOnly} />}
+        {canHide && !playing && <label className="inline unsure" title="The notes the analysis was least sure of go first. They are not shown, played or scored, but nothing is deleted.">
+          Hide unsure notes<input type="range" min={0} max={Math.max(...found)} step={0.01} value={hide} onChange={(e) => setHide(+e.target.value)}
+            aria-valuetext={`${sure.length} of ${draft.notes.length} notes shown`} />
+          <output>{sure.length} of {draft.notes.length}</output></label>}
+        {locked && (playing || !canHide) && <Legend marks={marks} playing={playing} sections={lanes > 0 && draft.sections.length > 0} loop={loop.to > 0} drill={readOnly} />}
         <span className="spacer" />
         {!locked && <label className="inline" title="Where notes and the loop land. Hold Alt to place freely.">Snap<select value={snapName} onChange={(e) => setSnapName(e.target.value)}>
           {Object.keys(SNAPS).map((k) => <option key={k} value={k}>{k === 'Auto' ? `Auto (${['', 'beat', '1/8', '', '1/16'][div]})` : k}</option>)}
@@ -913,6 +925,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
         {!locked && <Inspector sel={sel} picked={picked.length} item={selected} part={part} draft={draft} marks={marks} status={status}
           undo={undo} redo={redo} backN={backN} fwdN={fwdN}
           setNote={setNote} setChord={setChord} setSection={setSection} remove={remove}
+          hidden={draft.notes.length - sure.length} removeHidden={() => change({ ...draft, notes: sure }, `Remove ${draft.notes.length - sure.length} unsure notes`)}
           loopTo={(a, b) => setLoop({ from: a, to: b })} />}
       </div>
     </div>
@@ -928,11 +941,11 @@ function Legend({ marks, playing, sections, loop, drill }: { marks: Map<string, 
 }
 
 // The selected note, chord or section, with every field the analysis gave it; else the part.
-function Inspector({ sel, picked, item, part, draft, marks, status, undo, redo, backN, fwdN, setNote, setChord, setSection, remove, loopTo }: {
+function Inspector({ sel, picked, item, part, draft, marks, status, undo, redo, backN, fwdN, setNote, setChord, setSection, remove, hidden, removeHidden, loopTo }: {
   sel: Sel; picked: number; item: Note | Chord | Section | undefined; part: PartTrack; draft: Draft; marks: Map<string, Mark> | null
   undo: Step[]; redo: Step[]; backN: (k: number) => void; fwdN: (k: number) => void
   status: string; setNote: (id: string, p: Partial<Note>) => void; setChord: (id: string, p: Partial<Chord>) => void
-  setSection: (id: string, p: Partial<Section>) => void; remove: () => void; loopTo: (a: number, b: number) => void
+  setSection: (id: string, p: Partial<Section>) => void; remove: () => void; hidden: number; removeHidden: () => void; loopTo: (a: number, b: number) => void
 }) {
   const [symbol, setSymbol] = useState('')
   const [err, setErr] = useState('')
@@ -1015,6 +1028,7 @@ function Inspector({ sel, picked, item, part, draft, marks, status, undo, redo, 
         <div><dt>Chords</dt><dd>{draft.chords.length}{weak ? <span className="muted">, {weak} uncertain</span> : null}</dd></div>
         <div><dt>Sections</dt><dd>{draft.sections.length}</dd></div>
       </dl>
+      {hidden > 0 && <button className="tool" onClick={removeHidden}>Remove the {hidden} hidden {hidden === 1 ? 'note' : 'notes'}</button>}
       {marks && <p className="legend"><i><span className="hit" /> on time</i> <i><span className="early" /> early</i> <i><span className="late" /> late</i> <i><span className="missed" /> missed</i></p>}
       <ul className="keys">
         <li><kbd>Space</kbd> play or stop</li>

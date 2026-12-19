@@ -8,6 +8,7 @@ import { barFrom } from './bars'
 import EditDialog, { type Editing } from './EditDialog'
 import ImportDoc, { importProgress, importStatus, type Import } from './ImportDoc'
 import { stateColor } from './draw'
+import { surer } from './live'
 import { harpExpected, profile, PROFILES } from './instrument'
 import ProgressView from './Progress'
 import { partColor, partSwatch } from './theme'
@@ -91,6 +92,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const [dockOpen, setDockOpen] = useState(true)
   const [browserOpen, setBrowserOpen] = useState(true)
   const [dropping, setDropping] = useState(false)  // a file is dragged over the studio
+  const [hides, setHides] = useState<Record<string, number>>({})  // per part: notes less sure than this are hidden
   const [edit, setEdit] = useState(false)  // correcting the part, not practising it
   const [find, setFind] = useState('')
   const [editing, setEditing] = useState<Editing | null>(null)  // the song or take being renamed or removed
@@ -101,6 +103,11 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const parts = song?.tracks.filter((t) => t.role !== 'user_take' && !isDrill(t.track_id) && t.notes > 0) ?? []
   const prof = profile(instrument.kind)
   const playing = !!panel && panel.transport_state !== 'stopped'
+
+  const drill = target.kind === 'drill' ? target.drill : null
+  const hideKey = `f0craft.hide.${songId}.${trackId}`
+  const hide = drill ? 0 : hides[hideKey] ?? Number(localStorage.getItem(hideKey) ?? 0)
+  const setHide = (v: number) => { setHides((h) => ({ ...h, [hideKey]: v })); localStorage.setItem(hideKey, String(v)) }
 
   // --- library -------------------------------------------------------------------------------
   const load = (select?: string) =>
@@ -187,6 +194,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
       mode: tag.kind === 'drill' || take.instrument.kind === 'chords' ? 'jam_sync' : tag.mode ?? mode,
       instrument: take.instrument.kind === 'chords' ? 'chords' : kind === 'midi' ? 'midi' : 'audio', user_take: heard,
       loop_start_sec: take.jam.loop_start_sec, loop_end_sec: take.jam.loop_end_sec,
+      min_confidence: tag.kind === 'song' ? tag.min_confidence ?? 0 : 0,
       end_sec: take.jam.end_sec, playback_rate: take.jam.playback_rate,
       telemetry: { compensation_ms: take.compensation_ms, calibrated: take.calibrated, passes: take.passes,
                    reason: take.reason, instrument: take.instrument },
@@ -252,32 +260,18 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
       return
     }
     // The song's recording with the part beside it for the crossfader; with no recording, your
-    // own backing track, else the part alone.
+    // own backing track, else the part alone. The engine plays the part itself, at any speed.
     const ac = new AbortController()
     prep.current = ac
     const failed = (what: string, e: unknown) => ac.signal.aborted ? undefined : setPlayError(`${what}: ${(e as Error).message}`)
-    const guide = async () => {
-      setPreparing('Rendering the part…')
-      try {
-        return (await api<{ audio_path: string }>(`/songs/${song.song_id}/tracks/${trackId}/guide`, { method: 'POST', signal: ac.signal })).audio_path
-      } finally {
-        setPreparing('')
-      }
-    }
     let path = song.audio_path ?? audioPath.trim()
-    let partPath = ''
-    try {
-      if (song.audio_path) partPath = await guide()
-      else if (!path) path = await guide()
-    } catch (e) {
-      return failed('Could not make the guide track', e)
-    }
-    if (speed !== 1 || song.audio_path) {  // at full speed too: it fetches a recording that is on a server
+    const notes = surer(part?.notes ?? [], hide).map((n) => [+(n.pitch_midi + n.cents_offset / 100).toFixed(2), +n.start_sec.toFixed(3), +n.duration_sec.toFixed(3), n.velocity ?? 90])
+    if (!path && !notes.length) return setPlayError('This part has no notes to play')
+    const synth = song.audio_path ? { part: notes } : path ? undefined : { backing: notes }
+    if (path && (speed !== 1 || song.audio_path)) {  // at full speed too: it fetches a recording that is on a server
       setPreparing(speed === 1 ? 'Getting the recording…' : `Preparing the song at ${Math.round(speed * 100)}%…`)
-      const stretched = (p: string) => p ? api<{ audio_path: string }>('/stretch', { method: 'POST', json: { audio_path: p, rate: speed }, signal: ac.signal })
-        .then((r) => r.audio_path) : Promise.resolve('')
       try {
-        [path, partPath] = await Promise.all([stretched(path), stretched(partPath)])
+        path = (await api<{ audio_path: string }>('/stretch', { method: 'POST', json: { audio_path: path, rate: speed }, signal: ac.signal })).audio_path
       } catch (e) {
         return failed(speed === 1 ? 'Could not get the recording' : 'Could not change the speed', e)
       } finally {
@@ -285,10 +279,10 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
       }
     }
     if (ac.signal.aborted) return
-    send('set_mix', partPath ? mixOf(fade) : { recording: 1, part: 1 })
-    send('start_jam', { audio_path: path, part_path: partPath, loop_start_sec: region.from, loop_end_sec: region.to, loop: repeat && region.to > 0,
+    send('set_mix', song.audio_path ? mixOf(fade) : { recording: 1, part: 1 })
+    send('start_jam', { audio_path: path, synth, loop_start_sec: region.from, loop_end_sec: region.to, loop: repeat && region.to > 0,
                         playback_rate: speed, metronome_enabled: click && clickBpm > 0, count_in: countIn && clickBpm > 0, bpm: clickBpm, expected,
-                        tag: { kind: 'song', song_id: song.song_id, track_id: trackId, mode } })
+                        tag: { kind: 'song', song_id: song.song_id, track_id: trackId, mode, min_confidence: hide } })
   }
   // Stop goes back to the start marker; with "stay where stopped" in Setup the marker moves there.
   const stop = (stay = localStorage.getItem('f0craft.stopInPlace') === '1') => {
@@ -332,12 +326,12 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement
       if (e.key === 'Tab') pointed.current = false
-      const control = el.closest('button, select, summary, input[type=file]')
+      const control = el.closest('button, select, summary, input[type=file], input[type=range]')
       if (control && e.code === 'Space') {
-        if (!pointed.current) return
+        if (!pointed.current && !control.matches('input[type=range]')) return  // a slider has no use for it
         (control as HTMLElement).blur()  // else letting go of the key presses it
       } else if (control?.matches('select')) return  // letters choose in it
-      if (el.closest('input:not([type=file]), textarea, dialog, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return
+      if (el.closest('input:not([type=file], [type=range]), textarea, dialog, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return
       if (e.code === 'Space') {
         e.preventDefault()
         const k = keys.current
@@ -447,13 +441,13 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     && (instrument.kind !== 'harmonica' || l.instrument?.key === instrument.key)
   const report = reports[selected]
   const lesson = lessons[selected]
-  const drill = target.kind === 'drill' ? target.drill : null
   const shown: PartTrack | null = drill
     ? { track_id: drill.track.track_id, role: 'drill', instrument: instrument.kind, provenance: 'algorithmic', algorithm: 'tutor',
         chords: [], sections: [],
         notes: drill.track.notes.map((n) => ({ ...n, cents_offset: 0, confidence: 1, source: 'f0craft_tutor' })) }
     : part
-  useEffect(() => { partRef.current = shown })
+  const heard = useMemo(() => shown && { ...shown, notes: surer(shown.notes, hide) }, [shown, hide])  // what is played and judged
+  useEffect(() => { partRef.current = heard })
   const marks = report && row && shown && row.reference_track_id === shown.track_id ? marksOf(report) : null
   const message = playError || (result && !result.ok && result.action !== 'set_instrument' ? `${result.action.replace('_', ' ')}: ${result.detail}` : '')
 
@@ -493,7 +487,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
         clickBpm={clickBpm} setClickBpm={setClickBpm} loop={drill ? { from: 0, to: 0 } : loop} setLoop={setLoop} mode={mode} setMode={setMode}
         drill={drill} beats={drill ? [] : songBeats}
         bpm={drill ? drill.tempo_bpm : song?.bpm ?? null}
-        chords={instrument.kind === 'chords'} expected={shown?.notes ?? []} instrumentInput={prof.input} />
+        chords={instrument.kind === 'chords'} expected={heard?.notes ?? []} instrumentInput={prof.input} />
       {(message || preparing) && <p className={message ? 'banner error' : 'banner'} role="status">{message || preparing}
         {!message && preparing && <button className="tool" onClick={() => { prep.current?.abort(); setPreparing('') }}>Cancel</button>}</p>}
       {instrument.kind === 'chords' && shown && !message && !preparing && (drill || !shown.chords.length) && <p className="banner">
@@ -573,7 +567,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
               setOpenImport('')
             }} />
           ) : song && shown ? (
-            <Arrangement key={`${song.song_id}/${shown.track_id}`} songId={song.song_id} part={shown} readOnly={!!drill} editing={edit} setEditing={setEdit} playing={playing} partLabel={drill ? drill.title : partName(shown)}
+            <Arrangement key={`${song.song_id}/${shown.track_id}`} songId={song.song_id} part={shown} readOnly={!!drill} editing={edit} setEditing={setEdit} hide={hide} setHide={setHide} playing={playing} partLabel={drill ? drill.title : partName(shown)}
               bpm={drill ? drill.tempo_bpm : song.bpm} beats={drill ? [] : lanes?.beats ?? []}
               duration={drill ? 0 : doc?.metadata.duration_sec ?? 0} instrument={instrument} hasAudio={!drill && !!song.audio_path}
               loop={drill ? { from: 0, to: 0 } : loop} setLoop={drill ? () => {} : setLoop} latest={latest}

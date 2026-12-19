@@ -1,7 +1,7 @@
 // Minimal WebSocket server (RFC 6455) for the telemetry stream (spec §4.1). Runs on the IPC
 // thread only; never touched by the audio callback.
 //
-// Scope: text frames, ping/pong, close; one path; unfragmented client messages up to 64 KB.
+// Scope: text frames, ping/pong, close; one path; unfragmented client messages up to 1 MB.
 // Listens on 127.0.0.1 only. A browser lets any page open a socket to localhost, so a
 // handshake carrying an Origin header must come from http(s)://localhost or 127.0.0.1;
 // non-browser clients (no Origin) are allowed.

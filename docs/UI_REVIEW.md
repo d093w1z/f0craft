@@ -124,7 +124,7 @@ transport. While playing, the lower panel folds away and the tab lane stays in v
 Pause and a bar back or forward end the take that was being played; under two seconds it isn't kept. The tables above say how it was before.
 **Step 2, Practise and Edit (7): done on 19 December 2026.** Practising shows transport, roll, tab and your playing, and a click
 changes nothing but the loop; Edit (or E) adds the tools and the inspector.
-**Step 3:** hiding unsure notes, then P18 to P20 with the ideas above.
+**Step 3:** hiding unsure notes (done on 19 December 2026, as a slider beside the part: the roll has no height to spare for another lane), then P18 to P20 with the ideas above. [DESKTOP_PLAN.md](DESKTOP_PLAN.md) says where those now belong.
 
 **Done when** at 1280x720 and 1024x768 a harmonica player sees at least twelve rows and the tab while playing; Space plays or stops
 wherever the mouse last clicked; and a song can be imported, slowed down, looped, played and removed without opening Setup or a tooltip.

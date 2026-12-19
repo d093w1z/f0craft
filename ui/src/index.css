@@ -314,6 +314,9 @@ canvas { display: block; }
 .part-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: none; }
 .arr-body { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 260px; min-height: 0; }
 .arr-body.practising { grid-template-columns: minmax(0, 1fr); }
+.unsure { white-space: nowrap; margin-left: 8px; }
+.unsure input { width: 110px; }
+.unsure output { color: var(--text-primary); min-width: 7.5em; }
 .toolbar .legend { margin-left: 8px; }
 .arr-stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .arr-scroll { position: absolute; inset: 0; overflow: auto; background: var(--surface-lane); scrollbar-color: var(--border-subtle) var(--surface-lane); }
