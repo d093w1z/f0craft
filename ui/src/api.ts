@@ -50,7 +50,8 @@ export type Report = { summary: Summary; notes: ReportNote[]; instrument: string
 
 // A stored take (practice session) of a song, newest first.
 export type SessionRow = { session_id: string; reference_track_id: string; mode: string; composite_score: number;
-                           note_accuracy: number; timing_error_ms: number; created_at: string; lesson_id: string | null }
+                           note_accuracy: number; timing_error_ms: number; created_at: string; lesson_id: string | null
+                           title: string | null; playback_rate: number; instrument: string | null }  // title: a name it was given
 
 export type DrillNote = { note_id: string; pitch_midi: number; start_sec: number; duration_sec: number }
 export type Drill = { title: string; instructions: string; notation: string; tempo_bpm: number;

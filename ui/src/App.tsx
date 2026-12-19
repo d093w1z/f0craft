@@ -300,7 +300,7 @@ export default function App() {
 
   const muted = !!panel?.stats.output_muted
   useEffect(() => {
-    if (muted) toast('The engine muted its output: the mix went invalid or ran away. Play again to unmute; restart f0craft-rt if it repeats.')
+    if (muted) toast('The engine muted its output: the mix went invalid or ran away. Play again to unmute; if it repeats, stop F0Craft and start it again.')
   }, [muted])
 
   useCommands('app', () => [
@@ -318,7 +318,7 @@ export default function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
-  const status = !connected ? { text: 'Waiting for f0craft-rt on port 9001', warn: false }
+  const status = !connected ? { text: 'The engine is not running: start F0Craft with ./f0craft', warn: false }
     : !links ? { text: 'Engine connected', warn: false }
     : prof.input === 'audio' && !links.mic ? { text: 'No microphone connected. Check that your audio interface is plugged in.', warn: true }
     : !links.outputs ? { text: 'No audio output connected. Check that your audio interface is plugged in.', warn: true }
@@ -397,7 +397,7 @@ export default function App() {
         <div className="setup-col">
           <h2>Audio and MIDI</h2>
           <dl className="facts">
-            <div><dt>Engine</dt><dd>{connected ? 'f0craft-rt connected' : 'Waiting for f0craft-rt on port 9001'}</dd></div>
+            <div><dt>Engine</dt><dd>{connected ? 'connected' : 'not running'}</dd></div>
             {links && <div><dt>Microphone</dt><dd>
               <select value={links.input_choice ?? ''} disabled={busy || cal?.state === 'running'} aria-label="Microphone"
                 onChange={(e) => chooseAudio({ input: e.target.value })}>
@@ -424,8 +424,8 @@ export default function App() {
               {panel.stats.input_drops + panel.stats.midi_drops > 0 && <span className="muted"> (a busy machine; scores may suffer)</span>}</dd></div>}
             <div><dt>Listening for</dt><dd>{prof.label}{instrument.kind === 'harmonica' ? ` in ${instrument.key}` : ''}, from {prof.input === 'midi' ? 'MIDI' : 'the microphone'}</dd></div>
           </dl>
-          <p className="hint">Start the engine with <code>./build/engine-rt/f0craft-rt</code> and the library with
-            <code> uv run python -m api.main</code>. The instrument above sets how the engine listens.</p>
+          <p className="hint"><code>./f0craft</code> starts everything: the engine, the library and this page. The
+            instrument above sets how the engine listens.</p>
         </div>
         <Appearance />
         <Shortcuts />

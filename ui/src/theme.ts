@@ -59,16 +59,16 @@ export function useThemeVersion(): number {
 
 // --- Parts' colours -------------------------------------------------------------------------
 // From the validated categorical palette (dataviz reference, dark steps), without its blue,
-// which selection owns. Order checked with its validator: vocals, guitar and bass (the parts
+// which selection owns, and its amber, which is too near the gold of what was played right. Order checked with its validator: vocals, guitar and bass (the parts
 // most often studied side by side) pass every pairwise check, colour-blind ones included; all
 // five pass as neighbours. Past those, parts share colours; a part's name is always shown
 // beside its colour, so colour is never the only way to tell parts apart.
 type Lch = [number, number, number]
 const PARTS: Record<string, Lch> = {
   vocals: [0.641, 0.192, 358.4], guitar: [0.647, 0.209, 143.8], bass: [0.683, 0.15, 289.3],
-  piano: [0.652, 0.126, 172.7], other: [0.661, 0.177, 43.7], harmonica: [0.698, 0.146, 74.8],
+  piano: [0.652, 0.126, 172.7], other: [0.661, 0.177, 43.7], harmonica: [0.652, 0.126, 172.7],
 }
-const SPARE: Lch[] = [[0.669, 0.17, 22.4], [0.698, 0.146, 74.8], [0.652, 0.126, 172.7], [0.661, 0.177, 43.7]]
+const SPARE: Lch[] = [[0.669, 0.17, 22.4], [0.652, 0.126, 172.7], [0.661, 0.177, 43.7]]
 
 export function partSwatch(instrument: string, id = instrument): Lch {
   if (instrument in PARTS) return PARTS[instrument]

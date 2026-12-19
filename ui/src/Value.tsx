@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 
-// One control for every number: drag up or down (Shift for fine), the wheel or arrow keys step it,
+// One control for every number: drag up or down (Shift for fine), the arrow keys step it, and the wheel once it has the focus,
 // double-click resets it, a click without a drag types it. `fill` draws how far along it is.
 export function Value({ value, min, max, step, reset, onChange, label, format, parse = Number, disabled, fill, shortcut }: {
   value: number; min: number; max: number; step: number; reset: number; onChange: (v: number) => void
@@ -46,7 +46,7 @@ export function Value({ value, min, max, step, reset, onChange, label, format, p
         if (d && !d.moved) clickTimer.current = window.setTimeout(() => setTyping(true), 250)
       }}
       onDoubleClick={() => { clearTimeout(clickTimer.current); if (!disabled) set(reset) }}
-      onWheel={(e) => { if (!disabled) set(value + (e.deltaY < 0 ? step : -step)) }}
+      onWheel={(e) => { if (!disabled && document.activeElement === e.currentTarget) set(value + (e.deltaY < 0 ? step : -step)) }}
       onKeyDown={(e) => {
         if (disabled) return
         const k = { ArrowUp: step, ArrowRight: step, ArrowDown: -step, ArrowLeft: -step, PageUp: step * 10, PageDown: -step * 10 }[e.key]

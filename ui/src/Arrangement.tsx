@@ -29,7 +29,7 @@ type Draft = Pick<PartTrack, 'notes' | 'chords' | 'sections'>
 type Sel = { kind: 'note' | 'chord' | 'section'; id: string } | null
 type Step = { d: Draft; what: string }  // the draft before a change, and what the change was
 
-const HEAD = 156, KEYS = 34, RULER = 26, WAVE = 60, SECTIONS = 26, CHORDS = 30, ROW = 14
+const HEAD = 156, KEYS = 34, RULER = 26, WAVE = 60, SECTIONS = 26, CHORDS = 30
 const SNAPS: Record<string, number> = { Auto: -1, Beat: 1, '1/8': 2, '1/16': 4, Off: 0 }  // subdivisions of a beat; Auto by zoom
 const EDITED = { source: 'human_edit', confidence: 1 }
 const FONT = '"Atkinson Hyperlegible", system-ui, sans-serif'
@@ -84,6 +84,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
   const [follow, setFollow] = useState(true)
   const [followLost, setFollowLost] = useState(false)  // turned off by scrolling away while playing
   const [status, setStatus] = useState('')
+  const [tabNames, setTabNames] = useState(() => localStorage.getItem('f0craft.tabNames') !== '0')  // holes or frets on the notes, not their names
   const [peaks, setPeaks] = useState<{ per_sec: number; peaks: number[] } | null>(null)
   const [view, setView] = useState({ w: 800, h: 400, x: 0, y: 0 })  // visible size and scroll: only that is drawn
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -147,12 +148,17 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
   const lanes = readOnly ? 0 : 1  // a drill has no sections or chords
   const secTop = RULER + wave, chordTop = secTop + SECTIONS * lanes, topH = chordTop + CHORDS * lanes
   const tab = instrument.kind === 'harmonica' ? 30 : instrument.kind === 'guitar' ? 74 : 0
+  // Rows grow when there is room, up to 24 pixels, to be read from an instrument.
+  const ROW = Math.max(14, Math.min(24, Math.floor((view.h - topH - tab) / (hi - lo + 1))))
   const rollH = (hi - lo + 1) * ROW
+  const tabTop = Math.min(topH + rollH - view.y, view.h - tab)  // the tablature stays in view
   const end = Math.max(duration, ...draft.notes.map((n) => n.start_sec + n.duration_sec), ...draft.chords.map((c) => c.end_sec), 4) + 2
   const contentW = HEAD + end * pps, contentH = topH + rollH + tab
   const X = (t: number) => HEAD + t * pps - view.x
   const T = (px: number) => (px - HEAD + view.x) / pps
   const Y = (p: number) => topH + (hi - p) * ROW - view.y
+  const tabOf = (p: number) => instrument.kind === 'harmonica' ? harpTabFor(p, instrument.key) : guitarSpot(p)?.join(':') ?? null
+  const nameOf = (p: number) => tab && tabNames ? tabOf(p) ?? `× ${noteName(p)}` : noteName(p)
   const beatLen = bpm ? 60 / bpm : 0
   const beatSec = beatLen || (beats.length > 1 ? (beats[beats.length - 1].time_sec - beats[0].time_sec) / (beats.length - 1) : 0.5)
   // Auto: sixteenths when a beat is wide on screen, eighths, else whole beats.
@@ -223,6 +229,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     c.style.height = `${h}px`
     const ctx = c.getContext('2d')!
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    const noteFont = `bold ${Math.min(15, ROW - 2)}px ${FONT}`
     ctx.font = `12px ${FONT}`
     ctx.textBaseline = 'middle'
     const col = { lane: theme['surface-lane'], panel: theme['surface-panel'], head: theme['surface-raised'], line: theme['border-subtle'],
@@ -282,6 +289,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
       if (p % 12 === 0) { ctx.fillStyle = col.beat; ctx.fillRect(HEAD, Y(p) + ROW - 1, w - HEAD, 1) }
     }
     grid(topH, h)
+    ctx.font = noteFont
     for (const n of draft.notes) {
       if (!inView(n.start_sec, n.start_sec + n.duration_sec)) continue
       const x0 = X(n.start_sec), ww = Math.max(4, n.duration_sec * pps - 1), y = Y(n.pitch_midi)
@@ -304,8 +312,10 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
         ctx.fillRect(mark === 'early' ? x0 - 3 : x0 + ww, y + 2, 3, ROW - 4)
       }
       if (sel?.id === n.note_id || picked.includes(n.note_id)) { ctx.strokeStyle = col.select; ctx.lineWidth = 2; ctx.strokeRect(x0 - 1, y, ww + 2, ROW) }
-      if (ww > 30) label(noteName(n.pitch_midi), x0, x0 + ww, y + ROW / 2 + 0.5, col.onNote)
+      const name = nameOf(n.pitch_midi)
+      if (ctx.measureText(name).width + 8 <= ww) label(name, x0 - 2, x0 + ww, y + ROW / 2 + 0.5, col.onNote)
     }
+    ctx.font = `12px ${FONT}`
     if (ghost) {  // where a double-click adds a note
       ctx.strokeStyle = col.select; ctx.lineWidth = 1; ctx.setLineDash([3, 3])
       ctx.strokeRect(X(ghost.t) + 0.5, Y(ghost.p) + 1.5, Math.max(4, beatSec * pps - 1), ROW - 3); ctx.setLineDash([])
@@ -315,7 +325,6 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
       const bx = Math.min(box.x0, box.x1), by = Math.min(box.y0, box.y1), bw = Math.abs(box.x1 - box.x0), bh = Math.abs(box.y1 - box.y0)
       ctx.fillRect(bx, by, bw, bh); ctx.strokeRect(bx + 0.5, by + 0.5, bw, bh)
     }
-    const tabTop = topH + rollH - view.y
     if (tab) {
       ctx.fillStyle = col.panel; ctx.fillRect(HEAD, tabTop, w - HEAD, tab)
       ctx.fillStyle = col.line; ctx.fillRect(HEAD, tabTop, w - HEAD, 1)
@@ -447,7 +456,8 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
       const y = Y(p), black = BLACK.includes(p % 12)
       ctx.fillStyle = black ? theme['key-black'] : theme['key-white']
       ctx.fillRect(HEAD - KEYS, y, KEYS, ROW - (black ? 0 : 1))
-      if (p % 12 === 0) { ctx.fillStyle = col.onNote; ctx.font = `10px ${FONT}`; ctx.fillText(noteName(p), HEAD - KEYS + 3, y + ROW / 2); ctx.font = `12px ${FONT}` }
+      const name = tab && tabNames ? tabOf(p) : p % 12 === 0 ? noteName(p) : null
+      if (name) { ctx.fillStyle = black ? col.ink : col.onNote; ctx.font = `${Math.min(12, ROW - 4)}px ${FONT}`; ctx.fillText(name, HEAD - KEYS + 3, y + ROW / 2); ctx.font = `12px ${FONT}` }
     }
     ctx.fillStyle = col.head; ctx.fillRect(0, topH, HEAD - KEYS, rollH)
     ctx.fillStyle = col.note; ctx.fillRect(0, topH, 4, rollH)  // the part's colour
@@ -505,7 +515,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     if (when !== null) extend(trail.current, heard, when, draft.notes)
     if (heard.length || performance.now() - lastHeard.current.at > 150) lastHeard.current = { notes: heard, at: performance.now() }  // through short gaps
 
-    const bottom = Math.min(h, topH + rollH - view.y)  // the tablature is below
+    const bottom = Math.min(h, tabTop)  // the tablature is below
     ctx.save()
     ctx.beginPath(); ctx.rect(0, topH, w, bottom - topH); ctx.clip()
     const now = [...new Set(lastHeard.current.notes.map(Math.round))].sort((a, b) => b - a)
@@ -543,9 +553,21 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
       const y = Y(p) + ROW / 2, kept = Math.max(Math.min(Math.max(y, topH + 16), bottom - 16), free)
       free = kept + 30
       const where = y < topH ? ' (above what is shown)' : y > bottom ? ' (below what is shown)' : ''
-      pill(advice(p, due, noteName) + where, kept, judge(p, due) === 'yes')
+      pill(advice(p, due, nameOf) + where, kept, judge(p, due) === 'yes')
     }
   }
+
+  // Following, the rows with the notes of the next two seconds stay in view.
+  const keepRows = useRef<(t: number) => void>(() => {})
+  keepRows.current = (t) => {
+    const el = scroller.current
+    const ps = draft.notes.filter((n) => n.start_sec < t + 2 && n.start_sec + n.duration_sec > t).map((n) => n.pitch_midi)
+    if (!el || !ps.length) return
+    const top = (hi - Math.max(...ps)) * ROW, bottom = (hi - Math.min(...ps) + 1) * ROW, room = view.h - topH - tab
+    if (top < el.scrollTop || bottom > el.scrollTop + room) el.scrollTop = Math.max(0, (top + bottom - room) / 2)
+  }
+
+  useEffect(() => { if (!latest.current?.jam) keepRows.current(view.x / pps) }, [view.h])  // opened, or the lower panel moved
 
   // --- playhead: moved every frame from telemetry, outside React ----------------------------
   useEffect(() => {
@@ -563,6 +585,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
         sc.scrollLeft = Math.max(0, t * pps - (sc.clientWidth - HEAD) * 0.15)
         autoX.current = sc.scrollLeft
       }
+      if (follow) keepRows.current(t)
       el.style.display = x < HEAD || x > sc.clientWidth ? 'none' : 'block'
       el.style.transform = `translateX(${HEAD + t * pps - sc.scrollLeft}px)`
     }
@@ -575,7 +598,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     const r = canvas.current!.getBoundingClientRect()
     return { px: e.clientX - r.left, py: e.clientY - r.top }
   }
-  const noteAt = (px: number, py: number) => [...draft.notes].reverse().find((n) =>
+  const noteAt = (px: number, py: number) => tab && py >= tabTop ? undefined : [...draft.notes].reverse().find((n) =>
     px >= X(n.start_sec) && px <= X(n.start_sec + n.duration_sec) + 3 && py >= Y(n.pitch_midi) && py < Y(n.pitch_midi) + ROW)
   const spanAt = <S extends { start_sec: number; end_sec: number }>(list: S[], px: number) =>
     list.find((s) => px >= X(s.start_sec) && px < X(s.end_sec))
@@ -611,6 +634,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
       return
     }
     setGhost(null)
+    if (tab && py >= tabTop) return choose([])
     if (py >= topH) {
       const n = noteAt(px, py)
       if (!n) {  // empty roll: drag a box around notes (Shift adds to the selection)
@@ -673,7 +697,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
     if (canvas.current) canvas.current.style.cursor = d ? 'grabbing' : py < RULER + wave && px > HEAD ? (loopEdge(px) !== null ? 'ew-resize' : 'text')
       : hover && !readOnly ? (px > X(hover.start_sec + hover.duration_sec) - 6 ? 'ew-resize' : e.altKey ? 'copy' : 'grab') : 'default'
     if (!d) {
-      const g = !readOnly && py >= topH && px > HEAD && !hover ? { t: snap(T(px), e.altKey), p: hi - Math.floor((py - topH + view.y) / ROW) } : null
+      const g = !readOnly && py >= topH && px > HEAD && !hover && !(tab && py >= tabTop) ? { t: snap(T(px), e.altKey), p: hi - Math.floor((py - topH + view.y) / ROW) } : null
       if (g?.t !== ghost?.t || g?.p !== ghost?.p) setGhost(g && g.p >= lo && g.p <= hi ? g : null)
       return
     }
@@ -719,7 +743,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
   const onDoubleClick = (e: React.MouseEvent) => {
     if (readOnly) return
     const { px, py } = where(e)
-    if (px < HEAD || py < RULER + wave) return
+    if (px < HEAD || py < RULER + wave || (tab && py >= tabTop)) return
     const t = snap(T(px), e.altKey)
     if (py >= topH) {
       if (noteAt(px, py)) return
@@ -843,6 +867,8 @@ export default function Arrangement({ songId, part, partLabel, readOnly, bpm, be
         </div>
         <button className={`tool${follow ? ' on' : ''}`} aria-pressed={follow} onClick={() => { setFollow(!follow); setFollowLost(false) }}
           title="Keep the playhead in view">Follow</button>
+        {tab > 0 && <button className={`tool${tabNames ? ' on' : ''}`} aria-pressed={tabNames} onClick={() => { setTabNames(!tabNames); localStorage.setItem('f0craft.tabNames', tabNames ? '0' : '1') }}
+          title={instrument.kind === 'harmonica' ? 'Holes on the notes instead of their names: − is draw, each \' a half-step bend' : 'String:fret on the notes instead of their names'}>Tab on notes</button>}
         {!readOnly && <>
           <div className="seg" role="group" aria-label="History">
             <button className="tool" disabled={!edits} onClick={back} title="Undo (Ctrl+Z)">Undo</button>
@@ -989,7 +1015,7 @@ function Inspector({ sel, picked, item, part, draft, readOnly, marks, status, un
     </>
   }
   return (
-    <aside className="inspector" aria-label="Inspector">
+    <aside className={`inspector${sel || status.startsWith('Not saved') ? '' : ' unused'}`} aria-label="Inspector">
       {body}
       {sel && !readOnly && <button className="tool danger" onClick={remove}>Remove</button>}
       {status && <p className={status.startsWith('Not saved') ? 'error' : 'muted'} role="status">{status}</p>}
