@@ -403,4 +403,29 @@ def test_chords_in_another_key():
     t = Track.model_validate({"track_id": "c", "role": "chords", "instrument": "x", "provenance": "algorithmic", "chords": [
         {"chord_id": "a", "symbol": "Am/G", "root": "A", "quality": "min", "bass": "G", "start_sec": 0.0, "end_sec": 1.0, "confidence": 1.0, "source": "x"}]})
     (c,) = transposed(t, 3).chords
-    assert (c.root, c.bass) == ("C", "Bb")
+    assert (c.root, c.bass, c.symbol) == ("C", "Bb", "Cm/Bb")
+
+
+def test_exercises_are_for_the_part_as_it_was_played(tmp_path):
+    from core.tutor.llm import Unavailable
+    asked = []
+
+    def tutor(doc, reference, report, inst, difficulty, track_prefix):
+        asked.append([n.pitch_midi for n in reference.notes])
+        if len(asked) > 1:
+            raise Unavailable("no Ollama")
+        return fake_tutor(doc, reference, report, inst, difficulty, track_prefix)
+    api = TestClient(create_app(tmp_path, tutor=tutor), base_url="http://localhost")
+    write_midi(tmp_path / "m.mid", MELODY)
+    with (tmp_path / "m.mid").open("rb") as f:
+        song = api.post("/api/v1/songs/import", files={"file": ("m.mid", f)}).json()["song_id"]
+    rev = api.get("/api/v1/sync").json()["songs"]
+    sid = api.post("/api/v1/sessions", json={"song_id": song, "reference_track_id": "midi_ch1", "transpose": 12,
+                                             "user_take": take([(p + 12, t) for p, t in MELODY])}).json()["session_id"]
+    r = api.post("/api/v1/tutor/lesson", json={"session_id": sid, "instrument": "guitar"})
+    assert r.status_code == 201 and asked == [[p + 12 for p, _ in MELODY]]
+    now = api.get("/api/v1/sync").json()
+    assert now["lessons"] == [{"lesson_id": r.json()["lesson_id"], "song_id": song}] and now["songs"] == rev  # no new version of the song
+    assert api.get(f"/api/v1/lessons/{r.json()['lesson_id']}").json()["song_id"] == song
+    r = api.post("/api/v1/tutor/lesson", json={"session_id": sid, "instrument": "guitar"})
+    assert r.status_code == 503 and r.json()["detail"] == "no Ollama"

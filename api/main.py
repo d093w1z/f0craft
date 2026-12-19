@@ -47,6 +47,7 @@ from core.musicxml_file import document_from_musicxml
 from core.schema.umds import Track, UMDSDocument
 from core.scoring.chord_scorer import score_chords
 from core.scoring.scorer import score
+from core.tutor.llm import Unavailable
 
 AUDIO = {".wav", ".flac", ".mp3", ".ogg", ".m4a", ".aac", ".opus"}
 MIDI = {".mid", ".midi"}
@@ -155,10 +156,13 @@ def transposed(t: Track, by: int) -> Track:
     for n in d["notes"]:
         n["pitch_midi"] += by
     for ch in d["chords"]:
-        for k in ("root", "bass"):
-            if ch[k]:
-                ch[k] = PITCHES[(PITCHES_AT[ch[k][0]] + {"#": 1, "b": -1}.get(ch[k][1:], 0) + by) % 12]
+        ch["root"], ch["bass"] = moved(ch["root"], by), ch["bass"] and moved(ch["bass"], by)
+        ch["symbol"] = re.sub(r"(^|/)([A-G][#b]?)", lambda m: m[1] + moved(m[2], by), ch["symbol"])
     return Track.model_validate(d)
+
+
+def moved(pitch_class: str, by: int) -> str:
+    return PITCHES[(PITCHES_AT[pitch_class[0]] + {"#": 1, "b": -1}.get(pitch_class[1:], 0) + by) % 12]
 
 
 PITCHES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
@@ -351,11 +355,12 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         songs = []
         for r in c.execute("SELECT song_id, title, audio_path, document_payload FROM songs ORDER BY created_at"):
             h = hashlib.sha256(r["document_payload"].encode())
-            for t in c.execute("SELECT umds_payload FROM tracks WHERE song_id=? AND role != 'user_take' ORDER BY rowid", (r["song_id"],)):
+            for t in c.execute("SELECT umds_payload FROM tracks WHERE song_id=? AND role != 'user_take' AND instr(track_id, 'drill_') != 1 ORDER BY rowid", (r["song_id"],)):
                 h.update(t["umds_payload"].encode())
             songs.append({"song_id": r["song_id"], "title": r["title"], "revision": h.hexdigest()[:16],
                           "recording": bool(r["audio_path"]) and Path(r["audio_path"]).is_file()})
         return {"songs": songs, "takes": [r[0] for r in c.execute("SELECT session_id FROM practice_sessions ORDER BY created_at")],
+                "lessons": [dict(r) for r in c.execute("SELECT lesson_id, song_id FROM lessons ORDER BY created_at")],
                 "jobs": active_jobs(c)}
 
     @app.get("/api/v1/songs/{song_id}/export.mid")
@@ -486,6 +491,7 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
                 raise HTTPException(422, "moved that far, the part has notes that don't exist")
             report = score(ref, take, s.mode, s.instrument, loop, end_sec=s.end_sec)
         report["telemetry"] = s.telemetry
+        report["transpose"] = s.transpose
         summ = report["summary"]
         into = summ["intonation"]
         cents = None
@@ -557,8 +563,17 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
             [r["composite_score"] for r in history(c, row["song_id"]) if not r["drill"]])["level"]
         lesson_id = str(uuid.uuid4())
         try:
-            lesson = tutor(doc, doc.track(row["reference_track_id"]), json.loads(row["report_payload"]), inst,
-                           difficulty=level, track_prefix=f"drill_{lesson_id[:8]}")
+            report = json.loads(row["report_payload"])
+            ref = doc.track(row["reference_track_id"])
+            if by := report.get("transpose", 0):  # exercises are for the part as it was played, over the chords in that key
+                ref = transposed(ref, by)
+                g = doc.global_analysis
+                doc = doc.model_copy(update={
+                    "tracks": [transposed(t.model_copy(update={"notes": []}), by) for t in doc.tracks if t.role != "user_take"],
+                    "global_analysis": g.model_copy(update={"key": g.key and g.key.model_copy(update={"root": moved(g.key.root, by)})})})
+            lesson = tutor(doc, ref, report, inst, difficulty=level, track_prefix=f"drill_{lesson_id[:8]}")
+        except Unavailable as e:
+            raise HTTPException(503, str(e))
         except ValueError as e:
             raise HTTPException(422, str(e))
         c.execute("BEGIN")
@@ -580,7 +595,7 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         row = c.execute("SELECT * FROM lessons WHERE lesson_id=?", (lesson_id,)).fetchone()
         if not row:
             raise HTTPException(404, "lesson not found")
-        return {"lesson_id": lesson_id, "session_id": row["session_id"]} | json.loads(row["lesson_payload"])
+        return {"lesson_id": lesson_id, "session_id": row["session_id"], "song_id": row["song_id"], "created_at": row["created_at"]} | json.loads(row["lesson_payload"])
 
     if not password:
         serve_page(app)
