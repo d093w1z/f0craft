@@ -1,6 +1,5 @@
 #include "engine.hpp"
 
-#include "audio/jack_engine.hpp"
 #include "audio/load_stereo.hpp"
 #include "session/live_session.hpp"
 
@@ -13,42 +12,36 @@ namespace f0craft::desk {
 using nlohmann::json;
 using Steady = std::chrono::steady_clock;
 
-namespace {
-
-// --silent: a thread in place of the sound card. The microphone hears what is played, 20 ms later.
-class Pretend final : public audio::EngineCore {
-public:
-    Pretend() { buffer_size_ = kN, thread_ = std::thread([this] { play(); }); }
-    ~Pretend() override { stop_ = true, thread_.join(); }
-    std::int64_t sample_to_epoch_us(std::uint64_t) const override { return 0; }
-    std::uint32_t reported_capture_latency() const override { return 480; }
-    std::uint32_t reported_playback_latency() const override { return 480; }
-    Links links() const override { return {1, 1, "Pretend microphone:capture_MONO", "Pretend speakers:playback_FL"}; }
-    bool reconnect() override { return false; }
-    std::vector<Device> devices(bool capture) const override {
-        if (capture) return {{"Pretend microphone", {"Pretend microphone:capture_MONO"}}};
-        return {{"Pretend speakers", {"Pretend speakers:playback_FL", "Pretend speakers:playback_FR"}}};
+// --silent: a thread in place of the sound card, through Tracktion's hosted device. The microphone hears
+// what is played, 20 ms later.
+struct Pretend {
+    explicit Pretend(te::Engine& e) : io(e.getDeviceManager().getHostedAudioDeviceInterface()) {
+        io.initialise({.sampleRate = 48000, .blockSize = kN, .useMidiDevices = false, .inputChannels = 2, .outputChannels = 2});
+        io.prepareToPlay(48000, kN);
+        e.getDeviceManager().dispatchPendingUpdates();
     }
-    void use_audio(const std::string&, const std::string&) override {}
-    Choice choice() const override { return {}; }
-
-private:
-    static constexpr std::uint32_t kN = 256, kDelay = 960;
+    ~Pretend() { stop = true, thread.join(); }
+    void start() { thread = std::thread([this] { play(); }); }
     void play() {
-        float in[kN], l[kN], r[kN];
+        juce::AudioBuffer<float> b(2, kN);
+        juce::MidiBuffer m;
         std::array<float, kDelay> air{};
         std::size_t at = 0;
-        for (auto next = Steady::now(); !stop_; std::this_thread::sleep_until(next += std::chrono::microseconds(5333))) {
-            const auto t0 = clock();
-            for (std::uint32_t i = 0; i < kN; ++i) in[i] = air[(at + i) % kDelay];
-            begin(kN, 0), run(t0, in, l, r, kN);
-            for (std::uint32_t i = 0; i < kN; ++i) air[(at + i) % kDelay] = 0.5f * (l[i] + r[i]);
+        for (auto next = Steady::now(); !stop; std::this_thread::sleep_until(next += std::chrono::microseconds(5333))) {
+            for (int i = 0; i < kN; ++i) b.setSample(0, i, air[(at + std::size_t(i)) % kDelay]), b.setSample(1, i, b.getSample(0, i));
+            m.clear(), io.processBlock(b, m);
+            for (int i = 0; i < kN; ++i) air[(at + std::size_t(i)) % kDelay] = 0.5f * (b.getSample(0, i) + b.getSample(1, i));
             at += kN;
         }
     }
-    std::atomic<bool> stop_{false};
-    std::thread thread_;
+    static constexpr int kN = 256;
+    static constexpr std::size_t kDelay = 960;
+    te::HostedAudioDeviceInterface& io;
+    std::atomic<bool> stop{false};
+    std::thread thread;
 };
+
+namespace {
 
 std::string text(const json& j, const char* k) { const auto it = j.find(k); return it != j.end() && it->is_string() ? it->get<std::string>() : ""; }
 double number(const json& j, const char* k, double none = 0) { const auto it = j.find(k); return it != j.end() && it->is_number() ? it->get<double>() : none; }
@@ -61,6 +54,11 @@ std::shared_ptr<const Telemetry> read(const json& m) {
     if (const auto& j = m["jam"]; j.is_object()) {
         Telemetry::Jam x{j["loop"], j["finished"], j["region_start_sec"], j["region_end_sec"], j["elapsed_sec"], j["bpm"], j["playback_rate"], j["pass"], {}, {}};
         if (const auto& tag = j["tag"]; tag.is_object()) x.kind = text(tag, "kind"), x.track_id = text(tag, "track_id");
+        // Where the song is, as Tracktion plays it: the jam's own count goes over to a new speed a moment later.
+        if (const auto& st = m["song_time_sec"]; st.is_number() && x.elapsed >= 0) {
+            const double in = st.get<double>() - x.from, len = x.to - x.from;
+            x.elapsed = in + (x.loop && len > 0 ? std::round((x.elapsed - in) / len) * len : 0);
+        }
         t->jam = x;
     }
     if (const auto& a = m["audio_input"]; a.is_object()) {
@@ -102,8 +100,18 @@ std::optional<Telemetry::Jam> Telemetry::jam_now() const {
     return j;
 }
 
-Engine::Engine(Options o) : opt_(std::move(o)), thread_([this] { run(); }) {}
-Engine::~Engine() { stop_ = true, wake_.notify_one(), thread_.join(); }
+Engine::Engine(Options o) : opt_(std::move(o)) {
+    auto& e = *opt_.sound;
+    if (opt_.silent) card_ = std::make_unique<Pretend>(e);
+    else e.getDeviceManager().initialise();
+    ears_ = std::make_unique<Ears>(e);  // after the device opened: it starts at the device's rate
+    if (card_) card_->start();
+    thread_ = std::thread([this] { run(); });
+}
+Engine::~Engine() {
+    stop_ = true, wake_.notify_one(), thread_.join();
+    ears_.reset(), card_.reset();
+}
 
 void Engine::send(const std::string& action, json params) {
     {
@@ -134,36 +142,21 @@ void Engine::run() {
         } else if (type == "session_take") opt_.take(std::move(m));
         else if (type == "command_result") opt_.result(std::move(m));
     };
+    // JUCE opens the device again itself when it comes back.
+    session::LiveSession live(*ears_, {.takes = opt_.takes}, said, audio::load_stereo);
+    { std::lock_guard lk(mu_); commands_.clear(), trouble_.clear(); }
+    opt_.connected();
     while (!stop_) {
-        std::unique_ptr<audio::EngineCore> eng;
-        try {
-            if (opt_.silent) eng = std::make_unique<Pretend>();
-            else eng = std::make_unique<audio::JackEngine>(audio::JackEngine::Options{.name = "F0Craft"});
-        } catch (const std::exception& e) {
-            std::unique_lock lk(mu_);
-            trouble_ = e.what();
-            wake_.wait_for(lk, std::chrono::seconds(1), [&] { return stop_.load(); });  // it may come back
-            continue;
-        }
+        std::vector<std::string> todo;
         {
-            session::LiveSession live(*eng, {.takes = opt_.takes}, said, audio::load_stereo);
-            { std::lock_guard lk(mu_); commands_.clear(), trouble_.clear(); }
-            opt_.connected();
-            while (!stop_ && eng->alive()) {
-                std::vector<std::string> todo;
-                {
-                    std::unique_lock lk(mu_);
-                    wake_.wait_for(lk, std::chrono::milliseconds(1), [&] { return stop_ || !commands_.empty(); });
-                    todo.swap(commands_);
-                }
-                for (const auto& c : todo) live.command(c);
-                live.tick(true);
-            }
-            live.finish();  // closed while a song played: its take waits in the folder
+            std::unique_lock lk(mu_);
+            wake_.wait_for(lk, std::chrono::milliseconds(1), [&] { return stop_ || !commands_.empty(); });
+            todo.swap(commands_);
         }
-        std::lock_guard lk(mu_);
-        now_ = nullptr, trouble_ = "The audio system went away. Waiting for it to come back.";
+        for (const auto& c : todo) live.command(c);
+        live.tick(true);
     }
+    live.finish();  // closed while a song played: its take waits in the folder
 }
 
 }  // namespace f0craft::desk

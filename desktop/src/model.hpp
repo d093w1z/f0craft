@@ -81,6 +81,7 @@ public:
     void calibrate() { engine_->send("start_calibration"); }
     void choose_audio(const std::string& input, const std::string& output);
     std::string trouble() const { return engine_->trouble(); }
+    const Project* project() const { return project_.get(); }  // what plays the song or the drill
 
     // --- the library ---
     std::vector<Entry> songs;
@@ -180,10 +181,20 @@ private:
     std::optional<Readout> read_out() const;
     json mix() const;
     std::string hide_key() const { return "hide." + song_id + "." + track_id; }
+    void make_project();                                  // for the song or the drill, if it hasn't one
+    void load_sound(const std::string& path, bool play);  // the recording or a backing track, read off this thread
+    void arrange(bool notes);                             // which part plays, what of it, how loud
+    void roll(int n, int tries);                          // starts the jam once Tracktion plays
+    void speed_at(std::uint64_t sample, int n);           // Tracktion to the new speed where the jam goes over
 
     const bool elsewhere_;
     std::filesystem::path library_;
     Api api_;
+    std::unique_ptr<te::Engine> te_;
+    std::unique_ptr<Project> project_;
+    const void* made_from_ = nullptr;  // the doc or the drill's part the project was made of
+    std::string sound_;                // the file the project's recording is of
+    json starting_;                    // a jam waiting for Tracktion to play
     std::unique_ptr<Engine> engine_;
     int pending_ = 0, opening_ = 0, asked_ = 0, speeding_ = 0, ticks_ = 0;
     Notes expected_;

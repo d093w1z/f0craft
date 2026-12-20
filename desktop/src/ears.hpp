@@ -22,6 +22,8 @@ public:
     // The project whose transport tells song time; null before that project goes. Message thread, and
     // again after a change of speed.
     void follow(Project* p);
+    // Tracktion plays on from where it was put, as the callback saw since the last follow(). Any thread.
+    bool rolling() const noexcept { return now().playing; }
 
     std::int64_t sample_to_epoch_us(std::uint64_t) const override { return 0; }
     std::uint32_t reported_capture_latency() const override { return in_latency_.load(); }
@@ -59,6 +61,7 @@ private:
     juce::AudioIODeviceCallback* tracktion_;
     std::atomic<te::EditPlaybackContext*> context_{nullptr};
     std::atomic<bool> busy_{false};  // the callback is using context_
+    std::atomic<bool> fresh_{false};  // follow() was called: what Tracktion said before counts no more
     std::atomic<double> rate_{1};
     // Now, as a sequence lock: odd while the callback writes it.
     std::atomic<std::uint32_t> seq_{0};

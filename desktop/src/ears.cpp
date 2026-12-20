@@ -30,6 +30,7 @@ void Ears::follow(Project* p) {
         rate_ = p->speed();
     }
     context_.store(c);
+    fresh_.store(true);
     while (busy_.load()) std::this_thread::yield();  // a callback may still use the one before
 }
 
@@ -56,6 +57,7 @@ void Ears::audioDeviceIOCallbackWithContext(const float* const* in, int ins, flo
             now.playing = true, now.looping = ph->isLooping(), now.loop_from = loop.getStart(), now.loop_to = loop.getEnd();
         }
     busy_.store(false);
+    if (fresh_.exchange(false)) said_ = {}, publish({.t0 = t0, .rate = now.rate});
     const bool goes_on = said_.playing && now.looping == said_.looping && now.loop_from == said_.loop_from && now.loop_to == said_.loop_to &&
                          now.rate == said_.rate && at(said_, std::int64_t(now.t0 - said_.t0)) == now.at;
     if (!now.playing || goes_on) publish(now);
@@ -100,7 +102,7 @@ Ears::Now Ears::now() const noexcept {
 
 double Ears::song_time(std::uint64_t s) const noexcept {
     const auto n = now();
-    if (!n.playing) return EngineCore::song_time(s);
+    if (!n.playing || (playing() && EngineCore::song_time(s) < 0)) return EngineCore::song_time(s);  // and the count-in, whatever Tracktion plays then
     const auto t = at(n, std::int64_t(s) - std::int64_t(n.t0));
     return t < 0 ? -1 : double(t) / sample_rate() * n.rate;
 }

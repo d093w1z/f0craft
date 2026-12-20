@@ -78,8 +78,9 @@ Model::Model(const Options& o) : elsewhere_(Api::elsewhere()), library_(o.librar
     count_in = prefs->getBoolValue("countIn", true), fade = prefs->getDoubleValue("fade", 0);
     const std::weak_ptr<int> alive = alive_;
     const auto later = [this, alive](auto f) { juce::MessageManager::callAsync([alive, f] { if (!alive.expired()) f(); }); };
+    te_ = std::make_unique<te::Engine>(std::make_unique<te::PropertyStorage>(o.silent ? "f0craft-desktop-test" : "f0craft-desktop"), nullptr, std::make_unique<Behaviour>());
     engine_ = std::make_unique<Engine>(Engine::Options{
-        .silent = o.silent, .takes = (Api::data() / "takes-waiting-desktop").string(),
+        .sound = te_.get(), .silent = o.silent, .takes = (Api::data() / "takes-waiting-desktop").string(),
         .connected = [this, later] { later([this] { connected(); }); },
         .result = [this, later](json r) { later([this, r] {
             const auto action = text(r, "action");
@@ -101,7 +102,6 @@ void Model::connected() {
     if (!in.empty() || !out.empty()) engine_->send("set_audio_devices", {{"input", in}, {"output", out}});
     engine_->send("send_takes");  // played before, and not stored yet
     calibration_seen_.clear();
-    if (const auto* s = song(); s && !s->audio_path.empty() && !elsewhere_) engine_->send("prepare", {{"audio_path", s->audio_path}});
     changed(kAll);
 }
 
@@ -149,6 +149,7 @@ void Model::frame() {
         playing = on;
         if (playing) dock_after_ = dock_open, dock_open = false, message.clear();  // the roll gets the room of the lower panel
         else if (dock_after_) dock_open = true;
+        if (!playing && project_ && starting_.is_null()) project_->stop();  // the jam came to its end
         changed(kAll);
     }
     auto next = read_out();
@@ -309,12 +310,88 @@ void Model::use_song(std::shared_ptr<const Song> s, bool fresh) {
         if (!melody && !all.empty()) melody = all[0];
         track_id = melody ? melody->track_id : "";
         loop = {}, backing.clear(), drill.reset(), click_bpm = std::round(doc->entry.bpm);
-        if (!doc->entry.audio_path.empty() && !elsewhere_) engine_->send("prepare", {{"audio_path", doc->entry.audio_path}});  // likely to be played
-        if (elsewhere_ && !doc->entry.audio_path.empty())
-            api_.ask("POST", "/recording", {{"audio_path", doc->entry.audio_path}}, [this, alive = std::weak_ptr(alive_)](const Api::Answer& a) { if (!alive.expired() && a.ok()) engine_->send("prepare", a.body); });
         load_history(), load_peaks(), load_progress();
     }
     use_part();
+    make_project();
+}
+
+// --- the project: Tracktion plays the song ------------------------------------------------------
+
+void Model::make_project() {
+    const void* of = drill ? static_cast<const void*>(part.get()) : doc.get();
+    if (of == made_from_ && project_) return;
+    if (project_) project_->stop();
+    engine_->ears().follow(nullptr);
+    project_.reset(), sound_.clear(), starting_ = nullptr, made_from_ = of;
+    if (!of || (drill && !part)) return;
+    if (drill) {
+        project_ = Project::empty(*te_, number(*drill, "tempo_bpm", 100));
+        project_->add_midi_track("Drill");
+        double end = 0;
+        for (const auto& n : part->notes) end = std::max(end, n->start_sec + n->duration_sec);
+        project_->parts[0].clip->setEnd(te::TimePosition::fromSeconds(2 * (end + 2)), false);  // long enough at half speed
+    } else project_ = Project::from_song(*te_, *doc);
+    project_->edit->setCountInMode(te::Edit::CountIn::twoBar);  // Tracktion then starts as early as a bar of clicks needs
+    if (!drill && !doc->entry.audio_path.empty()) load_sound(doc->entry.audio_path, false);  // likely to be played
+}
+
+void Model::load_sound(const std::string& path, bool then_play) {
+    sound_ = path, preparing = "Reading the recording…", changed(kShell | kTransport);
+    const auto folder = juce::File((Api::data() / "recordings-desktop").string());
+    const auto read = [this, alive = std::weak_ptr(alive_), folder, made = made_from_, then_play, n = ++asked_](const std::string& file, std::string wrong) {
+        juce::Thread::launch([=] {
+            juce::File wav;
+            std::string why = wrong;
+            if (why.empty()) try { wav = Project::decoded(file, folder); } catch (const std::exception& x) { why = x.what(); }
+            juce::MessageManager::callAsync([=, this] {
+                if (alive.expired() || made != made_from_ || !project_) return;
+                if (n == asked_) preparing.clear(), changed(kShell | kTransport);
+                if (!why.empty()) return sound_.clear(), message = "Could not read the recording: " + why, changed(kShell);
+                if (project_->recording) project_->edit->deleteTrack(project_->recording.get()), project_->recording = nullptr;
+                project_->add_recording(wav);
+                arrange(false);
+                if (then_play && n == asked_) play();
+            });
+        });
+    };
+    if (!elsewhere_ || path != (song() ? song()->audio_path : "")) return read(path, "");
+    api_.ask("POST", "/recording", {{"audio_path", path}}, [read](const Api::Answer& a) { read(text(a.body, "audio_path"), a.ok() ? "" : a.error); });  // from the server
+}
+
+void Model::arrange(bool notes) {
+    if (!project_ || !part) return;
+    const auto m = mix();
+    const auto db = [](const json& gain) { return float(gain.get<double>() > 0 ? 20 * std::log10(gain.get<double>()) : -100); };
+    for (auto& p : project_->parts) {
+        const bool mine = drill || p.clip->getName().toStdString() == part->id;
+        p.track->setMute(!mine);
+        if (!mine) continue;
+        if (auto* v = p.track->getVolumePlugin()) v->setVolumeDb(-12 + db(m["part"]));
+        if (!notes) continue;
+        auto& list = p.clip->getSequence();  // the notes heard: the part's, but for those hidden
+        for (int i = list.state.getNumChildren(); --i >= 0;)
+            if (list.state.getChild(i).hasType(te::IDs::NOTE)) list.state.removeChild(i, nullptr);
+        for (const auto& n : expected_) {
+            auto tree = te::createValueTree(te::IDs::NOTE, te::IDs::p, n->pitch_midi, te::IDs::b, n->start_sec * project_->bpm / 60, te::IDs::l, n->duration_sec * project_->bpm / 60,
+                                            te::IDs::v, n->velocity.value_or(90), te::IDs::c, 0);
+            te::MidiNote note(tree);
+            put_details(note, *n);
+            list.state.addChild(tree, -1, nullptr);
+        }
+    }
+    if (project_->recording)
+        if (auto* v = project_->recording->getVolumePlugin()) v->setVolumeDb(db(m["recording"]));
+}
+
+void Model::roll(int n, int tries) {
+    if (n != asked_ || starting_.is_null()) return;
+    if (!engine_->ears().rolling()) {
+        if (tries > 0) juce::Timer::callAfterDelay(2, [this, alive = std::weak_ptr(alive_), n, tries] { if (!alive.expired()) roll(n, tries - 1); });
+        else starting_ = nullptr, project_->stop(), message = "The sound card isn't playing", changed(kShell);
+        return;
+    }
+    engine_->send("start_jam", std::exchange(starting_, nullptr));  // on Tracktion's clock: Ears places it
 }
 
 std::vector<const umds::Track*> Model::parts() const {
@@ -517,41 +594,51 @@ void Model::play(std::optional<Loop> region) {
     const auto r = region.value_or(loop);
     message.clear();
     const auto guide = kind == "harmonica" ? harp_expected(expected_, key) : json::array();
+    make_project();
+    if (!project_) return;
+    // The song plays in Tracktion; the jam has the clicks, the count-in and the take, on Tracktion's clock.
+    json jam;
+    double from = 0, clicks = 0;  // clicks: the bpm of the count-in, 0 for none
     if (drill) {
         double end = 0;
         for (const auto& n : part->notes) end = std::max(end, n->start_sec + n->duration_sec);
         const double tempo = number(*drill, "tempo_bpm", 100);
-        return engine_->send("start_jam", {{"duration_sec", end + 60 / tempo}, {"metronome_enabled", true}, {"bpm", tempo}, {"playback_rate", speed}, {"expected", guide},
-                                           {"tag", {{"kind", "drill"}, {"song_id", song_id}, {"track_id", part->id}, {"title", text(*drill, "title")}}}});
+        jam = {{"duration_sec", end + 60 / tempo}, {"metronome_enabled", true}, {"bpm", tempo}, {"playback_rate", speed}, {"expected", guide},
+               {"tag", {{"kind", "drill"}, {"song_id", song_id}, {"track_id", part->id}, {"title", text(*drill, "title")}}}};
+        clicks = tempo;
+        project_->loop(0, 0);
+    } else {
+        const bool recorded = !song()->audio_path.empty();
+        const auto path = recorded ? song()->audio_path : juce::String(juce::CharPointer_UTF8(backing.c_str())).trim().toStdString();
+        if (path.empty() && expected_.empty()) return message = "This part has no notes to play", changed(kShell);
+        if (path != sound_) {
+            if (!path.empty()) return load_sound(path, true);  // plays once it is read
+            if (project_->recording) project_->edit->deleteTrack(project_->recording.get()), project_->recording = nullptr;
+            sound_.clear();
+        }
+        double len = project_->length();
+        if (project_->recording)
+            for (auto* c : project_->recording->getClips()) len = std::max(len, c->getPosition().getEnd().inSeconds() * project_->speed());
+        jam = {{"duration_sec", len}, {"loop_start_sec", r.from}, {"loop_end_sec", r.to}, {"loop", repeat && r.to > 0}, {"playback_rate", speed},
+               {"metronome_enabled", click && click_bpm > 0}, {"count_in", count_in && click_bpm > 0}, {"bpm", click_bpm}, {"expected", guide},
+               {"tag", {{"kind", "song"}, {"song_id", song_id}, {"track_id", track_id}, {"mode", own_pace ? "dtw_practice" : "jam_sync"}, {"min_confidence", hide}}}};
+        from = r.from, clicks = count_in ? click_bpm : 0;
+        project_->loop(repeat && r.to > 0 ? r.from : 0, repeat && r.to > 0 ? r.to : 0);
     }
-    const bool recorded = !song()->audio_path.empty();
-    auto notes = json::array();
-    for (const auto& n : expected_) notes.push_back({n->pitch_midi + n->cents_offset / 100, n->start_sec, n->duration_sec, n->velocity.value_or(90)});
-    const auto path = recorded ? song()->audio_path : juce::String(juce::CharPointer_UTF8(backing.c_str())).trim().toStdString();
-    if (path.empty() && notes.empty()) return message = "This part has no notes to play", changed(kShell);
-    json jam = {{"loop_start_sec", r.from}, {"loop_end_sec", r.to}, {"loop", repeat && r.to > 0}, {"playback_rate", speed}, {"metronome_enabled", click && click_bpm > 0},
-                {"count_in", count_in && click_bpm > 0}, {"bpm", click_bpm}, {"expected", guide},
-                {"tag", {{"kind", "song"}, {"song_id", song_id}, {"track_id", track_id}, {"mode", own_pace ? "dtw_practice" : "jam_sync"}, {"min_confidence", hide}}}};
-    if (recorded) jam["synth"] = {{"part", notes}};
-    else if (path.empty()) jam["synth"] = {{"backing", notes}};
-    const auto start = [this](json j, const std::string& file) {
-        j["audio_path"] = file;
-        engine_->send("set_mix", mix()), engine_->send("start_jam", std::move(j));
-    };
-    if (!recorded || !elsewhere_) return start(std::move(jam), path);
-    preparing = "Getting the recording…", changed(kShell | kTransport);  // from the server, the first time
-    api_.ask("POST", "/recording", {{"audio_path", path}}, [this, alive = std::weak_ptr(alive_), start, jam = std::move(jam), n = ++asked_](const Api::Answer& a) {
-        if (alive.expired() || n != asked_) return;
-        preparing.clear(), changed(kShell | kTransport);
-        if (!a.ok()) return message = "Could not get the recording: " + a.error, void();
-        start(jam, text(a.body, "audio_path"));
-    });
+    arrange(true);
+    project_->stop();
+    project_->set_speed(speed);
+    project_->play(from - (clicks > 0 ? 4 * 60 / clicks : 0));  // a bar early: the count-in
+    engine_->ears().follow(project_.get());
+    starting_ = std::move(jam);
+    roll(++asked_, 1000);
 }
 // Stop goes back to the start marker; with "stay where you stopped" in Setup the marker moves there.
 void Model::stop(std::optional<bool> stay) {
-    ++asked_, preparing.clear();
+    ++asked_, preparing.clear(), starting_ = nullptr;
     if (const auto j = now ? now->jam_now() : std::nullopt; j && stay.value_or(prefs->getBoolValue("stopInPlace", false)) && j->elapsed >= 0 && !drill && loop.to <= 0) set_loop({j->song_time(), 0});
     engine_->send("stop_jam");
+    if (project_) project_->stop();
 }
 void Model::jump(int dir) {
     if (!can_jump() || loop.to > 0) return;
@@ -566,12 +653,22 @@ void Model::jump(int dir) {
 void Model::set_speed(double v) {
     speed = v, changed(kTransport);
     juce::Timer::callAfterDelay(40, [this, alive = std::weak_ptr(alive_), n = ++speeding_] {  // a drag passes many values
-        if (!alive.expired() && n == speeding_ && playing) engine_->send("set_speed", {{"playback_rate", speed}});
+        if (alive.expired() || n != speeding_ || !playing || !project_) return;
+        // The jam goes over 70 ms ahead, as soon as it can, and its take ends there; Tracktion with it.
+        auto& ears = engine_->ears();
+        engine_->send("set_speed", {{"playback_rate", speed}});
+        speed_at(ears.clock() + std::uint64_t(0.07 * ears.sample_rate()), n);
     });
+}
+void Model::speed_at(std::uint64_t sample, int n) {
+    if (n != speeding_ || !project_) return;
+    if (auto& ears = engine_->ears(); ears.clock() < sample)
+        return juce::Timer::callAfterDelay(1, [this, alive = std::weak_ptr(alive_), sample, n] { if (!alive.expired()) speed_at(sample, n); });
+    project_->set_speed(speed), engine_->ears().follow(project_.get());
 }
 void Model::set_fade(double v) {
     fade = v, prefs->setValue("fade", v);
-    if (playing) engine_->send("set_mix", mix());
+    arrange(false);
 }
 
 // --- takes --------------------------------------------------------------------------------------

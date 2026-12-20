@@ -1,6 +1,9 @@
 // The live engine of f0craft-rt inside the application: the same audio callback, takes, calibration and
-// commands (engine-rt/src/session/live_session.hpp), on a thread here instead of behind a socket.
+// commands (engine-rt/src/session/live_session.hpp), on a thread here instead of behind a socket. It
+// hears and clicks through Ears, on Tracktion's sound card; the song plays in Tracktion.
 #pragma once
+
+#include "ears.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -66,6 +69,7 @@ struct Telemetry {
 class Engine {
 public:
     struct Options {
+        te::Engine* sound = nullptr;  // whose sound card; it outlives this
         bool silent = false;  // a pretend sound card that hears what it plays, for tests
         std::string takes;    // folder for takes the library hasn't stored yet; "" = in memory
         std::string input, output;  // devices chosen before
@@ -80,10 +84,13 @@ public:
     // Keys pressed since the last call, also those let go again meanwhile, so that each is drawn once.
     std::vector<Telemetry::Key> pressed();
     std::string trouble() const;
+    Ears& ears() { return *ears_; }
 
 private:
     void run();
     Options opt_;
+    std::unique_ptr<struct Pretend> card_;
+    std::unique_ptr<Ears> ears_;
     mutable std::mutex mu_;
     std::condition_variable wake_;
     std::vector<std::string> commands_;
