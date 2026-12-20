@@ -191,6 +191,18 @@ void Project::play(std::optional<double> from_sec) {
     if (from_sec) go_to(*from_sec);
     edit->getTransport().play(false);
 }
+void Project::sound_from(double song_sec) {
+    const auto at = te::TimePosition::fromSeconds(std::max(0.0, song_sec) / rate_);
+    bool moved = false;
+    const auto start = [&](te::Clip& c) {
+        if (std::abs((c.getPosition().getStart() - at).inSeconds()) < 1e-6) return;
+        c.setStart(at, true, false), moved = true;  // the same notes and sound in the same place, cut off before
+        if (auto* a = dynamic_cast<te::AudioClipBase*>(&c)) a->setFadeIn(te::TimeDuration::fromSeconds(song_sec > 0 ? 0.005 : 0));  // no click
+    };
+    for (auto& p : parts) start(*p.clip);
+    if (recording) for (auto* c : recording->getClips()) start(*c);
+    if (moved) edit->getTransport().ensureContextAllocated(true);  // now, not some blocks after play
+}
 void Project::stop() { edit->getTransport().stop(false, false); }
 void Project::go_to(double song_sec) { edit->getTransport().setPosition(te::TimePosition::fromSeconds(song_sec / rate_)); }
 

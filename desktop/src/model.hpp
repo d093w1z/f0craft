@@ -193,6 +193,7 @@ private:
     Api api_;
     std::unique_ptr<te::Engine> te_;
     std::unique_ptr<Project> project_;
+    te::BandlimitedWaveLookupTables::Ptr waves_;  // the synths' tables, made once off this thread; no project before
     const void* made_from_ = nullptr;  // the doc or the drill's part the project was made of
     std::string sound_;                // the file the project's recording is of
     json starting_;                    // a jam waiting for Tracktion to play

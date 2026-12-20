@@ -1,7 +1,9 @@
 // The window's model without a window: a song of a made-up library plays through its project on a pretend
 // sound card, its speed changes while it plays, and it stops. Two takes, of the part chosen, and song time
-// goes on without a jump.
+// goes on without a jump. The first song opens at once; a count-in in the middle of it is only clicks.
 #include "model.hpp"
+
+#include <tracktion_graph/tracktion_graph.h>
 
 #include <sqlite3.h>
 
@@ -13,6 +15,29 @@
 using namespace f0craft;
 using namespace f0craft::desk;
 using nlohmann::json;
+
+// After Tracktion on the pretend card: what the period plays, clicks and Tracktion together (the hosted device
+// gives its callbacks one buffer, in and out), and where Tracktion was in its timeline (samples) at each sample.
+struct Tap final : juce::AudioIODeviceCallback {
+    static constexpr std::size_t kMax = 48000 * 30;
+    std::atomic<te::EditPlaybackContext*> context{nullptr};
+    std::vector<float> in = std::vector<float>(kMax);
+    std::vector<double> pos = std::vector<double>(kMax, -1e9);
+    std::atomic<std::size_t> n{0};
+    void audioDeviceAboutToStart(juce::AudioIODevice*) override {}
+    void audioDeviceStopped() override {}
+    void audioDeviceIOCallbackWithContext(const float* const* i, int ins, float* const* o, int outs, int k, const juce::AudioIODeviceCallbackContext&) override {
+        for (int c = 0; c < outs; ++c) std::fill(o[c], o[c] + k, 0.0f);
+        auto* c = context.load();
+        const auto s = n.load();
+        if (!c || s + std::size_t(k) > kMax) return;
+        auto* ph = c->getNodePlayHead();  // Tracktion played this period just before
+        const bool on = ph && ph->isPlaying();
+        const auto start = on ? ph->referenceSamplePositionToTimelinePosition(ph->getReferenceSampleRange().getStart()) : 0;
+        for (int j = 0; j < k; ++j) in[s + std::size_t(j)] = ins > 1 ? 0.5f * (i[0][j] + i[1][j]) : ins > 0 ? i[0][j] : 0, pos[s + std::size_t(j)] = on ? double(start + j) : -1e9;
+        n.store(s + std::size_t(k));
+    }
+};
 
 static void wait(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
 
@@ -58,6 +83,8 @@ int main() {
         };
         until([&] { return m.part && m.project() && m.blocked().empty(); }, "the song");
         assert(m.track_id == "vocals_1");
+        std::printf("  the first song opened in %.0f ms\n", m.opened_ms);
+        assert(m.opened_ms < 200);
 
         // Song time at the sample clock: the jam's, as the window shows it, and Tracktion's, as the microphone's notes get it.
         std::vector<std::pair<double, double>> shown, heard;
@@ -105,6 +132,36 @@ int main() {
         }
         std::printf("  %d takes in the folder\n", takes);
         assert(takes == 2);
+
+        // A count-in at bar 5: only its clicks sound until the place, then the part's first note, on time.
+        Tap tap;
+        auto& devices = m.project()->engine.getDeviceManager().deviceManager;
+        auto* tracktion = (juce::AudioIODeviceCallback*)&m.project()->engine.getDeviceManager();  // a private base
+        devices.removeAudioCallback(tracktion);  // the callbacks after the first go last to first
+        devices.addAudioCallback(&tap), devices.addAudioCallback(tracktion);
+        m.set_speed(1);
+        wait(100), m.frame();
+        const double from = 8, sr = 48000;
+        m.play(Loop{from, 0});
+        tap.context.store(m.project()->edit->getTransport().getCurrentPlaybackContext());
+        until([&] { return m.now && m.now->state == "playing" && m.project()->song_time() > from + 0.6; }, "bar 5");
+        m.stop();
+        until([&] { return !m.playing; }, "the stop");
+        devices.removeAudioCallback(&tap);
+        double longest = 0, began = 0, last = -1, onset = -1;
+        int clicks = 0;
+        const std::size_t n = tap.n.load();
+        for (std::size_t g = 0; g < n; ++g) {
+            const double t = tap.pos[g] / sr;
+            if (tap.pos[g] < -1e8 || std::abs(tap.in[g]) < 1e-3f) continue;
+            if (t < from - 0.005) {
+                if (t - last > 0.005) began = t, ++clicks;
+                last = t, longest = std::max(longest, t - began);
+            } else if (onset < 0) onset = t;
+        }
+        std::printf("  count-in at %.0f s: %d sounds before it, the longest %.1f ms; the first note at %+.2f ms\n", from, clicks, longest * 1000, (onset - from) * 1000);
+        assert(clicks >= 3 && longest < 0.02);
+        assert(onset > 0 && std::abs(onset - from) < 0.005);
     }
     dir.deleteRecursively();
     std::printf("model_test passed\n");

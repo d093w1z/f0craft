@@ -46,6 +46,8 @@ public:
     void redo() { edit->getUndoManager().redo(); }
 
     void play(std::optional<double> from_sec = {});
+    // Nothing of the song sounds before `song_sec`: a count-in there is only clicks. 0 for all of it.
+    void sound_from(double song_sec);
     void stop();
     bool playing() const { return edit->getTransport().isPlaying(); }
     void go_to(double song_sec);

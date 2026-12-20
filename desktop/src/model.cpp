@@ -90,6 +90,11 @@ Model::Model(const Options& o) : elsewhere_(Api::elsewhere()), library_(o.librar
             message = juce::String(action).replaceCharacter('_', ' ').toStdString() + ": " + text(r, "detail"), changed(kShell);
         }); },
         .take = [this, later](json t) { later([this, t = std::make_shared<json>(std::move(t))] { keep_take(*t); }); }});
+    // Seconds to make, at the start: while they are made, songs open without their project.
+    juce::Thread::launch([this, later, rate = te_->getDeviceManager().getSampleRate()] {
+        auto w = te::BandlimitedWaveLookupTables::getLookupTables(rate);
+        later([this, w] { waves_ = w, make_project(), changed(kTransport); });
+    });
     reload_songs(false);
     open_song(o.song.empty() ? prefs->getValue("song").toStdString() : o.song);
     startTimer(1000);
@@ -323,6 +328,7 @@ void Model::apply_keys() {
 }
 
 void Model::make_project() {
+    if (!waves_) return;  // made when they are
     const void* of = drill ? static_cast<const void*>(part.get()) : doc.get();
     if (of == made_from_ && project_) return;
     if (project_) project_->stop();
@@ -604,6 +610,7 @@ void Model::play(std::optional<Loop> region) {
     // The song plays in Tracktion; the jam has the clicks, the count-in and the take, on Tracktion's clock.
     json jam;
     double from = 0, clicks = 0;  // clicks: the bpm of the count-in, 0 for none
+    int bar = 4;                  // beats of the count-in: a bar of the song's meter
     if (drill) {
         double end = 0;
         for (const auto& n : part->notes) end = std::max(end, n->start_sec + n->duration_sec);
@@ -624,7 +631,8 @@ void Model::play(std::optional<Loop> region) {
         double len = project_->length();
         if (project_->recording)
             for (auto* c : project_->recording->getClips()) len = std::max(len, c->getPosition().getEnd().inSeconds() * project_->speed());
-        jam = {{"duration_sec", len}, {"loop_start_sec", r.from}, {"loop_end_sec", r.to}, {"loop", repeat && r.to > 0}, {"playback_rate", speed},
+        if (const auto& m = doc->doc.global_analysis.time_signature; m && m->numerator >= 1 && m->numerator <= 16) bar = m->numerator;
+        jam = {{"duration_sec", len}, {"loop_start_sec", r.from}, {"loop_end_sec", r.to}, {"loop", repeat && r.to > 0}, {"playback_rate", speed}, {"beats_per_bar", bar},
                {"metronome_enabled", click && click_bpm > 0}, {"count_in", count_in && click_bpm > 0}, {"bpm", click_bpm}, {"expected", guide},
                {"tag", {{"kind", "song"}, {"song_id", song_id}, {"track_id", track_id}, {"mode", own_pace ? "dtw_practice" : "jam_sync"}, {"min_confidence", hide}}}};
         from = r.from, clicks = count_in ? click_bpm : 0;
@@ -633,7 +641,8 @@ void Model::play(std::optional<Loop> region) {
     arrange(true);
     project_->stop();
     project_->set_speed(speed);
-    project_->play(from - (clicks > 0 ? 4 * 60 / clicks : 0));  // a bar early: the count-in
+    project_->sound_from(clicks > 0 ? from : 0);
+    project_->play(from - (clicks > 0 ? bar * 60 / clicks : 0));  // a bar early: the count-in, of clicks only
     engine_->ears().follow(project_.get());
     starting_ = std::move(jam);
     roll(++asked_, 1000);
