@@ -173,7 +173,13 @@ The goal: the web app as one desktop program, good enough to be used as a DAW. T
 
 The order changes for that reason: **D2a, one engine, is new and comes first.** Every later stage would otherwise be built on a player that has to be thrown away. Plugins stay out of the first release.
 
-**The audio rule, and its exception.** Our own code in the callback never allocates, locks, reads files or runs Python. Tracktion and JUCE sometimes lock or allocate there (D1 counted 131 places). Accepting this is the price of not writing a DAW engine, and D5's two hours without drop-outs decides whether it was right. f0craft-rt, which the web and phone apps use, keeps the rule without exception.
+**The audio rule, looked at again (20 December 2026).** What matters is that no block of sound is ever late. "Never allocate, lock or read files in the callback" is the usual way to get there, and a sound one: each of these can take far longer than a block lasts, and only now and then, so tests miss it. But it is a means. A short lock that is almost never waited for does no harm, and engines in wide use have some. So in the desktop app:
+
+- *Required:* no late block. `speed_test` and `soak_test` measure it, and D5's two hours decide.
+- *Our own code in the callback* keeps to the rule, as it costs little there. An exception needs a reason and a measurement.
+- *Tracktion and JUCE* are judged by the measurement alone (D1 counted 131 places that lock or allocate). One that makes a block late is fixed or avoided; the others stay.
+
+f0craft-rt, which the web and phone apps use, already keeps the rule everywhere, so nothing changes there.
 
 ### 5b. The stages from here
 
