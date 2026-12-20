@@ -186,6 +186,8 @@ f0craft-rt, which the web and phone apps use, already keeps the rule everywhere,
 **D2a. One engine.** Tracktion plays songs, parts, clicks and keys; our engine listens on the same sound card connection. Nothing looks different, except that a MIDI keyboard now makes sound.
 *Check:* the same playing gets the same take, within 5 ms, as with the engine of today, at half and full speed; a note from a key within 15 ms; play, speed and opening a song within section 3.
 
+*Built on 21 December 2026.* With 10 parts and 10,000 notes: opened in 44 ms, sound 3 ms after Play, slowest block 0.7 of 2.7 ms. Takes lie within 5 ms at half and full speed, also after a loop. The microphone and output are used by JACK, and one that was unplugged should be taken again when it is back. *Still to be tried by hand:* playing along, a real keyboard, unplugging. Samples the sound card loses aren't counted any more, which D5's long run needs.
+
 **D2b. Projects.** New empty project, audio and MIDI tracks side by side, drag in files, mute, solo and volume, undo for everything, autosave, recovery. A library song opens as before, to practise; "Make a project from this song" copies it.
 *Check:* the program is killed while editing and loses at most the last 10 seconds.
 

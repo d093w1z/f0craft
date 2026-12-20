@@ -85,11 +85,13 @@ public:
     std::vector<Telemetry::Key> pressed();
     std::string trouble() const;
     Ears& ears() { return *ears_; }
+    void look_at_devices();  // once a second, message thread
 
 private:
     void run();
     Options opt_;
     std::unique_ptr<struct Pretend> card_;
+    std::unique_ptr<class SoundCard> sound_card_;
     std::unique_ptr<Ears> ears_;
     mutable std::mutex mu_;
     std::condition_variable wake_;

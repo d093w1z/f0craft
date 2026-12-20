@@ -16,7 +16,8 @@ class Ears final : public audio::EngineCore, juce::AudioIODeviceCallback, juce::
 public:
     // Its callback goes before Tracktion's: what Tracktion plays next is then this period, whatever the
     // device manager did since.
-    explicit Ears(te::Engine& e);
+    // card: what chooses the devices; null for a pretend one.
+    explicit Ears(te::Engine& e, class SoundCard* card = nullptr);
     ~Ears() override;
 
     // The project whose transport tells song time; null before that project goes. Message thread, and
@@ -58,6 +59,7 @@ private:
     Now said_;
 
     juce::AudioDeviceManager& devices_;
+    class SoundCard* card_;
     juce::AudioIODeviceCallback* tracktion_;
     std::atomic<te::EditPlaybackContext*> context_{nullptr};
     std::atomic<bool> busy_{false};  // the callback is using context_

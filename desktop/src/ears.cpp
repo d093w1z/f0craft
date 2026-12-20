@@ -1,5 +1,7 @@
 #include "ears.hpp"
 
+#include "sound_card.hpp"
+
 #include <tracktion_graph/tracktion_graph.h>
 
 #include <cstring>
@@ -8,7 +10,7 @@
 namespace f0craft::desk {
 
 // Tracktion's callback is a private base of its device manager.
-Ears::Ears(te::Engine& e) : devices_(e.getDeviceManager().deviceManager), tracktion_((juce::AudioIODeviceCallback*)&e.getDeviceManager()) {
+Ears::Ears(te::Engine& e, SoundCard* card) : devices_(e.getDeviceManager().deviceManager), card_(card), tracktion_((juce::AudioIODeviceCallback*)&e.getDeviceManager()) {
     // The device manager calls its first callback first; the others after, in an order of its own.
     devices_.removeAudioCallback(tracktion_);
     devices_.addAudioCallback(this);
@@ -131,18 +133,12 @@ audio::EngineCore::Links Ears::links() const {
 
 std::vector<audio::EngineCore::Device> Ears::devices(bool capture) const {
     std::vector<Device> out;
-    for (auto* t : devices_.getAvailableDeviceTypes())
-        for (const auto& name : t->getDeviceNames(capture)) out.push_back({name.toStdString(), {name.toStdString()}});
+    if (card_) for (const auto& name : card_->names(capture)) out.push_back({name, {name}});
     return out;
 }
 
 void Ears::use_audio(const std::string& input_port, const std::string& output_device) {
-    juce::MessageManager::callAsync([&d = devices_, in = juce::String(input_port), out = juce::String(output_device)] {
-        auto s = d.getAudioDeviceSetup();
-        if (in.isNotEmpty()) s.inputDeviceName = in;
-        if (out.isNotEmpty()) s.outputDeviceName = out;
-        d.setAudioDeviceSetup(s, true);
-    });
+    if (card_) juce::MessageManager::callAsync([card = card_, input_port, output_device] { card->use(input_port, output_device); });
 }
 
 audio::EngineCore::Choice Ears::choice() const {

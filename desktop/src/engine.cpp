@@ -1,5 +1,7 @@
 #include "engine.hpp"
 
+#include "sound_card.hpp"
+
 #include "audio/load_stereo.hpp"
 #include "session/live_session.hpp"
 
@@ -103,8 +105,13 @@ std::optional<Telemetry::Jam> Telemetry::jam_now() const {
 Engine::Engine(Options o) : opt_(std::move(o)) {
     auto& e = *opt_.sound;
     if (opt_.silent) card_ = std::make_unique<Pretend>(e);
-    else e.getDeviceManager().initialise();
-    ears_ = std::make_unique<Ears>(e);  // after the device opened: it starts at the device's rate
+    else {
+        setenv("PIPEWIRE_LATENCY", "256/48000", 0);
+        e.getDeviceManager().initialise(2, 2);
+        sound_card_ = std::make_unique<SoundCard>(e.getDeviceManager().deviceManager);
+        sound_card_->use(opt_.input, opt_.output);
+    }
+    ears_ = std::make_unique<Ears>(e, sound_card_.get());  // after the device opened: it starts at the device's rate
     if (card_) card_->start();
     thread_ = std::thread([this] { run(); });
 }
@@ -112,6 +119,8 @@ Engine::~Engine() {
     stop_ = true, wake_.notify_one(), thread_.join();
     ears_.reset(), card_.reset();
 }
+
+void Engine::look_at_devices() { if (sound_card_) sound_card_->look(); }
 
 void Engine::send(const std::string& action, json params) {
     {

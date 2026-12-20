@@ -81,6 +81,7 @@ Model::Model(const Options& o) : elsewhere_(Api::elsewhere()), library_(o.librar
     te_ = std::make_unique<te::Engine>(std::make_unique<te::PropertyStorage>(o.silent ? "f0craft-desktop-test" : "f0craft-desktop"), nullptr, std::make_unique<Behaviour>());
     engine_ = std::make_unique<Engine>(Engine::Options{
         .sound = te_.get(), .silent = o.silent, .takes = (Api::data() / "takes-waiting-desktop").string(),
+        .input = prefs->getValue("audioInput").toStdString(), .output = prefs->getValue("audioOutput").toStdString(),
         .connected = [this, later] { later([this] { connected(); }); },
         .result = [this, later](json r) { later([this, r] {
             const auto action = text(r, "action");
@@ -103,8 +104,6 @@ Model::~Model() { stopTimer(), cancelPendingUpdate(), prefs->saveIfNeeded(); }
 
 void Model::connected() {
     engine_->send("set_instrument", {{"kind", kind}, {"key", key}});
-    const auto in = prefs->getValue("audioInput").toStdString(), out = prefs->getValue("audioOutput").toStdString();
-    if (!in.empty() || !out.empty()) engine_->send("set_audio_devices", {{"input", in}, {"output", out}});
     engine_->send("send_takes");  // played before, and not stored yet
     calibration_seen_.clear();
     changed(kAll);
@@ -112,6 +111,7 @@ void Model::connected() {
 
 void Model::timerCallback() {
     ++ticks_;
+    engine_->look_at_devices();
     if (!api_up && !std::exchange(asking_up_, true))
         api_.get("/jobs", [this, alive = std::weak_ptr(alive_)](const Api::Answer& a) {
             if (alive.expired()) return;

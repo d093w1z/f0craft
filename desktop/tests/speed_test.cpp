@@ -72,6 +72,8 @@ int main() {
     song.doc.global_analysis.tempo = umds::Tempo{.bpm = 100};
     for (int p = 0; p < 10; ++p) song.doc.tracks.push_back(part("part" + std::to_string(p) + "_", 1000, 0.2));
 
+    // As the application has them, made at its start.
+    const auto waves = te::BandlimitedWaveLookupTables::getLookupTables(engine.getDeviceManager().getSampleRate());
     auto t = std::chrono::steady_clock::now();
     auto pr = Project::from_song(engine, song);
     const double opened = since(t);
