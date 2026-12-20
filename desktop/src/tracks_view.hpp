@@ -71,6 +71,8 @@ private:
     friend struct Header;
 
     void use(const Project* p);
+    Project* proj() const { return const_cast<Project*>(shown); }
+    void menu(te::AudioTrack* on);  // right-click on a header, or on the lanes with none
     void refresh();  // the edit changed
     void again();    // draw the still pictures again
     void zoom(double f, double px);

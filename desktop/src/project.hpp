@@ -53,6 +53,18 @@ public:
     te::AudioTrack::Ptr add_audio_track(const juce::String& name);
     // A track with an instrument and an empty part over the whole song.
     te::AudioTrack::Ptr add_midi_track(const juce::String& name);
+    // What a track's header does; each is one undo step, a volume drag too (changes of it within a moment join).
+    void remove_track(te::AudioTrack& t);
+    te::AudioTrack::Ptr duplicate_track(te::AudioTrack& t);
+    void rename_track(te::AudioTrack& t, const juce::String& name);
+    // To place `to` among the tracks shown (not the keys'), from 0.
+    void move_track(te::AudioTrack& t, int to);
+    void set_track_colour(te::AudioTrack& t, juce::Colour c);
+    void set_mute(te::AudioTrack& t, bool on);
+    void set_solo(te::AudioTrack& t, bool on);
+    void set_arm(te::AudioTrack& t, bool on);
+    void set_volume(te::AudioTrack& t, float db);
+    void set_pan(te::AudioTrack& t, float pan);  // -1 left, 1 right
     // Whether the keyboard makes sound, and how loud (dB). The keys still reach whoever listens.
     void hear_keys(bool on, float db);
     void undo() { edit->getUndoManager().undo(); }
@@ -93,7 +105,7 @@ private:
     void listen_to_keys();
     void instrument(te::AudioTrack& t, float db);
     void ready();
-    double length_ = 0, rate_ = 1, changed_at_ = 0, changed_ms_ = -1e9, loop_from_ = 0, loop_to_ = 0;
+    double length_ = 0, rate_ = 1, changed_at_ = 0, changed_ms_ = -1e9, loop_from_ = 0, loop_to_ = 0, changed_volume_ = -1e9;
 };
 
 }  // namespace f0craft::desk

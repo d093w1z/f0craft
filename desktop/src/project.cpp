@@ -241,6 +241,52 @@ te::AudioTrack::Ptr Project::add_midi_track(const juce::String& name) {
     return track;
 }
 
+void Project::remove_track(te::AudioTrack& t) {
+    edit->getUndoManager().beginNewTransaction();
+    std::erase_if(parts, [&](const Part& p) { return p.track.get() == &t; });
+    if (recording.get() == &t) recording = nullptr;
+    edit->deleteTrack(&t);
+}
+te::AudioTrack::Ptr Project::duplicate_track(te::AudioTrack& t) {
+    edit->getUndoManager().beginNewTransaction();
+    return dynamic_cast<te::AudioTrack*>(edit->copyTrack(&t, te::TrackInsertPoint(nullptr, &t)).get());
+}
+void Project::rename_track(te::AudioTrack& t, const juce::String& name) { edit->getUndoManager().beginNewTransaction(), t.setName(name); }
+void Project::move_track(te::AudioTrack& t, int to) {
+    juce::Array<te::AudioTrack*> others;
+    for (auto* x : tracks()) if (x != &t && x != keys.get()) others.add(x);
+    to = std::clamp(to, 0, others.size());
+    edit->getUndoManager().beginNewTransaction();
+    if (to > 0) return edit->moveTrack(&t, te::TrackInsertPoint(nullptr, others[to - 1]));
+    // First: Tracktion's "after nothing" is not before the first.
+    const int cur = edit->state.indexOf(t.state), at = others.isEmpty() ? cur : edit->state.indexOf(others[0]->state);
+    if (cur >= 0 && at >= 0) edit->state.moveChild(cur, cur < at ? at - 1 : at, &edit->getUndoManager());
+}
+void Project::set_track_colour(te::AudioTrack& t, juce::Colour c) { edit->getUndoManager().beginNewTransaction(), t.setColour(c); }
+void Project::set_mute(te::AudioTrack& t, bool on) {
+    edit->getUndoManager().beginNewTransaction();
+    t.state.setProperty(te::IDs::mute, on, &edit->getUndoManager());
+}
+void Project::set_solo(te::AudioTrack& t, bool on) {
+    edit->getUndoManager().beginNewTransaction();
+    t.state.setProperty(te::IDs::solo, on, &edit->getUndoManager());
+}
+void Project::set_arm(te::AudioTrack& t, bool on) {
+    edit->getUndoManager().beginNewTransaction();
+    t.state.setProperty(juce::Identifier("f0_arm"), on, &edit->getUndoManager());
+}
+static void one_step(te::Edit& e, double& last) {
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (now - last > 600) e.getUndoManager().beginNewTransaction();
+    last = now;
+}
+void Project::set_volume(te::AudioTrack& t, float db) {
+    if (auto* p = t.getVolumePlugin()) one_step(*edit, changed_volume_), p->setVolumeDb(db);
+}
+void Project::set_pan(te::AudioTrack& t, float pan) {
+    if (auto* p = t.getVolumePlugin()) one_step(*edit, changed_volume_), p->setPan(pan);
+}
+
 void Project::changeListenerCallback(juce::ChangeBroadcaster*) {
     waves_ = te::BandlimitedWaveLookupTables::getLookupTables(engine.getDeviceManager().getSampleRate());
     listen_to_keys();

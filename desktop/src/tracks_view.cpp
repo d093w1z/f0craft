@@ -22,20 +22,42 @@ juce::Colour colour_of(const te::Track& t) {
 
 struct TracksView::Header : juce::Component {
     Header(TracksView& x, te::AudioTrack& tr) : v(x), t(tr),
-        mute("M", [this] { t.setMute(!t.isMuted(false)); }, Button::chip), solo("S", [this] { t.setSolo(!t.isSolo(false)); }, Button::chip),
-        arm("", [this] { t.state.setProperty(kArm, !bool(t.state[kArm]), nullptr); }, Button::chip),
+        mute("M", [this] { v.proj()->set_mute(t, !t.isMuted(false)); }, Button::chip), solo("S", [this] { v.proj()->set_solo(t, !t.isSolo(false)); }, Button::chip),
+        arm("", [this] { v.proj()->set_arm(t, !bool(t.state[kArm])); }, Button::chip),
         volume("Volume", {-60, 6, .5, 0}, db(), [](double d) { return juce::String(d, 1).toStdString() + " dB"; },
-               [](const std::string& s) { return juce::String(s).getDoubleValue(); }, [this](double d) { if (auto* p = t.getVolumePlugin()) p->setVolumeDb(float(d)); }) {
+               [](const std::string& s) { return juce::String(s).getDoubleValue(); }, [this](double d) { v.proj()->set_volume(t, float(d)); }) {
         setOpaque(true);
         mute.tip("Mute"), solo.tip("Solo"), arm.tip("Arm for recording");
         arm.ink = Token::record, arm.icon = [](juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c) { g.setColour(c), g.fillEllipse(r.withSizeKeepingCentre(9, 9)); };
         for (auto* c : {&mute.it(), &solo.it(), &arm.it(), &volume.it()}) addAndMakeVisible(c);
+        name.setMultiLine(false), name.setFont(font(1, true)), addChildComponent(name);
+        name.onReturnKey = [this] { commit(); }, name.onEscapeKey = [this] { name.setVisible(false); }, name.onFocusLost = [this] { commit(); };
         update();
     }
     TracksView& v;
     te::AudioTrack& t;
     Button mute, solo, arm;
     Value volume;
+    juce::TextEditor name;
+    bool dragged = false;
+
+    void commit() {
+        if (!name.isVisible()) return;
+        name.setVisible(false);
+        if (name.getText().isNotEmpty() && name.getText() != t.getName()) v.proj()->rename_track(t, name.getText());
+    }
+    void rename() { name.setText(t.getName(), false), name.setVisible(true), name.grabKeyboardFocus(), name.selectAll(); }
+    void mouseDown(const juce::MouseEvent& e) override {
+        dragged = false;
+        if (e.mods.isPopupMenu()) v.menu(&t);
+    }
+    void mouseDrag(const juce::MouseEvent& e) override { if (!e.mods.isPopupMenu() && std::abs(e.getDistanceFromDragStartY()) > 6) dragged = true; }
+    void mouseUp(const juce::MouseEvent& e) override {
+        if (!dragged || e.mods.isPopupMenu()) return;
+        const int to = (e.getEventRelativeTo(&v.header_box).y + v.lanes.scroll_y) / kLane;
+        if (to >= 0 && to < int(v.lanes.tracks.size())) v.proj()->move_track(t, to);
+    }
+    void mouseDoubleClick(const juce::MouseEvent&) override { rename(); }
 
     float db() const { auto* p = t.getVolumePlugin(); return p ? p->getVolumeDb() : 0; }
     void update() { mute.lit(t.isMuted(false)), solo.lit(t.isSolo(false)), arm.lit(bool(t.state[kArm])), volume.set(db()), repaint(); }
@@ -43,6 +65,7 @@ struct TracksView::Header : juce::Component {
         int x = 14;
         for (auto* b : {&mute, &solo, &arm}) b->setBounds(x, 34, 26, 24), x += 30;
         volume.setBounds(x + 2, 34, getWidth() - x - 12, 24);
+        name.setBounds(10, 5, getWidth() - 18, 24);
     }
     void paint(juce::Graphics& g) override {
         g.fillAll(colour(Token::raised));
@@ -152,6 +175,7 @@ struct TracksView::Still : juce::Component {
             g.setColour(col), g.fillRectList(bars);
         }
     }
+    void mouseDown(const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) v.menu(nullptr); }
     void mouseDoubleClick(const juce::MouseEvent& e) override {
         if (auto* c = dynamic_cast<te::MidiClip*>(v.lanes.clip_at(e.position))) v.open(c);
     }
@@ -268,6 +292,31 @@ void TracksView::refresh() {
         for (auto& h : headers) h->update();
     }
     again();
+}
+void TracksView::menu(te::AudioTrack* t) {
+    auto* p = proj();
+    if (!p) return;
+    const auto n = std::to_string(lanes.tracks.size() + 1);
+    std::vector<Command> c{{"Add audio track", "", [p, n] { p->add_audio_track("Audio " + n); }},
+                           {"Add MIDI track", "", [p, n] { p->add_midi_track("MIDI " + n); }}};
+    if (t) {
+        const int i = int(std::find(lanes.tracks.begin(), lanes.tracks.end(), t) - lanes.tracks.begin());
+        c.push_back({});
+        c.push_back({"Rename", "", [this, i] { if (i < int(headers.size())) headers[std::size_t(i)]->rename(); }});
+        c.push_back({"Duplicate", "", [p, t] { p->duplicate_track(*t); }});
+        c.push_back({"Remove", "", [p, t] { p->remove_track(*t); }});
+        c.push_back({"Move up", "", [p, t, i] { p->move_track(*t, i - 1); }, i == 0});
+        c.push_back({"Move down", "", [p, t, i] { p->move_track(*t, i + 1); }, i + 1 >= int(lanes.tracks.size())});
+        c.push_back({});
+        c.push_back({t->isMuted(false) ? "Unmute" : "Mute", "", [p, t] { p->set_mute(*t, !t->isMuted(false)); }});
+        c.push_back({t->isSolo(false) ? "Unsolo" : "Solo", "", [p, t] { p->set_solo(*t, !t->isSolo(false)); }});
+        c.push_back({bool(t->state[kArm]) ? "Disarm" : "Arm for recording", "", [p, t] { p->set_arm(*t, !bool(t->state[kArm])); }});
+        c.push_back({"Pan to centre", "", [p, t] { p->set_pan(*t, 0); }});
+        c.push_back({});
+        const std::pair<const char*, juce::uint32> cols[]{{"Red", 0xffe05a5a}, {"Orange", 0xffe0903a}, {"Green", 0xff5ab86a}, {"Blue", 0xff4a8fe0}, {"Purple", 0xff9a6ae0}, {"Automatic", 0}};
+        for (const auto& [name, rgba] : cols) c.push_back({std::string("Colour: ") + name, "", [p, t, rgba] { p->set_track_colour(*t, juce::Colour(rgba)); }});
+    }
+    open_menu(c);
 }
 void TracksView::again() { still->repaint(), roll->repaint(); }
 
