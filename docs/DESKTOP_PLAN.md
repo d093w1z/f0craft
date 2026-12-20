@@ -1,6 +1,6 @@
 # Plan: F0Craft as one desktop application
 
-Draft of 19 December 2026. D0, the proof of D1 and the web app's interface (D6, brought forward) are built; the rest is a plan.
+Draft of 19 December 2026. D0, the proof of D1 and the web app's interface (D6, brought forward) are built; the rest is a plan, checked again against the code on 20 December 2026 (section 5a).
 
 **Recommendation:** first take the waits out of today's app (D0). Then build a native desktop app on JUCE and Tracktion Engine, one program with no browser and no separate engine (D1 to D7), with a go or no-go decision after a small proof (D1). The web Studio stays usable until the new app does everything it does.
 
@@ -32,10 +32,10 @@ A rewrite alone would therefore not cure the slowness; the first stage should. T
 |---|---|---|
 | Change speed while playing | **Yes**, since D0 | D0 |
 | One application, one icon, one window | Engine, server and browser tab | D1 |
-| New empty project | No, only import | D2 |
-| Several tracks seen together | One part at a time | D2 |
-| Drag in audio and MIDI files | Yes, but each becomes a new song | D2 |
-| Undo for everything, autosave, recovery after a crash | Undo for the notes of one part | D2 |
+| New empty project | No, only import | D2b |
+| Several tracks seen together | One part at a time | D2b |
+| Drag in audio and MIDI files | Yes, but each becomes a new song | D2b |
+| Undo for everything, autosave, recovery after a crash | Undo for the notes of one part | D2b |
 | Clips: move, split, trim, duplicate, loop | No | D3 |
 | Right-click menus | Notes, sections, songs and takes, since D0 | D3 everywhere |
 | Copy, cut, paste, duplicate, select all | Only Alt-drag | D3 |
@@ -43,7 +43,7 @@ A rewrite alone would therefore not cure the slowness; the first stage should. T
 | Shortcuts that can be changed | Fixed | D3 |
 | Separate a recording and turn it into MIDI | At import, whole song only | D4, also for a selected stretch |
 | Export a part of it | A stretch or all of it, one part or all, MIDI only | D4 for any tracks as MIDI, audio, score or tab |
-| Play instruments from a keyboard | No | D5, a simple one in D1 |
+| Play instruments from a keyboard | Only in the proof | D2a, a simple one; D5 the rest |
 | Volume, pan, mute, solo, effects | One crossfader | D5 |
 | Plugins (VST3, LV2) | No | D5 |
 | Record audio and MIDI to a track | Takes are kept as notes for scoring | D5 |
@@ -158,23 +158,45 @@ Removing all of this would mean rewriting the core of Tracktion. The suggested e
 
 *Open:* how it sounds, a real MIDI keyboard, and D6's check, the same take scored the same in both apps. Both ask the same server for the score.
 
-**D2. Projects.** New empty project, audio and MIDI tracks, drag in files, transport, loop, undo, autosave, open the existing library.
+### 5a. Where it stands against the goal
+
+The goal: the web app as one desktop program, good enough to be used as a DAW. The first half is done, and its sound is confirmed on real hardware. The second half needs a change underneath, not only more functions:
+
+| Needed for a DAW | Today | So |
+|---|---|---|
+| A document with many tracks and clips | The window's model holds one open song and one part of it; the editor changes a copy of that part's notes | The Tracktion Edit of D1's `studio.cpp` becomes the document |
+| One engine that plays all of it | f0craft-rt's engine plays one recording and one part, with a plain synth | Tracktion plays. Our engine only listens: pitch, chords, takes, calibration |
+| Both on one clock | Each opens its own sound card connection | One connection; our engine is a second listener on it, as `heard.hpp` was in D1 |
+| An arrange view and a mixer | Neither | New views; the piano roll, theme and controls stay |
+| Each action once, for button, menu and key | Actions are written where they are used | One list of actions that all three read |
+| Import, separation and export without a terminal | Needs the repository's Python | Fetched on request, in D7 |
+
+The order changes for that reason: **D2a, one engine, is new and comes first.** Every later stage would otherwise be built on a player that has to be thrown away. Plugins stay out of the first release.
+
+**The audio rule, and its exception.** Our own code in the callback never allocates, locks, reads files or runs Python. Tracktion and JUCE sometimes lock or allocate there (D1 counted 131 places). Accepting this is the price of not writing a DAW engine, and D5's two hours without drop-outs decides whether it was right. f0craft-rt, which the web and phone apps use, keeps the rule without exception.
+
+### 5b. The stages from here
+
+**D2a. One engine.** Tracktion plays songs, parts, clicks and keys; our engine listens on the same sound card connection. Nothing looks different, except that a MIDI keyboard now makes sound.
+*Check:* the same playing gets the same take, within 5 ms, as with the engine of today, at half and full speed; a note from a key within 15 ms; play, speed and opening a song within section 3.
+
+**D2b. Projects.** New empty project, audio and MIDI tracks side by side, drag in files, mute, solo and volume, undo for everything, autosave, recovery. A library song opens as before, to practise; "Make a project from this song" copies it.
 *Check:* the program is killed while editing and loses at most the last 10 seconds.
 
-**D3. Arrange and edit.** Clips, piano roll, clipboard, quantize, velocities, right-click menus everywhere, changeable shortcuts.
-*Check:* a list of 30 everyday actions, each possible by menu and by key.
+**D3. Arrange and edit.** Clips: move, trim, split, duplicate, loop. The piano roll edits any MIDI clip. Clipboard, quantize, velocities, right-click menus everywhere, shortcuts that can be changed.
+*Check:* 30 everyday actions, each by menu and by key.
 
-**D4. Import and export.** Right-click a clip: "Separate into parts" or "Turn into MIDI", for the whole clip or the selected stretch. Export any stretch and any tracks as MIDI, WAV, FLAC, MusicXML or tab.
-*Check:* 8 bars of 2 tracks exported in each format and opened in another program, starting on the right beat.
+**D4. Import and export.** Right-click a clip: "Separate into parts" or "Turn into MIDI", whole or a stretch. Export any stretch and any tracks as MIDI, WAV, FLAC, MusicXML or tab.
+*Check:* 8 bars of 2 tracks exported in each format and read back, starting on the right beat.
 
-**D5. Sound.** Instruments, mixer, effects, plugins, recording, automation.
-*Check:* a plugin that crashes during the scan doesn't take the app with it; a recorded take lies within 2 ms of the beat after calibration; two hours without drop-outs.
+**D5. Sound.** Mixer, instruments, effects, recording, automation, tempo changes; then plugins, which the first release can do without.
+*Check:* a recorded take lies within 2 ms of the beat after calibration; a plugin that crashes during the scan doesn't take the app with it; two hours without drop-outs.
 
-**D6. Practise.** What the web Studio has is built, see above. Left: phases P18 to P21 of [TAB_PLAN.md](TAB_PLAN.md).
-*Check:* the same take gets the same score in both apps.
+**D6. Practise in a project.** What the web Studio has is built for library songs. Left: follow, score and keep takes against any MIDI track of a project. Then phases P18 to P21 of [TAB_PLAN.md](TAB_PLAN.md).
+*Check:* the same take gets the same score for the song and for a project made from it.
 
-**D7. Release.** AppImage and Windows installer; macOS if someone can test it. The web Studio is retired; the server stays for sync.
-*Check:* installed, and the first note heard, on a clean computer without a terminal.
+**D7. Release.** The analysis fetched on request from inside the app; AppImage and Windows installer; macOS if someone can test it. The web Studio is retired; the server stays for sync.
+*Check:* installed, a recording imported and the first note heard, on a clean computer without a terminal.
 
 ## 6. Risks
 
@@ -188,9 +210,9 @@ Removing all of this would mean rewriting the core of Tracktion. The suggested e
 
 ## 7. To decide
 
-1. **Right-click on a note:** a menu, as in most programs, or delete, as in FL Studio. Suggested: a menu, with an "as in FL Studio" setting.
-2. **Windows:** from D1, or at D7. Suggested: build it from D1, test it properly at D7.
-3. **Plugins in the first release:** suggested no; built-in instruments first.
+1. **Right-click on a note:** a menu, as in most programs, or delete, as in FL Studio. Planned: a menu, with an "as in FL Studio" setting.
+2. **Windows:** from D1, or at D7. Planned: at D7, as nothing has been built there yet.
+3. **Plugins in the first release:** planned no; built-in instruments first.
 
 ## Sources
 
