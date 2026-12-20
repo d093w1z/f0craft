@@ -1,4 +1,4 @@
-#include "studio.hpp"
+#include "project.hpp"
 
 #include "audio/load_stereo.hpp"
 
@@ -44,44 +44,60 @@ umds::Note note_of(const te::MidiNote& n, double clip_start_beat, double bpm) {
     return out;
 }
 
-Studio::Studio(te::Engine& e) : engine(e) { engine.getDeviceManager().addChangeListener(this); }
+Project::Project(te::Engine& e, double b) : engine(e), bpm(b) {
+    edit = te::Edit::createEdit({.engine = engine, .editState = te::createEmptyEdit(engine), .editProjectItemID = {}});
+    for (auto* t : tracks()) edit->deleteTrack(t);  // Tracktion's empty edit has a track of its own
+    edit->tempoSequence.getTempo(0)->setBpm(bpm);
+    waves_ = te::BandlimitedWaveLookupTables::getLookupTables(engine.getDeviceManager().getSampleRate());
+    engine.getDeviceManager().addChangeListener(this);
+}
 
-Studio::~Studio() {
+Project::~Project() {
     engine.getDeviceManager().removeChangeListener(this);
-    if (edit) edit->getTransport().stop(false, true);
+    edit->getTransport().stop(false, true);
     parts.clear(), recording = nullptr, keys = nullptr;
 }
 
-void Studio::instrument(te::AudioTrack& t, float db) {
+void Project::instrument(te::AudioTrack& t, float db) {
     auto p = edit->getPluginCache().createNewPlugin(te::FourOscPlugin::xmlTypeName, {});
     t.pluginList.insertPlugin(p, 0, nullptr);
     if (auto* v = t.getVolumePlugin()) v->setVolumeDb(db);
 }
 
-void Studio::open(const Song& s) {
-    if (edit) edit->getTransport().stop(false, true);
-    parts.clear(), recording = nullptr, keys = nullptr;
-    edit = te::Edit::createEdit({.engine = engine, .editState = te::createEmptyEdit(engine), .editProjectItemID = {}});
-    rate_ = 1;
+void Project::ready() {
+    keys = edit->insertNewAudioTrack(te::TrackInsertPoint::getEndOfTracks(*edit), nullptr);
+    keys->setName("Keys");
+    instrument(*keys, -6);
+    edit->getUndoManager().clearUndoHistory();
+    edit->getTransport().ensureContextAllocated();
+    listen_to_keys();
+}
+
+std::unique_ptr<Project> Project::empty(te::Engine& e, double bpm) {
+    std::unique_ptr<Project> p(new Project(e, bpm));
+    p->ready();
+    return p;
+}
+
+std::unique_ptr<Project> Project::from_song(te::Engine& e, const Song& s) {
     const auto& g = s.doc.global_analysis;
-    bpm = g.tempo ? g.tempo->bpm : 120.0;
-    auto& tempo = edit->tempoSequence;
-    tempo.getTempo(0)->setBpm(bpm);
-    if (g.time_signature) tempo.getTimeSig(0)->setStringTimeSig(juce::String(g.time_signature->numerator) + "/" + juce::String(g.time_signature->denominator));
-    length_ = s.doc.metadata.duration_sec;
+    std::unique_ptr<Project> p(new Project(e, g.tempo ? g.tempo->bpm : 120.0));
+    auto& edit = *p->edit;
+    const double bpm = p->bpm;
+    if (g.time_signature) edit.tempoSequence.getTimeSig(0)->setStringTimeSig(juce::String(g.time_signature->numerator) + "/" + juce::String(g.time_signature->denominator));
+    p->length_ = s.doc.metadata.duration_sec;
     for (const auto& t : s.doc.tracks)
-        for (const auto& n : t.notes) length_ = std::max(length_, n.start_sec + n.duration_sec);
+        for (const auto& n : t.notes) p->length_ = std::max(p->length_, n.start_sec + n.duration_sec);
 
     for (const auto& t : s.doc.tracks) {
         if (t.notes.empty()) continue;
-        auto track = edit->insertNewAudioTrack(te::TrackInsertPoint::getEndOfTracks(*edit), nullptr);
         auto name = juce::String(t.instrument).replaceCharacter('_', ' ');  // as the web Studio says it
         if (t.algorithm == "htdemucs+pyin") name << " (pitch tracker)";
         else if (t.provenance == "human_verified") name << " (checked)";
         name = name.substring(0, 1).toUpperCase() + name.substring(1);
-        track->setName(name);
-        instrument(*track, -12);
-        auto clip = track->insertMIDIClip(juce::String(t.track_id), {te::TimePosition(), te::TimePosition::fromSeconds(length_ + 1)}, nullptr);
+        auto track = p->add_midi_track(name);
+        auto clip = p->parts.back().clip;
+        clip->setName(juce::String(t.track_id));
         clip->state.setProperty(kTrack, juce::String(t.track_id), nullptr);
         clip->state.setProperty(kRole, juce::String(t.role), nullptr);
         clip->state.setProperty(kProvenance, juce::String(t.provenance), nullptr);
@@ -94,23 +110,35 @@ void Studio::open(const Song& s) {
             put_details(note, n);
             list.state.addChild(tree, -1, nullptr);
         }
-        parts.push_back({track, clip, name});
     }
-    keys = edit->insertNewAudioTrack(te::TrackInsertPoint::getEndOfTracks(*edit), nullptr);
-    keys->setName("Keys");
-    instrument(*keys, -6);
-    edit->getUndoManager().clearUndoHistory();
-    edit->getTransport().ensureContextAllocated();
-    listen_to_keys();
+    p->ready();
+    return p;
 }
 
-void Studio::changeListenerCallback(juce::ChangeBroadcaster*) {
+te::AudioTrack::Ptr Project::add_audio_track(const juce::String& name) {
+    // Before the keys, which stay last.
+    const auto all = tracks();
+    const int k = keys ? all.indexOf(keys.get()) : -1;
+    auto track = edit->insertNewAudioTrack(k >= 0 ? te::TrackInsertPoint(nullptr, k > 0 ? all[k - 1] : nullptr) : te::TrackInsertPoint::getEndOfTracks(*edit), nullptr);
+    track->setName(name);
+    return track;
+}
+
+te::AudioTrack::Ptr Project::add_midi_track(const juce::String& name) {
+    auto track = add_audio_track(name);
+    instrument(*track, -12);
+    auto clip = track->insertMIDIClip(name, {te::TimePosition(), te::TimePosition::fromSeconds((length_ + 1) / rate_)}, nullptr);
+    parts.push_back({track, clip, name});
+    return track;
+}
+
+void Project::changeListenerCallback(juce::ChangeBroadcaster*) {
     waves_ = te::BandlimitedWaveLookupTables::getLookupTables(engine.getDeviceManager().getSampleRate());
     listen_to_keys();
 }
 
-void Studio::listen_to_keys() {
-    if (!edit || !keys) return;
+void Project::listen_to_keys() {
+    if (!keys) return;
     for (auto& in : engine.getDeviceManager().getMidiInDevices()) in->setEnabled(true), in->setMonitorMode(te::InputDevice::MonitorMode::on);
     for (auto* in : edit->getAllInputDevices())  // but not Tracktion's sum of them all: each key would sound twice
         if (in->getInputDevice().isMidi() && in->getInputDevice().getDeviceID() != "all_midi_in" && !in->getTargets().contains(keys->itemID)) {
@@ -119,7 +147,7 @@ void Studio::listen_to_keys() {
     edit->restartPlayback();
 }
 
-juce::File Studio::decoded(const std::string& audio_path, const juce::File& folder) {
+juce::File Project::decoded(const std::string& audio_path, const juce::File& folder) {
     const juce::File src(juce::String::fromUTF8(audio_path.c_str()));
     const auto wav = folder.getChildFile(juce::String::toHexString((src.getFullPathName() + juce::String(src.getSize()) + juce::String(src.getLastModificationTime().toMilliseconds())).hashCode64()) + ".wav");
     if (wav.existsAsFile()) return wav;
@@ -138,7 +166,7 @@ juce::File Studio::decoded(const std::string& audio_path, const juce::File& fold
     return wav;
 }
 
-void Studio::add_recording(const juce::File& wav) {
+void Project::add_recording(const juce::File& wav) {
     recording = edit->insertNewAudioTrack(te::TrackInsertPoint(nullptr, nullptr), nullptr);
     recording->setName("Recording");
     const te::AudioFile file(engine, wav);
@@ -153,17 +181,14 @@ void Studio::add_recording(const juce::File& wav) {
     edit->getUndoManager().clearUndoHistory();
 }
 
-void Studio::play() {
-    if (edit) edit->getTransport().play(false);
+void Project::play(std::optional<double> from_sec) {
+    if (from_sec) go_to(*from_sec);
+    edit->getTransport().play(false);
 }
-void Studio::stop() {
-    if (edit) edit->getTransport().stop(false, false);
-}
-void Studio::go_to(double song_sec) {
-    if (edit) edit->getTransport().setPosition(te::TimePosition::fromSeconds(song_sec / rate_));
-}
-double Studio::song_time() const {
-    if (!edit) return 0;
+void Project::stop() { edit->getTransport().stop(false, false); }
+void Project::go_to(double song_sec) { edit->getTransport().setPosition(te::TimePosition::fromSeconds(song_sec / rate_)); }
+
+double Project::song_time() const {
     // The audio thread goes over to a new speed with its next block; until then its place is in old seconds.
     if (const double since = juce::Time::getMillisecondCounterHiRes() - changed_ms_; playing() && since < 50) return changed_at_ + since / 1000 * rate_;
     auto& tr = edit->getTransport();
@@ -171,14 +196,23 @@ double Studio::song_time() const {
     return tr.getPosition().inSeconds() * rate_;
 }
 
-void Studio::set_speed(double rate) {
+void Project::set_speed(double rate) {
     rate = std::clamp(rate, 0.25, 2.0);
-    if (!edit || rate == rate_) return;
+    if (rate == rate_) return;
     changed_at_ = song_time();
     changed_ms_ = juce::Time::getMillisecondCounterHiRes();
+    // Every tempo by the same factor: a song second is then 1 / rate played seconds wherever it is.
+    for (auto* t : edit->tempoSequence.getTempos()) t->setBpm(t->getBpm() / rate_ * rate);
     rate_ = rate;
-    edit->tempoSequence.getTempo(0)->setBpm(bpm * rate);
+    if (loop_to_ > loop_from_) loop(loop_from_, loop_to_);
     if (!playing()) go_to(changed_at_);
+}
+
+void Project::loop(double from_sec, double to_sec) {
+    loop_from_ = from_sec, loop_to_ = to_sec;
+    auto& tr = edit->getTransport();
+    if (to_sec > from_sec) tr.setLoopRange({te::TimePosition::fromSeconds(from_sec / rate_), te::TimePosition::fromSeconds(to_sec / rate_)});
+    tr.looping = to_sec > from_sec;
 }
 
 }  // namespace f0craft::desk

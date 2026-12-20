@@ -40,7 +40,7 @@ file(CREATE_LINK ${RUBBERBAND_INCLUDE}/rubberband ${CMAKE_BINARY_DIR}/include/ru
 
 set(RT ${CMAKE_CURRENT_SOURCE_DIR}/../engine-rt/src)
 # Everything but the window; JUCE's modules are compiled once, here.
-add_library(f0craft_desk STATIC src/library.cpp src/studio.cpp ${RT}/dsp/pitch_tracker.cpp)
+add_library(f0craft_desk STATIC src/library.cpp src/project.cpp ${RT}/dsp/pitch_tracker.cpp)
 target_include_directories(f0craft_desk PUBLIC src ${RT} ${CMAKE_BINARY_DIR}/include
   $<TARGET_PROPERTY:tracktion::tracktion_engine,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_definitions(f0craft_desk PUBLIC
@@ -71,6 +71,10 @@ add_executable(proof tests/proof.cpp)
 target_link_libraries(proof PRIVATE f0craft_desk)
 target_link_options(proof PRIVATE -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free)  # to count them in the audio callback
 add_test(NAME proof COMMAND proof)
+add_executable(project_test tests/project_test.cpp)
+target_link_libraries(project_test PRIVATE f0craft_desk)
+target_compile_options(project_test PRIVATE -UNDEBUG)
+add_test(NAME project_test COMMAND project_test)
 add_executable(music_test tests/music_test.cpp src/music.cpp)
 target_include_directories(music_test PRIVATE src)
 target_link_libraries(music_test PRIVATE f0craft_schema)

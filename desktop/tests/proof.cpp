@@ -1,7 +1,7 @@
 // The questions of stage D1 (docs/DESKTOP_PLAN.md) that need no window and no sound card: a thread plays
 // the card, a block every 2.7 ms, and what comes out is measured.
 #include "heard.hpp"
-#include "studio.hpp"
+#include "project.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -134,7 +134,7 @@ int main() {
         te::Engine engine(std::make_unique<te::PropertyStorage>("f0craft-proof"), nullptr, std::make_unique<Behaviour>());
         Card card(engine);
         engine.getDeviceManager().rescanMidiDeviceList();
-        Studio st(engine);
+        std::unique_ptr<Project> pr;
         wait(300);  // the devices are found on a timer
         const auto since = [](auto t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); };
 
@@ -144,7 +144,7 @@ int main() {
         song.doc.global_analysis.tempo = umds::Tempo{.bpm = 100};
         for (int p = 0; p < 10; ++p) song.doc.tracks.push_back(part(("part" + std::to_string(p) + "_").c_str(), 1000, 0.2));
         auto t = std::chrono::steady_clock::now();
-        st.open(song);
+        pr = Project::from_song(engine, song);
         const double opened = since(t);
         std::printf("open 10,000 notes: %.0f ms\n", opened);
 
@@ -154,20 +154,20 @@ int main() {
                 return a.pitch_midi == b.pitch_midi && a.cents_offset == b.cents_offset && a.confidence == b.confidence && a.source == b.source && a.velocity == b.velocity &&
                        a.pitch_contour && b.pitch_contour && a.pitch_contour->size() == b.pitch_contour->size() && a.pitch_contour->back().cents == b.pitch_contour->back().cents && std::abs(a.start_sec - b.start_sec) < 1e-6 && std::abs(a.duration_sec - b.duration_sec) < 1e-6;
             };
-            auto& clip = *st.parts[0].clip;
+            auto& clip = *pr->parts[0].clip;
             const auto& first = song.doc.tracks[0].notes;
             const auto all = [&](te::MidiClip& c, double from_beat, std::size_t from, std::size_t count) {
                 const auto notes = c.getSequence().getNotes();
                 if (std::size_t(notes.size()) < count) return false;
                 for (std::size_t i = 0; i < count; ++i)
-                    if (!same(first[from + i], note_of(*notes[int(i)], from_beat, st.bpm))) return false;
+                    if (!same(first[from + i], note_of(*notes[int(i)], from_beat, pr->bpm))) return false;
                 return true;
             };
             CHECK(all(clip, 0, 0, 1000));
-            auto& um = st.edit->getUndoManager();
+            auto& um = pr->edit->getUndoManager();
             um.beginNewTransaction();
             auto* copy = clip.getSequence().addNote(*clip.getSequence().getNote(5), &um);
-            CHECK(copy && same(first[5], note_of(*copy, 0, st.bpm)));
+            CHECK(copy && same(first[5], note_of(*copy, 0, pr->bpm)));
             um.beginNewTransaction();
             clip.getSequence().getNote(5)->setNoteNumber(99, &um);
             um.undo(), um.undo();
@@ -187,14 +187,14 @@ int main() {
                 CHECK(!kTimed || (paste < 50 && since(t1) < 50));
             }
             um.beginNewTransaction();
-            auto second = te::Clip::Ptr(st.parts[0].track->splitClip(clip, te::TimePosition::fromSeconds(100)));
+            auto second = te::Clip::Ptr(pr->parts[0].track->splitClip(clip, te::TimePosition::fromSeconds(100)));
             auto* right = dynamic_cast<te::MidiClip*>(second.get());
             CHECK(right && all(*right, right->getContentStartBeat().inBeats(), 0, 1000));  // Tracktion keeps all notes in both and shows a part
             um.undo();
-            CHECK(st.parts[0].track->getClips().size() == 1 && all(clip, 0, 0, 1000));
+            CHECK(pr->parts[0].track->getClips().size() == 1 && all(clip, 0, 0, 1000));
             const auto file = folder.getChildFile("song.xml");
-            st.edit->flushState();
-            CHECK(file.replaceWithText(st.edit->state.toXmlString()));
+            pr->edit->flushState();
+            CHECK(file.replaceWithText(pr->edit->state.toXmlString()));
             auto again = te::Edit::createEdit({.engine = engine, .editState = juce::ValueTree::fromXml(file.loadFileAsString()), .editProjectItemID = {}});
             auto* c = dynamic_cast<te::MidiClip*>(te::findClipForID(*again, clip.itemID));
             CHECK(c && all(*c, 0, 0, 1000) && c->state["f0_algorithm"].toString() == "basic_pitch");
@@ -216,23 +216,23 @@ int main() {
             if (!k) std::printf("key to sound, without the sound card: %.1f ms\n", at ? ms(at - card.key_at) : -1.0);
         }
         memory("three keys");
-        st.open(song);  // lets go of the keys
+        pr.reset(), pr = Project::from_song(engine, song);  // lets go of the keys
         wait(300), asked_for_memory = 0;
 
         // --- Play, 10,000 notes ---
-        for (auto& p : st.parts) p.track->setMute(false);
+        for (auto& p : pr->parts) p.track->setMute(false);
         std::vector<double> starts;
         float held = 0;  // the longest a block was kept waiting by Play
         for (int k = 0; k < 5; ++k) {
-            st.go_to(10 * k), wait(200);
+            pr->go_to(10 * k), wait(200);
             const auto from = card.now.load();
             const auto asked = std::chrono::steady_clock::now();
-            st.play();
+            pr->play();
             wait(250);
             const auto at = sounds(from);
             starts.push_back(at ? std::chrono::duration<double, std::milli>(card.done[at / kBlock] - asked).count() : 1e9);
             held = std::max(held, card.worst(from));
-            st.stop(), wait(600);
+            pr->stop(), wait(600);
         }
         std::printf("Play to sound, 10 parts:");
         for (double s : starts) std::printf(" %.0f", s);
@@ -241,14 +241,14 @@ int main() {
         CHECK(!kTimed || *std::max_element(starts.begin(), starts.end()) < 50);
         {
             memory("Play five times");
-            st.go_to(0), st.play(), wait(200), asked_for_memory = 0;
+            pr->go_to(0), pr->play(), wait(200), asked_for_memory = 0;
             const auto from = card.took.size();
             wait(3000), memory("3 s of 10 parts");
             auto x = std::vector<float>(card.took.begin() + long(from), card.took.begin() + long(from) + 1000);
             std::sort(x.begin(), x.end());
             std::printf("one block of %.2f ms: median %.2f, 99 of 100 under %.2f, worst %.2f ms\n", 1000 * kBlock / kRate, x[500], x[990], x[999]);
             CHECK(!kTimed || x[990] < 1000 * kBlock / kRate * 0.7);
-            st.stop();
+            pr->stop();
         }
 
         // --- a recording at another speed while it plays: a tone that rises 200 Hz a second, so that its
@@ -264,24 +264,24 @@ int main() {
         Song tone{{"t", "Tone", ""}, {}};
         tone.doc.metadata.duration_sec = 20;
         tone.doc.global_analysis.tempo = umds::Tempo{.bpm = 100};
-        st.open(tone);
-        st.add_recording(wav);
+        pr.reset(), pr = Project::from_song(engine, tone);
+        pr->add_recording(wav);
         wait(1000);
-        st.play(), wait(500), asked_for_memory = 0, wait(1000), memory("1 s of a recording");
+        pr->play(), wait(500), asked_for_memory = 0, wait(1000), memory("1 s of a recording");
         for (const double rate : {0.5, 1.25, 0.75, 1.0}) {
             const auto asked = card.now.load();
-            const double before = st.song_time();
-            st.set_speed(rate);
+            const double before = pr->song_time();
+            pr->set_speed(rate);
             double least = 1e9, most = -1e9;  // the line never jumps
             for (auto t0 = std::chrono::steady_clock::now(); since(t0) < 100; std::this_thread::sleep_for(std::chrono::milliseconds(1))) {
-                const double off = st.song_time() - before - since(t0) / 1000 * rate;
+                const double off = pr->song_time() - before - since(t0) / 1000 * rate;
                 least = std::min(least, off), most = std::max(most, off);
             }
             wait(700);
             const auto a = card.now.load();
-            const double p = st.song_time();
+            const double p = pr->song_time();
             wait(400);
-            const double moved = (st.song_time() - p) / (double(card.now - a) / kRate);
+            const double moved = (pr->song_time() - p) / (double(card.now - a) / kRate);
             // The longest silence after the change, and the pitch half a second later.
             std::size_t quiet = 0, longest = 0, last = asked;
             for (std::size_t i = asked; i < a; ++i) {
@@ -317,9 +317,9 @@ int main() {
             CHECK(!kTimed || ms(longest) < 20);
         }
         memory("four changes of speed, 5 s");
-        st.stop(), wait(200);
-        st.go_to(10), st.set_speed(0.5), wait(50);
-        CHECK(std::abs(st.song_time() - 10) < 0.01);  // also while nothing plays the place in the song stays
+        pr->stop(), wait(200);
+        pr->go_to(10), pr->set_speed(0.5), wait(50);
+        CHECK(std::abs(pr->song_time() - 10) < 0.01);  // also while nothing plays the place in the song stays
     }
     folder.deleteRecursively();
     std::puts(failures ? "FAILED" : "ok");

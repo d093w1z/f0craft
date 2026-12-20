@@ -1,5 +1,5 @@
-// A song of the library as a Tracktion Edit, and what the window does with it. No window here, so that
-// the tests can use it too. Message thread only, but for what says otherwise.
+// A project: a Tracktion Edit, made from a song of the library or empty, with its transport. No window
+// here, so that the tests can use it too. Message thread only, but for what says otherwise.
 #pragma once
 
 #include "library.hpp"
@@ -26,26 +26,35 @@ struct Behaviour : te::EngineBehaviour {
     bool areClipSlotsEnabled() override { return false; }
 };
 
-class Studio : juce::ChangeListener {
+class Project : juce::ChangeListener {
 public:
-    explicit Studio(te::Engine& e);
-    ~Studio() override;
+    static std::unique_ptr<Project> empty(te::Engine& e, double bpm = 120);
+    static std::unique_ptr<Project> from_song(te::Engine& e, const Song& s);
+    ~Project() override;
 
-    void open(const Song& s);  // replaces what was open
     // The song's recording as a WAV file, decoded as the engine does; made once. Any thread.
     static juce::File decoded(const std::string& audio_path, const juce::File& folder);
     void add_recording(const juce::File& wav);
 
-    void play();
+    juce::Array<te::AudioTrack*> tracks() const { return te::getAudioTracks(*edit); }
+    te::AudioTrack::Ptr add_audio_track(const juce::String& name);
+    // A track with an instrument and an empty part over the whole song.
+    te::AudioTrack::Ptr add_midi_track(const juce::String& name);
+    void undo() { edit->getUndoManager().undo(); }
+    void redo() { edit->getUndoManager().redo(); }
+
+    void play(std::optional<double> from_sec = {});
     void stop();
-    bool playing() const { return edit && edit->getTransport().isPlaying(); }
+    bool playing() const { return edit->getTransport().isPlaying(); }
     void go_to(double song_sec);
     // Now, in song seconds whatever the speed.
     double song_time() const;
     double length() const { return length_; }
-    // Song seconds per played second; also while playing.
+    // Song seconds per played second; also while playing. A factor over every tempo of the song.
     void set_speed(double rate);
     double speed() const { return rate_; }
+    // In song seconds; to <= from turns it off.
+    void loop(double from_sec, double to_sec);
 
     struct Part { te::AudioTrack::Ptr track; te::MidiClip::Ptr clip; juce::String name; };
     std::vector<Part> parts;
@@ -53,14 +62,16 @@ public:
 
     te::Engine& engine;
     std::unique_ptr<te::Edit> edit;
-    double bpm = 120;  // of the song at its own speed
+    double bpm = 120;  // of the song at its own speed, where it starts
 
 private:
+    Project(te::Engine& e, double bpm);
     te::BandlimitedWaveLookupTables::Ptr waves_;  // the synth's: 0.2 s to make, and gone with the last song if nobody holds them
     void changeListenerCallback(juce::ChangeBroadcaster*) override;  // a sound card or a keyboard came or went
     void listen_to_keys();
     void instrument(te::AudioTrack& t, float db);
-    double length_ = 0, rate_ = 1, changed_at_ = 0, changed_ms_ = -1e9;
+    void ready();
+    double length_ = 0, rate_ = 1, changed_at_ = 0, changed_ms_ = -1e9, loop_from_ = 0, loop_to_ = 0;
 };
 
 }  // namespace f0craft::desk
