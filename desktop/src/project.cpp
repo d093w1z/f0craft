@@ -64,6 +64,12 @@ void Project::instrument(te::AudioTrack& t, float db) {
     if (auto* v = t.getVolumePlugin()) v->setVolumeDb(db);
 }
 
+void Project::hear_keys(bool on, float db) {
+    if (!keys) return;
+    keys->setMute(!on);
+    if (auto* v = keys->getVolumePlugin()) v->setVolumeDb(db);
+}
+
 void Project::ready() {
     keys = edit->insertNewAudioTrack(te::TrackInsertPoint::getEndOfTracks(*edit), nullptr);
     keys->setName("Keys");

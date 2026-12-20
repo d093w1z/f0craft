@@ -40,6 +40,8 @@ public:
     te::AudioTrack::Ptr add_audio_track(const juce::String& name);
     // A track with an instrument and an empty part over the whole song.
     te::AudioTrack::Ptr add_midi_track(const juce::String& name);
+    // Whether the keyboard makes sound, and how loud (dB). The keys still reach whoever listens.
+    void hear_keys(bool on, float db);
     void undo() { edit->getUndoManager().undo(); }
     void redo() { edit->getUndoManager().redo(); }
 

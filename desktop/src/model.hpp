@@ -82,6 +82,7 @@ public:
     void choose_audio(const std::string& input, const std::string& output);
     std::string trouble() const { return engine_->trouble(); }
     const Project* project() const { return project_.get(); }  // what plays the song or the drill
+    void apply_keys();  // what the preferences say about the keyboard's sound
 
     // --- the library ---
     std::vector<Entry> songs;

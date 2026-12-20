@@ -318,6 +318,10 @@ void Model::use_song(std::shared_ptr<const Song> s, bool fresh) {
 
 // --- the project: Tracktion plays the song ------------------------------------------------------
 
+void Model::apply_keys() {
+    if (project_) project_->hear_keys(prefs->getBoolValue("hearKeys", true), float(prefs->getDoubleValue("keysDb", -6)));
+}
+
 void Model::make_project() {
     const void* of = drill ? static_cast<const void*>(part.get()) : doc.get();
     if (of == made_from_ && project_) return;
@@ -332,6 +336,7 @@ void Model::make_project() {
         for (const auto& n : part->notes) end = std::max(end, n->start_sec + n->duration_sec);
         project_->parts[0].clip->setEnd(te::TimePosition::fromSeconds(2 * (end + 2)), false);  // long enough at half speed
     } else project_ = Project::from_song(*te_, *doc);
+    apply_keys();
     project_->edit->setCountInMode(te::Edit::CountIn::twoBar);  // Tracktion then starts as early as a bar of clicks needs
     if (!drill && !doc->entry.audio_path.empty()) load_sound(doc->entry.audio_path, false);  // likely to be played
 }
