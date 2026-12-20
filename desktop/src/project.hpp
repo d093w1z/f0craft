@@ -78,6 +78,11 @@ public:
     void hear_keys(bool on, float db);
     void undo() { edit->getUndoManager().undo(); }
     void redo() { edit->getUndoManager().redo(); }
+    bool can_undo() const { return edit->getUndoManager().canUndo(); }
+    bool can_redo() const { return edit->getUndoManager().canRedo(); }
+    // The steps, the nearest first; a step of no name is "Edit".
+    juce::StringArray undo_steps() const { return steps(edit->getUndoManager().getUndoDescriptions()); }
+    juce::StringArray redo_steps() const { return steps(edit->getUndoManager().getRedoDescriptions()); }
 
     void play(std::optional<double> from_sec = {});
     // Nothing of the song sounds before `song_sec`: a count-in there is only clicks. 0 for all of it.
@@ -103,6 +108,7 @@ public:
     double bpm = 120;  // of the song at its own speed, where it starts
 
 private:
+    static juce::StringArray steps(juce::StringArray s) { for (auto& x : s) if (x.isEmpty()) x = "Edit"; return s; }
     Project(te::Engine& e, double bpm, std::unique_ptr<te::Edit> loaded = {});
     juce::ValueTree snapshot();                  // the edit as it is now, to write on any thread
     juce::File take_in(const juce::File& audio);  // the copy in audio/

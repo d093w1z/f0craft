@@ -488,6 +488,19 @@ void StudioView::make_songs() {
         if (projects_tab) {
             auto& r = list->make<Row>(8, false);
             r.make<Button>("Open…", [this] { m.choose_project(); }).enabled(idle), r.make<Button>("Save", [this] { m.save_project(); }).enabled(m.own()), r.make<Space>();
+            if (m.own() && m.project()) {
+                const auto us = m.project()->undo_steps(), rs = m.project()->redo_steps();
+                auto& u = list->make<Row>(8, false);
+                u.make<Button>("Undo", [this] { m.undo_project(); }).enabled(idle && !us.isEmpty()).tip(us.isEmpty() ? "Nothing to undo" : "Undo: " + us[0].toStdString() + " (Ctrl+Z)");
+                u.make<Button>("Redo", [this] { m.redo_project(); }).enabled(idle && !rs.isEmpty()).tip(rs.isEmpty() ? "Nothing to redo" : "Redo: " + rs[0].toStdString() + " (Ctrl+Shift+Z)");
+                u.make<Space>();
+                const auto step = [&](const std::string& what, bool now, bool undone, std::function<void()> f) { auto& b = list->make<Button>(what, std::move(f), Button::plain); b.left = b.grow = true, b.ink = undone ? Token::muted : Token::text, b.keys = now ? "now" : ""; b.enabled(idle); };
+                if (!us.isEmpty() || !rs.isEmpty()) {
+                    step("As opened", us.isEmpty(), false, [this, k = us.size()] { m.undo_project(k); });
+                    for (int i = std::min(us.size(), 12) - 1; i >= 0; --i) step(us[i].toStdString(), i == 0, false, [this, i] { m.undo_project(i); });
+                    for (int i = 0; i < std::min(rs.size(), 8); ++i) step(rs[i].toStdString(), false, true, [this, i] { m.redo_project(i + 1); });
+                }
+            }
             const auto here_folder = m.own() && m.project() ? m.project()->folder() : juce::File();
             if (m.own() && here_folder == juce::File())
                 list->make<ListRow>(std::vector<Run>{{"Untitled", Token::text, true}, {"Not saved yet", Token::muted}}, true, [] {});

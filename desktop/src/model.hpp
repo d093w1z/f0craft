@@ -162,6 +162,9 @@ public:
     // --- projects: folders of the user's own, apart from the songs of the library ---
     bool own() const { return own_; }  // a project is open, not a song
     bool unsaved() const;
+    // The open project's own history, `k` steps; transport, zoom and selection are not in it.
+    void undo_project(int k = 1) { for (; k > 0 && own_ && project_ && project_->can_undo(); --k) project_->undo(); changed(kAll); }
+    void redo_project(int k = 1) { for (; k > 0 && own_ && project_ && project_->can_redo(); --k) project_->redo(); changed(kAll); }
     std::string project_title() const;  // "Untitled" until it is saved
     std::vector<juce::File> recent() const;  // newest first, the ones still there
     // 1 save, 2 don't, 0 stay: asked once, before what would lose the work. Not set: no asking.
