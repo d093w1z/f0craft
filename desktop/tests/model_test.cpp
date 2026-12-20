@@ -162,6 +162,37 @@ int main() {
         std::printf("  count-in at %.0f s: %d sounds before it, the longest %.1f ms; the first note at %+.2f ms\n", from, clicks, longest * 1000, (onset - from) * 1000);
         assert(clicks >= 3 && longest < 0.02);
         assert(onset > 0 && std::abs(onset - from) < 0.005);
+
+        // Projects: new, a track, saved, opened again; one from a song leaves the library as it was.
+        const auto lib = juce::File(home + "/library.sqlite"), before = juce::File(home + "/library-before.sqlite");
+        assert(lib.copyFileTo(before));
+        const auto mine = juce::File(home + "/data/projects/Mine");
+        const auto project = [&] { return const_cast<Project*>(m.project()); };
+        int asked = 0;
+        m.ask_unsaved = [&](std::function<void(int)> then) { ++asked, then(0); };
+        m.new_project();
+        until([&] { return m.own() && m.project(); }, "the new project");
+        wait(400);
+        assert(!m.unsaved() && m.project()->keys);
+        const auto tracks = m.project()->tracks().size();
+        project()->add_midi_track("Piano");
+        wait(100);  // Tracktion says it changed on the message loop
+        assert(m.unsaved());
+        m.new_project();  // asked once, and the answer was to stay
+        assert(asked == 1 && m.unsaved());
+        assert(m.save_project_as("Mine") && mine.getChildFile("project.f0craft").existsAsFile() && !m.unsaved());
+        m.open_project(mine);
+        until([&] { return m.own() && m.project() && m.project()->folder() == mine; }, "the project again");
+        assert(m.project()->tracks().size() == tracks + 1 && m.recent().size() == 1 && asked == 1);
+
+        m.open_song("s1");
+        until([&] { return m.doc && !m.own() && m.project(); }, "the song again");
+        m.project_from_song("s1");
+        until([&] { return m.own() && !m.song(); }, "the project from the song");
+        assert(juce::File(home + "/data/projects/Made up/project.f0craft").existsAsFile() && m.project()->keys && !m.project()->parts.empty());
+        assert(lib.hasIdenticalContentTo(before));
+        m.remove_project(mine);
+        assert(!mine.exists() || !m.own());
     }
     dir.deleteRecursively();
     std::printf("model_test passed\n");

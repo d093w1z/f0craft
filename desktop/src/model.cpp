@@ -270,6 +270,7 @@ void Model::turn_to(const std::string& id) {  // nothing of the song before stay
     song_id = id;
 }
 void Model::open_song(const std::string& id) {
+    if (own_) return leave([this, id] { close_project(), open_song(id); });
     const bool fresh = id != song_id || !doc;
     open_import.clear();
     turn_to(id), message.clear();
@@ -319,6 +320,7 @@ void Model::use_song(std::shared_ptr<const Song> s, bool fresh) {
     }
     use_part();
     make_project();
+    if (!to_project_.empty() && to_project_ == doc->entry.id) own_project(nullptr);
 }
 
 // --- the project: Tracktion plays the song ------------------------------------------------------
@@ -330,11 +332,12 @@ void Model::apply_keys() {
 void Model::make_project() {
     if (!waves_) return;  // made when they are
     const void* of = drill ? static_cast<const void*>(part.get()) : doc.get();
-    if (of == made_from_ && project_) return;
+    if (own_ || (of == made_from_ && project_)) return;
     if (project_) project_->stop();
     engine_->ears().follow(nullptr);
     project_.reset(), sound_.clear(), starting_ = nullptr, made_from_ = of;
-    if (!of || (drill && !part)) return;
+    if (!of) return project_ = Project::empty(*te_), apply_keys();  // the keyboard sounds with nothing open
+    if (drill && !part) return;
     if (drill) {
         project_ = Project::empty(*te_, number(*drill, "tempo_bpm", 100));
         project_->add_midi_track("Drill");
@@ -821,6 +824,129 @@ void Model::practise(const std::optional<json>& d) { drill = d, use_part(); }
 
 // --- commands, for the palette ------------------------------------------------------------------
 
+// --- projects ---
+
+static juce::File data_dir() { return juce::File(Api::data().string()); }
+
+bool Model::unsaved() const {
+    if (!own_ || !project_) return false;
+    const auto f = project_->folder();
+    return project_->edit->hasChangedSinceSaved() || (f != juce::File() && Project::newer_autosave(f));
+}
+std::string Model::project_title() const {
+    return project_ && own_ && project_->folder() != juce::File() ? project_->folder().getFileName().toStdString() : "Untitled";
+}
+std::vector<juce::File> Model::recent() const {
+    std::vector<juce::File> r;
+    for (const auto& p : juce::StringArray::fromTokens(prefs->getValue("recentProjects"), "\n", ""))
+        if (p.isNotEmpty() && juce::File(p).isDirectory()) r.emplace_back(p);
+    return r;
+}
+void Model::remember(const juce::File& folder) {
+    juce::StringArray all;
+    all.add(folder.getFullPathName());
+    for (const auto& f : recent()) if (f != folder && all.size() < 12) all.add(f.getFullPathName());
+    prefs->setValue("recentProjects", all.joinIntoString("\n"));
+}
+void Model::leave(std::function<void()> go) {
+    if (!unsaved() || !ask_unsaved) return go();
+    ask_unsaved([this, go = std::move(go), alive = std::weak_ptr(alive_)](int choice) {
+        if (alive.expired() || choice == 0 || (choice == 1 && !save_project())) return;
+        go();
+    });
+}
+void Model::own_project(std::unique_ptr<Project> p) {
+    if (playing) stop();
+    const auto title = !p && doc ? doc->entry.title : std::string();
+    if (p) {
+        if (project_) project_->stop();
+        engine_->ears().follow(nullptr);
+        project_ = std::move(p), made_from_ = &own_, sound_.clear();
+    }
+    starting_ = nullptr, own_ = true, to_project_.clear(), message.clear();
+    turn_to("");
+    apply_keys();
+    if (!title.empty() && project_) {  // from a song: kept at once, under its title
+        auto f = Project::folder_for(data_dir(), juce::String::fromUTF8(title.c_str()));
+        for (int n = 2; f.exists(); ++n) f = Project::folder_for(data_dir(), juce::String::fromUTF8(title.c_str()) + " " + juce::String(n));
+        if (project_->save_to(f)) remember(f);
+    }
+    changed(kAll);
+}
+void Model::close_project() {
+    if (playing) stop();
+    own_ = false, made_from_ = nullptr;
+    if (project_) project_->stop();
+    engine_->ears().follow(nullptr);
+    project_.reset(), make_project();
+}
+void Model::new_project() {
+    leave([this] {
+        if (!waves_) return;
+        auto p = Project::empty(*te_);
+        const auto* raw = p.get();
+        p->edit->resetChangedStatus();
+        own_project(std::move(p));
+        // Tracktion marks a new edit as changed a moment after it is made: that is not the user's work.
+        juce::Timer::callAfterDelay(250, [this, raw, alive = std::weak_ptr(alive_)] {
+            if (!alive.expired() && project_.get() == raw && project_->folder() == juce::File() && !project_->edit->getUndoManager().canUndo()) project_->edit->resetChangedStatus();
+        });
+    });
+}
+void Model::open_project(const juce::File& folder) {
+    leave([this, folder] {
+        if (!waves_) return;
+        auto p = Project::open(*te_, folder, Project::newer_autosave(folder));
+        if (!p) return toast("This folder has no project to open");
+        remember(folder);
+        own_project(std::move(p));
+    });
+}
+bool Model::save_project() {
+    if (!own_ || !project_) return false;
+    auto f = project_->folder();
+    for (int n = 1; f == juce::File() || (n > 1 && f.exists()); ++n) f = Project::folder_for(data_dir(), n == 1 ? "Untitled" : "Untitled " + juce::String(n));
+    if (!project_->save_to(f)) return toast("The project could not be saved"), false;
+    remember(f), changed(kSongs | kShell);
+    return true;
+}
+bool Model::save_project_as(const std::string& name) {
+    if (!own_ || !project_) return false;
+    const auto f = Project::folder_for(data_dir(), juce::String::fromUTF8(name.c_str()));
+    if (f != project_->folder() && f.exists()) return toast("A project with this name is there already"), false;
+    if (!project_->save_to(f)) return toast("The project could not be saved"), false;
+    remember(f), changed(kSongs | kShell);
+    return true;
+}
+void Model::rename_project(const juce::File& folder, const std::string& name) {
+    const auto to = folder.getSiblingFile(Project::folder_for(data_dir(), juce::String::fromUTF8(name.c_str())).getFileName());
+    if (to == folder) return;
+    if (to.exists()) return toast("A project with this name is there already");
+    if (own_ && project_ && project_->folder() == folder) {  // open: written anew, then the old one goes
+        if (!project_->save_to(to)) return toast("The project could not be renamed");
+        folder.moveToTrash();
+    } else if (!folder.moveFileTo(to)) return toast("The project could not be renamed");
+    juce::StringArray all;
+    for (const auto& f : recent()) all.add((f == folder ? to : f).getFullPathName());
+    prefs->setValue("recentProjects", all.joinIntoString("\n"));
+    changed(kSongs | kShell);
+}
+void Model::remove_project(const juce::File& folder) {
+    if (own_ && project_ && project_->folder() == folder) close_project();
+    if (!folder.moveToTrash()) toast("The project could not be moved to the bin");
+    juce::StringArray all;
+    for (const auto& f : recent()) if (f != folder) all.add(f.getFullPathName());
+    prefs->setValue("recentProjects", all.joinIntoString("\n"));
+    changed(kAll);
+}
+void Model::project_from_song(const std::string& id) {
+    leave([this, id] {
+        if (own_) close_project();
+        if (doc && doc->entry.id == id && project_ && !drill) return own_project(nullptr);
+        to_project_ = id, open_song(id);
+    });
+}
+
 std::vector<Command> Model::commands() {
     const bool has = song() && !parts().empty();
     const bool still = !can_jump() || loop.to > 0;
@@ -834,6 +960,9 @@ std::vector<Command> Model::commands() {
         {click ? "Click off" : "Click on", "", [this] { click = !click, changed(kTransport); }, playing || click_bpm <= 0 || drill},
         {count_in ? "Count-in off" : "Count-in on", "", [this] { count_in = !count_in, prefs->setValue("countIn", count_in), changed(kTransport); }, playing || click_bpm <= 0 || drill},
         {"Clear the loop", "", [this] { set_loop({}); }, playing || (loop.from <= 0 && loop.to <= 0)},
+        {"New project", "Ctrl N", [this] { new_project(); }, playing},
+        {"Save the project", "Ctrl S", [this] { save_project(); }, !own_},
+        {"Save the project as…", "", [this] { if (ask_name) ask_name("Save the project as", project_title(), [this](std::string n) { save_project_as(n); }); }, !own_},
         {"Import a song…", "", [this] { choose_file(); }, playing},
         {"Add the demo song", "", [this] { import_demo(); }, playing},
         {"Export all parts as MIDI", "", [this] { export_midi("All parts"); }, !has},
@@ -842,6 +971,7 @@ std::vector<Command> Model::commands() {
         {browser_open ? "Hide the song list" : "Show the song list", "", [this] { browser_open = !browser_open, changed(kAll); }},
         {dock_open ? "Hide takes, coach and progress" : "Show takes, coach and progress", "", [this] { dock_open = !dock_open, changed(kAll); }},
     };
+    for (const auto& f : recent()) c.push_back({"Open project " + f.getFileName().toStdString(), "", [this, f] { open_project(f); }, playing});
     for (const auto& s : songs) if (s.id != song_id) c.push_back({"Open " + s.title, "", [this, id = s.id] { open_song(id); }, playing});
     for (const auto* t : parts()) if (t->track_id != track_id) c.push_back({"Show part: " + part_name(*t), "", [this, id = t->track_id] { show_part(id); }, playing || drill});
     return c;

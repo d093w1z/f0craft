@@ -49,6 +49,7 @@ private:
 
     Column songs{10, juce::BorderSize<int>(8, 10, 14, 10)};
     Scroll songs_scroll{songs};
+    bool projects_tab = false;  // the list shows projects, not songs
     Row *head = nullptr;
     Field* find = nullptr;
     Column *list = nullptr, *facts = nullptr;

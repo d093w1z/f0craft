@@ -159,8 +159,26 @@ public:
     void practise(const std::optional<json>& d);
     static bool is_drill(const std::string& track) { return track.starts_with("drill_"); }
 
+    // --- projects: folders of the user's own, apart from the songs of the library ---
+    bool own() const { return own_; }  // a project is open, not a song
+    bool unsaved() const;
+    std::string project_title() const;  // "Untitled" until it is saved
+    std::vector<juce::File> recent() const;  // newest first, the ones still there
+    // 1 save, 2 don't, 0 stay: asked once, before what would lose the work. Not set: no asking.
+    std::function<void(std::function<void(int)>)> ask_unsaved;
+    // A name for a project, from the user; the title says what for.
+    std::function<void(const std::string& title, const std::string& initial, std::function<void(std::string)>)> ask_name;
+    void leave(std::function<void()> go);  // go, once the open project is saved or let go
+    void new_project();
+    void open_project(const juce::File& folder);
+    bool save_project();
+    bool save_project_as(const std::string& name);
+    void rename_project(const juce::File& folder, const std::string& name);
+    void remove_project(const juce::File& folder);  // to the bin
+    void project_from_song(const std::string& id);
     std::vector<Command> commands();
     std::function<void()> choose_file;  // asks for a file to import
+    std::function<void()> choose_project;  // asks for a project's folder to open
 
 private:
     void timerCallback() override;
@@ -182,7 +200,12 @@ private:
     std::optional<Readout> read_out() const;
     json mix() const;
     std::string hide_key() const { return "hide." + song_id + "." + track_id; }
-    void make_project();                                  // for the song or the drill, if it hasn't one
+    void own_project(std::unique_ptr<Project> p);         // it is the open one; null: the one playing now
+    void close_project();                                 // back to a song, or to the empty one for the keys
+    void remember(const juce::File& folder);
+    bool own_ = false;
+    std::string to_project_;  // a song to make a project from, once it is open
+    void make_project();                                // for the song or the drill, if it hasn't one
     void load_sound(const std::string& path, bool play);  // the recording or a backing track, read off this thread
     void arrange(bool notes);                             // which part plays, what of it, how loud
     void roll(int n, int tries);                          // starts the jam once Tracktion plays

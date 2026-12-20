@@ -171,6 +171,22 @@ struct Main : juce::Component, juce::KeyListener {
         m.on_change = [this](int what) { make_topbar(), studio_view.changed(what), live_view.changed(what); if (what & Model::kShell) setup_view.frame(); };
         m.on_toast = [this](const std::string& s) { toasts.add(s); };
         m.choose_file = [this] { choose(); };
+        m.choose_project = [this] {
+            chooser = std::make_unique<juce::FileChooser>("Open a project", juce::File(Api::data().string()).getChildFile("projects"));
+            chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this](const juce::FileChooser& c) { if (const auto f = c.getResult(); f.isDirectory()) m.open_project(f); });
+        };
+        m.ask_unsaved = [](std::function<void(int)> then) {
+            juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::QuestionIcon).withTitle("Unsaved project")
+                .withMessage("This project has changes that are not saved.").withButton("Save", 1).withButton("Don't save", 2).withButton("Cancel", 0),
+                [then](int r) { then(r); });
+        };
+        m.ask_name = [](const std::string& title, const std::string& initial, std::function<void(std::string)> then) {
+            auto* w = new juce::AlertWindow(u8(title), "Name", juce::MessageBoxIconType::NoIcon);
+            w->addTextEditor("name", u8(initial)), w->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey)), w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+            w->enterModalState(true, juce::ModalCallbackFunction::create([w, then](int r) {
+                if (r == 1) if (const auto n = w->getTextEditorContents("name").trim(); n.isNotEmpty()) then(n.toStdString());
+            }), true);
+        };
         studio_view.on_edit = [this](StudioView::Editing e) { open(std::make_unique<EditDialog>(m, std::move(e))); };
         setup_view.on_theme = [this] { look.recolour(), sendLookAndFeelChange(), m.changed(Model::kAll), setup_view.refill(), repaint(); };
 
@@ -286,6 +302,8 @@ struct Main : juce::Component, juce::KeyListener {
         const auto mods = k.getModifiers();
         const auto letter = juce::CharacterFunctions::toLowerCase(juce::juce_wchar(k.getKeyCode()));
         if (mods.isCommandDown() && letter == 'k') return palette(), true;
+        if (mods.isCommandDown() && letter == 'n' && !m.playing) return m.new_project(), true;
+        if (mods.isCommandDown() && letter == 's') return m.save_project(), true;
         if (mods.isAltDown() && !mods.isCommandDown() && letter >= '1' && letter <= '3') return show(View(letter - '1')), true;
         if (view != studio) return false;
         if (!mods.isCommandDown() && !mods.isAltDown()) {
@@ -369,7 +387,7 @@ struct Window : juce::DocumentWindow {
         if (!main->checking) main->m.prefs->setValue("window", getWindowStateAsString());
         removeKeyListener(main);
     }
-    void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
+    void closeButtonPressed() override { static_cast<Main*>(getContentComponent())->m.leave([] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }); }
 };
 
 struct App : juce::JUCEApplication {

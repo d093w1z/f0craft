@@ -471,14 +471,37 @@ void StudioView::make_songs() {
         auto toggle = std::make_unique<Button>(open ? "‹" : "›", [this] { m.browser_open = !m.browser_open, m.changed(Model::kAll); });
         toggle->tip(open ? "Hide the song list" : "Show the song list").id = "browser";
         if (!open) return head->add(std::move(toggle)), void();
-        head->make<Text>("Songs", Token::text, 1.17f, true), head->make<Space>();
-        head->make<Button>("+ Import a song", [this] { m.choose_file(); }).enabled(idle).tip("Import a recording, a MIDI file, a MusicXML score or an .f0c file. Or drop files anywhere in the Studio.");
+        const auto tab = [this](const char* label, bool projects) {
+            head->make<Button>(label, [this, projects] { projects_tab = projects, m.changed(Model::kSongs); }, Button::tab).lit(projects_tab == projects);
+        };
+        tab("Songs", false), tab("Projects", true), head->make<Space>();
+        if (projects_tab) head->make<Button>("+ New project", [this] { m.new_project(); }).enabled(idle).tip("A project of your own, with tracks you add (Ctrl N)");
+        else head->make<Button>("+ Import a song", [this] { m.choose_file(); }).enabled(idle).tip("Import a recording, a MIDI file, a MusicXML score or an .f0c file. Or drop files anywhere in the Studio.");
         head->add(std::move(toggle));
     });
     songs.pieces[0]->it().setVisible(true);
     find->setVisible(open && m.songs.size() > 7), list->setVisible(open), facts->setVisible(open);
     list->refill([&] {
         if (!open) {
+            return;
+        }
+        if (projects_tab) {
+            auto& r = list->make<Row>(8, false);
+            r.make<Button>("Open…", [this] { m.choose_project(); }).enabled(idle), r.make<Button>("Save", [this] { m.save_project(); }).enabled(m.own()), r.make<Space>();
+            const auto here_folder = m.own() && m.project() ? m.project()->folder() : juce::File();
+            if (m.own() && here_folder == juce::File())
+                list->make<ListRow>(std::vector<Run>{{"Untitled", Token::text, true}, {"Not saved yet", Token::muted}}, true, [] {});
+            for (const auto& f : m.recent()) {
+                const bool here = f == here_folder;
+                auto& p = list->make<ListRow>(std::vector<Run>{{f.getFileName().toStdString(), Token::text, true}, {here && m.unsaved() ? "Open, not saved" : here ? "Open" : f.getParentDirectory().getFileName().toStdString(), Token::muted}}, here, [this, f] { m.open_project(f); });
+                const auto rename = [this, f] { if (m.ask_name) m.ask_name("Rename the project", f.getFileName().toStdString(), [this, f](std::string n) { m.rename_project(f, n); }); };
+                p.setEnabled(idle), p.more = rename, p.id = f.getFullPathName().toStdString();
+                p.menu = [this, f, here, rename] {
+                    open_menu({{"Open", "", [this, f] { m.open_project(f); }, m.playing || here}, {"Save as…", "", [this] { if (m.ask_name) m.ask_name("Save the project as", m.project_title(), [this](std::string n) { m.save_project_as(n); }); }, !here},
+                               {"Rename…", "", rename, m.playing}, {}, {"Remove, to the bin", "", [this, f] { m.remove_project(f); }, m.playing}});
+                };
+            }
+            if (m.recent().empty() && !m.own()) list->make<Text>("No projects yet. Press New project, or make one from a song, in its menu.", Token::muted);
             return;
         }
         if (!m.library_error.empty()) return list->make<Text>(m.library_error, Token::error), void();
@@ -498,7 +521,7 @@ void StudioView::make_songs() {
             const auto edit = [this, s] { if (on_edit) on_edit({true, s.id, s.title, ""}); };
             r.setEnabled(idle), r.more = edit, r.id = s.id;
             r.menu = [this, s, here, edit] {
-                open_menu({{"Open", "", [this, s] { m.open_song(s.id); }, m.playing || here}, {"Rename or remove…", "", edit, m.playing}, {}, {"Export all parts as MIDI", "", [this, s] { m.export_midi(s.title, {}, 0, 0, s.id); }}});
+                open_menu({{"Open", "", [this, s] { m.open_song(s.id); }, m.playing || here}, {"Rename or remove…", "", edit, m.playing}, {"Make a project from this song", "", [this, s] { m.project_from_song(s.id); }, m.playing}, {},{"Export all parts as MIDI", "", [this, s] { m.export_midi(s.title, {}, 0, 0, s.id); }}});
             };
         }
         if (m.songs_read && m.songs.empty() && m.imports.empty()) {
