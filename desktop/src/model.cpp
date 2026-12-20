@@ -94,7 +94,11 @@ Model::Model(const Options& o) : elsewhere_(Api::elsewhere()), library_(o.librar
     // Seconds to make, at the start: while they are made, songs open without their project.
     juce::Thread::launch([this, later, rate = te_->getDeviceManager().getSampleRate()] {
         auto w = te::BandlimitedWaveLookupTables::getLookupTables(rate);
-        later([this, w] { waves_ = w, make_project(), changed(kTransport); });
+        later([this, w] {
+            waves_ = w, make_project();
+            if (doc && !to_project_.empty() && to_project_ == doc->entry.id) own_project(nullptr);
+            changed(kTransport);
+        });
     });
     reload_songs(false);
     open_song(o.song.empty() ? prefs->getValue("song").toStdString() : o.song);
@@ -149,7 +153,7 @@ void Model::frame() {
     const auto before = now;
     now = engine_->now(), pressed = engine_->pressed();
     if (!before != !now) changed(kAll);
-    const bool on = now && now->state != "stopped";
+    const bool on = (now && now->state != "stopped") || (own_ && project_ && project_->playing());
     if (on != playing) {
         playing = on;
         if (playing) dock_after_ = dock_open, dock_open = false, message.clear();  // the roll gets the room of the lower panel
@@ -320,7 +324,7 @@ void Model::use_song(std::shared_ptr<const Song> s, bool fresh) {
     }
     use_part();
     make_project();
-    if (!to_project_.empty() && to_project_ == doc->entry.id) own_project(nullptr);
+    if (!to_project_.empty() && to_project_ == doc->entry.id && project_) own_project(nullptr);  // else when the tables are ready
 }
 
 // --- the project: Tracktion plays the song ------------------------------------------------------
@@ -594,6 +598,7 @@ void Model::poll_imports() {
 
 std::string Model::blocked() const {
     if (!now) { const auto t = trouble(); return t.empty() ? "Starting the sound…" : t; }
+    if (own_) return project_ ? preparing : "Opening the project…";
     if (!song()) return "Choose a song.";
     if (!drill && !part) return doc ? "This song has no part to play along with." : "Opening the song…";
     return preparing;
@@ -604,6 +609,7 @@ json Model::mix() const {
 }
 
 void Model::play(std::optional<Loop> region) {
+    if (own_ && project_ && blocked().empty()) return project_->play();  // a project just plays: no take, no score
     if (!song() || !part || !blocked().empty()) return;
     const auto r = region.value_or(loop);
     message.clear();

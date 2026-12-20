@@ -190,7 +190,7 @@ struct Transport : juce::Component {
     std::string seen;
     void frame() {
         const auto j = m.now ? m.now->jam_now() : std::nullopt;
-        const double at = j ? j->song_time() : m.loop.from;
+        const double at = j ? j->song_time() : m.own() && m.project() ? m.project()->song_time() : m.loop.from;
         const bool b = show_bars();
         const auto big = b ? bar_at(at) : clock(at);
         const auto other = [&](double t) { return b ? clock(t) : bar_at(t); };
