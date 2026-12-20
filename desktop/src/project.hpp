@@ -7,7 +7,9 @@
 #include <tracktion_engine/tracktion_engine.h>
 
 #include <future>
+#include <map>
 #include <memory>
+#include <optional>
 
 namespace f0craft::desk {
 
@@ -53,6 +55,13 @@ public:
     te::AudioTrack::Ptr add_audio_track(const juce::String& name);
     // A track with an instrument and an empty part over the whole song.
     te::AudioTrack::Ptr add_midi_track(const juce::String& name);
+    // What came of a drop or a dialog: the tracks made, the files that could not be read, and the tempo of a
+    // MIDI file. `was_empty`: nothing was on the timeline before.
+    struct Imported { std::vector<te::AudioTrack*> tracks; std::vector<juce::String> bad; std::optional<double> bpm; bool was_empty = false; };
+    // Audio files become clips (copied into the project) starting at `at_sec`, a MIDI file a track for each
+    // channel with notes. One file alone with `onto` goes on that track, any more each on a track of its own.
+    Imported add_files(const juce::Array<juce::File>& files, double at_sec, te::AudioTrack* onto = nullptr);
+    void set_bpm(double to);
     // What a track's header does; each is one undo step, a volume drag too (changes of it within a moment join).
     void remove_track(te::AudioTrack& t);
     te::AudioTrack::Ptr duplicate_track(te::AudioTrack& t);

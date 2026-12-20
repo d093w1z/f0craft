@@ -318,6 +318,43 @@ void TracksView::menu(te::AudioTrack* t) {
     }
     open_menu(c);
 }
+void TracksView::bring(const juce::StringArray& names, std::optional<juce::Point<int>> at) {
+    auto* p = proj();
+    if (!p) return;
+    double t = p->song_time();
+    te::AudioTrack* onto = nullptr;
+    if (at) {
+        const auto q = still->getLocalPoint(this, *at).toFloat();
+        t = lanes.line.snap(lanes.line.T(std::max(q.x, float(kHead))), 1);
+        if (const int i = lanes.index_at(q.y); i >= 0) onto = lanes.tracks[std::size_t(i)];
+    }
+    juce::Array<juce::File> files;
+    for (const auto& n : names) files.add(juce::File(n));
+    const auto r = p->add_files(files, t, onto);
+    if (!r.bad.empty()) {
+        juce::StringArray bad;
+        for (const auto& b : r.bad) bad.add(b);
+        m.toast("Could not read " + bad.joinIntoString(", ").toStdString());
+    }
+    if (r.was_empty && r.bpm && !r.tracks.empty() && std::abs(*r.bpm - p->bpm) > .01) {
+        const double bpm = *r.bpm;
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::QuestionIcon).withTitle("Use the file's tempo?")
+                                         .withMessage("The MIDI file plays at " + juce::String(bpm, 1) + " beats a minute. The project is at " + juce::String(p->bpm, 1) + ".")
+                                         .withButton("Use " + juce::String(bpm, 1), 1).withButton("Keep mine", 0),
+                                     [self = juce::Component::SafePointer<TracksView>(this), bpm](int choice) {
+                                         if (self && choice == 1 && self->proj()) self->proj()->set_bpm(bpm);
+                                     });
+    }
+}
+void TracksView::import_dialog() {
+    if (!proj()) return;
+    chooser = std::make_unique<juce::FileChooser>("Add audio or MIDI files", juce::File::getSpecialLocation(juce::File::userMusicDirectory), "*.wav;*.mp3;*.flac;*.ogg;*.m4a;*.aac;*.opus;*.aif;*.aiff;*.mid;*.midi");
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectMultipleItems, [this](const juce::FileChooser& c) {
+        juce::StringArray names;
+        for (const auto& f : c.getResults()) names.add(f.getFullPathName());
+        if (!names.isEmpty()) bring(names, std::nullopt);
+    });
+}
 void TracksView::again() { still->repaint(), roll->repaint(); }
 
 void TracksView::frame() {

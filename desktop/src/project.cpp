@@ -241,6 +241,65 @@ te::AudioTrack::Ptr Project::add_midi_track(const juce::String& name) {
     return track;
 }
 
+void Project::set_bpm(double to) {
+    edit->getUndoManager().beginNewTransaction();
+    for (auto* t : edit->tempoSequence.getTempos()) t->setBpm(to);
+    bpm = to;
+}
+
+Project::Imported Project::add_files(const juce::Array<juce::File>& files, double at_sec, te::AudioTrack* onto) {
+    Imported r;
+    r.was_empty = true;
+    for (auto* t : tracks()) if (t != keys.get() && t->getClips().size() > 0) r.was_empty = false;
+    edit->getUndoManager().beginNewTransaction();
+    const auto at = te::TimePosition::fromSeconds(std::max(0.0, at_sec));
+    for (const auto& f : files) {
+        const auto name = f.getFileNameWithoutExtension();
+        if (f.hasFileExtension("mid;midi")) {
+            juce::MidiFile mf;
+            juce::FileInputStream in(f);
+            if (!in.openedOk() || !mf.readFrom(in) || mf.getTimeFormat() <= 0) { r.bad.push_back(f.getFileName()); continue; }
+            const double ppq = mf.getTimeFormat();
+            struct N { int pitch, vel; double b, l; };
+            std::map<int, std::vector<N>> by_channel;
+            for (int i = 0; i < mf.getNumTracks(); ++i) {
+                auto seq = *mf.getTrack(i);
+                seq.updateMatchedPairs();
+                for (auto* e : seq) {
+                    const auto& m = e->message;
+                    if (m.isTempoMetaEvent() && !r.bpm) r.bpm = 60 / m.getTempoSecondsPerQuarterNote();
+                    if (!m.isNoteOn() || !e->noteOffObject) continue;
+                    const double b = m.getTimeStamp() / ppq;
+                    by_channel[m.getChannel()].push_back({m.getNoteNumber(), m.getVelocity(), b, std::max(.05, e->noteOffObject->message.getTimeStamp() / ppq - b)});
+                }
+            }
+            if (by_channel.empty()) { r.bad.push_back(f.getFileName()); continue; }
+            for (const auto& [ch, notes] : by_channel) {
+                double end = 1;
+                for (const auto& n : notes) end = std::max(end, n.b + n.l);
+                const auto label = by_channel.size() > 1 ? name + " " + juce::String(ch) : name;
+                auto track = add_audio_track(label);
+                instrument(*track, -12);
+                const auto from = edit->tempoSequence.toBeats(at);
+                auto clip = track->insertMIDIClip(label, {at, edit->tempoSequence.toTime(from + te::BeatDuration::fromBeats(end))}, nullptr);
+                parts.push_back({track, clip, label});
+                for (const auto& n : notes)
+                    clip->getSequence().state.addChild(te::createValueTree(te::IDs::NOTE, te::IDs::p, n.pitch, te::IDs::b, n.b, te::IDs::l, n.l, te::IDs::v, n.vel, te::IDs::c, 0), -1, nullptr);
+                r.tracks.push_back(track.get());
+            }
+            continue;
+        }
+        const te::AudioFile file(engine, f);
+        if (!file.isValid() || file.getLength() <= 0) { r.bad.push_back(f.getFileName()); continue; }
+        const auto in = take_in(f);
+        const bool here = files.size() == 1 && onto && !std::any_of(parts.begin(), parts.end(), [&](const Part& p) { return p.track.get() == onto; });
+        te::AudioTrack::Ptr track = here ? te::AudioTrack::Ptr(onto) : add_audio_track(name);
+        track->insertWaveClip(name, in, {{at, at + te::TimeDuration::fromSeconds(file.getLength())}, {}}, false);
+        r.tracks.push_back(track.get());
+    }
+    return r;
+}
+
 void Project::remove_track(te::AudioTrack& t) {
     edit->getUndoManager().beginNewTransaction();
     std::erase_if(parts, [&](const Part& p) { return p.track.get() == &t; });

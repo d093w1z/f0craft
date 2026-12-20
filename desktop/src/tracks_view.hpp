@@ -49,13 +49,18 @@ struct Lanes {
     }
 };
 
-class TracksView : public juce::Component, juce::ValueTree::Listener, juce::ScrollBar::Listener {
+class TracksView : public juce::Component, public juce::FileDragAndDropTarget, juce::ValueTree::Listener, juce::ScrollBar::Listener {
 public:
     explicit TracksView(Model& m);
     ~TracksView() override;
     void changed(int what);  // Model::What
     void frame();            // with every picture of the screen
     void resized() override;
+    // Audio and MIDI files into the project: at a point of this view (dropped), or at the playhead (none).
+    void bring(const juce::StringArray& files, std::optional<juce::Point<int>> at);
+    void import_dialog();  // Ctrl I
+    bool isInterestedInFileDrag(const juce::StringArray&) override { return shown != nullptr; }
+    void filesDropped(const juce::StringArray& files, int x, int y) override { bring(files, juce::Point<int>(x, y)); }
 
     double paint_ms = 0, worst_ms = 0;  // of the still picture
     int paints = 0;
@@ -104,6 +109,7 @@ private:
     std::vector<std::unique_ptr<Header>> headers;
     juce::ScrollBar bar_x{false}, bar_y{true};
     std::unique_ptr<Button> follow_back;
+    std::unique_ptr<juce::FileChooser> chooser;
 };
 
 }  // namespace f0craft::desk

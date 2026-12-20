@@ -305,6 +305,7 @@ struct Main : juce::Component, juce::KeyListener {
         if (mods.isCommandDown() && letter == 'k') return palette(), true;
         if (mods.isCommandDown() && letter == 'n' && !m.playing) return m.new_project(), true;
         if (mods.isCommandDown() && letter == 's') return m.save_project(), true;
+        if (mods.isCommandDown() && letter == 'i' && view == studio && m.own()) return studio_view.tracks.import_dialog(), true;
         if (mods.isAltDown() && !mods.isCommandDown() && letter >= '1' && letter <= '3') return show(View(letter - '1')), true;
         if (view != studio) return false;
         if (!mods.isCommandDown() && !mods.isAltDown()) {
