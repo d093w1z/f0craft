@@ -41,9 +41,10 @@ void EngineCore::wait_past(std::uint64_t sample) const {
 
 std::int64_t EngineCore::start_jam(JamParams p) {
     stop_jam();
+    const bool placed = place(p);
     jam_ = make_jam(std::move(p));
     const auto soonest = std::int64_t(clock() + 2 * period_.load(std::memory_order_relaxed)) - std::int64_t(jam_->p.from);
-    jam_->p.start_sample = std::max(jam_->p.start_sample, soonest);
+    if (!placed) jam_->p.start_sample = std::max(jam_->p.start_sample, soonest);
     rt_jam_.store(jam_.get(), std::memory_order_release);
     unmute_.store(true, std::memory_order_release);  // a new jam gets a fresh output guard
     playing_.store(true, std::memory_order_release);

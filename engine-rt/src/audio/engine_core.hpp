@@ -124,8 +124,8 @@ public:
     }
     // Song position (seconds, on the song's own timeline whatever the rate) at master sample s,
     // or -1 if stopped or still counting in. A jam that doesn't loop stays at the region's end
-    // once it has played through.
-    double song_time(std::uint64_t s) const noexcept;
+    // once it has played through. A platform with a transport of its own may tell it instead.
+    virtual double song_time(std::uint64_t s) const noexcept;
 
     rt::SpscQueue<InputBlock, 256> input;  // ~1.4 s at 256-sample periods
     rt::SpscQueue<MidiEvent, 1024> midi;
@@ -133,6 +133,9 @@ public:
 protected:
     // Before the callback runs.
     void set_rate(std::uint32_t sample_rate);
+    // A platform whose song plays elsewhere puts a new jam on that song's clock here (start_sample, and
+    // what of it sounds). True: start_jam keeps it as it is.
+    virtual bool place(JamParams&) const { return false; }
 
     // The callback, in this order. t0: master sample of the period's first frame. Outputs are
     // overwritten. `in` may be null where the mic comes separately, through push_input. `lost`: samples the hardware moved on without us before this period.
