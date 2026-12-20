@@ -6,6 +6,7 @@
 
 #include <tracktion_engine/tracktion_engine.h>
 
+#include <future>
 #include <memory>
 
 namespace f0craft::desk {
@@ -26,11 +27,23 @@ struct Behaviour : te::EngineBehaviour {
     bool areClipSlotsEnabled() override { return false; }
 };
 
-class Project : juce::ChangeListener {
+class Project : juce::ChangeListener, juce::Timer {
 public:
     static std::unique_ptr<Project> empty(te::Engine& e, double bpm = 120);
     static std::unique_ptr<Project> from_song(te::Engine& e, const Song& s);
     ~Project() override;
+
+    // A project is a folder <data>/projects/<name>/: project.f0craft, and audio/ with every sound it uses.
+    // Any name gives a folder right there, never one elsewhere.
+    static juce::File folder_for(const juce::File& data, const juce::String& name);
+    // Null if there is nothing to open. `autosaved`: as it was autosaved, not as it was saved.
+    static std::unique_ptr<Project> open(te::Engine& e, const juce::File& folder, bool autosaved = false);
+    // The autosave is newer than the saved project: offer it on open.
+    static bool newer_autosave(const juce::File& folder);
+    // Saved there, and from then on autosaved beside it at most a few seconds after each change.
+    bool save_to(const juce::File& folder);
+    bool save() { return folder_ != juce::File() && save_to(folder_); }
+    juce::File folder() const { return folder_; }
 
     // The song's recording as a WAV file, decoded as the engine does; made once. Any thread.
     static juce::File decoded(const std::string& audio_path, const juce::File& folder);
@@ -69,7 +82,12 @@ public:
     double bpm = 120;  // of the song at its own speed, where it starts
 
 private:
-    Project(te::Engine& e, double bpm);
+    Project(te::Engine& e, double bpm, std::unique_ptr<te::Edit> loaded = {});
+    juce::ValueTree snapshot();                  // the edit as it is now, to write on any thread
+    juce::File take_in(const juce::File& audio);  // the copy in audio/
+    void timerCallback() override;               // the autosave
+    juce::File folder_;
+    std::future<bool> writing_;
     te::BandlimitedWaveLookupTables::Ptr waves_;  // the synth's: 0.2 s to make, and gone with the last song if nobody holds them
     void changeListenerCallback(juce::ChangeBroadcaster*) override;  // a sound card or a keyboard came or went
     void listen_to_keys();

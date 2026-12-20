@@ -9,8 +9,104 @@ namespace f0craft::desk {
 namespace {
 using nlohmann::json;
 const juce::Identifier kId("f0_id"), kCents("f0_cents"), kConfidence("f0_confidence"), kSource("f0_source"), kCurve("f0_curve"), kMeta("f0_meta"),
-    kNoVelocity("f0_no_velocity"), kAlgorithm("f0_algorithm"), kProvenance("f0_provenance"), kTrack("f0_track"), kRole("f0_role");
+    kNoVelocity("f0_no_velocity"), kAlgorithm("f0_algorithm"), kProvenance("f0_provenance"), kTrack("f0_track"), kRole("f0_role"),
+    kBpm("f0_bpm"), kLength("f0_length"), kRate("f0_rate"), kIs("f0_is");
+const char* const kFile = "project.f0craft";
+juce::File autosave_of(const juce::File& folder) { return folder.getChildFile(juce::String(kFile) + ".autosave"); }
+
+// Written beside it and renamed: never half a file. Binary, as curves are kept so. Any thread.
+bool write(const juce::ValueTree& state, const juce::File& to) {
+    const juce::TemporaryFile tmp(to);
+    {
+        juce::FileOutputStream os(tmp.getFile());
+        if (!os.openedOk()) return false;
+        state.writeToStream(os);
+        os.flush();
+        if (os.getStatus().failed()) return false;
+    }
+    return tmp.overwriteTargetFileWithTemporary();
+}
 }  // namespace
+
+juce::File Project::folder_for(const juce::File& data, const juce::String& name) {
+    auto n = juce::File::createLegalFileName(name.replaceCharacters("/\\", "--")).trim().trimCharactersAtStart(". ").trim();
+    if (n.isEmpty()) n = "Untitled";
+    return data.getChildFile("projects").getChildFile(n);
+}
+
+bool Project::newer_autosave(const juce::File& folder) {
+    const auto a = autosave_of(folder), f = folder.getChildFile(kFile);
+    return a.existsAsFile() && (!f.existsAsFile() || a.getLastModificationTime() > f.getLastModificationTime());
+}
+
+std::unique_ptr<Project> Project::open(te::Engine& e, const juce::File& folder, bool autosaved) {
+    const auto main = folder.getChildFile(kFile), from = autosaved ? autosave_of(folder) : main;
+    if (!from.existsAsFile()) return nullptr;
+    const auto state = te::loadEditFromFile(e, from, te::ProjectItemID{});
+    if (!state.hasType(te::IDs::EDIT)) return nullptr;
+    std::unique_ptr<Project> p(new Project(e, state.getProperty(kBpm, 120.0), te::loadEditFromState(e, state, main)));
+    p->length_ = state.getProperty(kLength, 0.0);
+    p->rate_ = state.getProperty(kRate, 1.0);
+    for (auto* t : p->tracks()) {
+        if (t->state[kIs] == "keys") p->keys = t;
+        else if (t->state[kIs] == "recording") p->recording = t;
+        else
+            for (auto* c : t->getClips())
+                if (auto* m = dynamic_cast<te::MidiClip*>(c)) {
+                    p->parts.push_back({t, m, t->getName()});
+                    break;
+                }
+    }
+    p->ready();
+    p->folder_ = folder;
+    p->edit->resetChangedStatus();
+    p->startTimer(2000);
+    return p;
+}
+
+juce::ValueTree Project::snapshot() {
+    edit->flushState();
+    auto s = edit->state.createCopy();
+    s.setProperty(kBpm, bpm, nullptr);
+    s.setProperty(kLength, length_, nullptr);
+    s.setProperty(kRate, rate_, nullptr);
+    return s;
+}
+
+juce::File Project::take_in(const juce::File& audio) {
+    if (folder_ == juce::File()) return audio;
+    const auto dir = folder_.getChildFile("audio");
+    if (audio.isAChildOf(dir)) return audio;
+    const auto to = dir.getChildFile(audio.getFileName());
+    if (to.existsAsFile() && to.getSize() == audio.getSize()) return to;
+    dir.createDirectory();
+    const juce::TemporaryFile tmp(to);
+    if (!audio.copyFileTo(tmp.getFile()) || !tmp.overwriteTargetFileWithTemporary()) return audio;
+    return to;
+}
+
+bool Project::save_to(const juce::File& folder) {
+    if (!folder.createDirectory()) return false;
+    folder_ = folder;
+    edit->editFileRetriever = [f = folder.getChildFile(kFile)] { return f; };
+    if (recording)
+        for (auto* c : recording->getClips())
+            if (const auto f = c->getSourceFileReference().getFile(); f.existsAsFile())
+                if (const auto in = take_in(f); in != f) c->getSourceFileReference().setToFile(in, te::SourceFileReference::PathStyle::alwaysRelative, false);
+    if (writing_.valid()) writing_.wait();
+    edit->resetChangedStatus();
+    if (!write(snapshot(), folder.getChildFile(kFile))) return false;
+    autosave_of(folder).deleteFile();
+    startTimer(2000);
+    return true;
+}
+
+void Project::timerCallback() {
+    if (!edit->hasChangedSinceSaved() || (writing_.valid() && writing_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)) return;
+    edit->resetChangedStatus();
+    // The copy is made here, as Tracktion wants; the file is written on a thread of its own.
+    writing_ = std::async(std::launch::async, [s = snapshot(), to = autosave_of(folder_)] { return write(s, to); });
+}
 
 void put_details(te::MidiNote& n, const umds::Note& from) {
     auto& s = n.state;
@@ -44,15 +140,19 @@ umds::Note note_of(const te::MidiNote& n, double clip_start_beat, double bpm) {
     return out;
 }
 
-Project::Project(te::Engine& e, double b) : engine(e), bpm(b) {
-    edit = te::Edit::createEdit({.engine = engine, .editState = te::createEmptyEdit(engine), .editProjectItemID = {}});
-    for (auto* t : tracks()) edit->deleteTrack(t);  // Tracktion's empty edit has a track of its own
-    edit->tempoSequence.getTempo(0)->setBpm(bpm);
+Project::Project(te::Engine& e, double b, std::unique_ptr<te::Edit> loaded) : engine(e), edit(std::move(loaded)), bpm(b) {
+    if (!edit) {
+        edit = te::Edit::createEdit({.engine = engine, .editState = te::createEmptyEdit(engine), .editProjectItemID = {}});
+        for (auto* t : tracks()) edit->deleteTrack(t);  // Tracktion's empty edit has a track of its own
+        edit->tempoSequence.getTempo(0)->setBpm(bpm);
+    }
     waves_ = te::BandlimitedWaveLookupTables::getLookupTables(engine.getDeviceManager().getSampleRate());
     engine.getDeviceManager().addChangeListener(this);
 }
 
 Project::~Project() {
+    stopTimer();
+    if (writing_.valid()) writing_.wait();
     engine.getDeviceManager().removeChangeListener(this);
     edit->getTransport().stop(false, true);
     parts.clear(), recording = nullptr, keys = nullptr;
@@ -71,9 +171,12 @@ void Project::hear_keys(bool on, float db) {
 }
 
 void Project::ready() {
-    keys = edit->insertNewAudioTrack(te::TrackInsertPoint::getEndOfTracks(*edit), nullptr);
-    keys->setName("Keys");
-    instrument(*keys, -6);
+    if (!keys) {
+        keys = edit->insertNewAudioTrack(te::TrackInsertPoint::getEndOfTracks(*edit), nullptr);
+        keys->setName("Keys");
+        keys->state.setProperty(kIs, "keys", nullptr);
+        instrument(*keys, -6);
+    }
     edit->getUndoManager().clearUndoHistory();
     edit->getTransport().ensureContextAllocated();
     listen_to_keys();
@@ -172,9 +275,11 @@ juce::File Project::decoded(const std::string& audio_path, const juce::File& fol
     return wav;
 }
 
-void Project::add_recording(const juce::File& wav) {
+void Project::add_recording(const juce::File& decoded_wav) {
+    const auto wav = take_in(decoded_wav);
     recording = edit->insertNewAudioTrack(te::TrackInsertPoint(nullptr, nullptr), nullptr);
     recording->setName("Recording");
+    recording->state.setProperty(kIs, "recording", nullptr);
     const te::AudioFile file(engine, wav);
     const auto len = te::TimeDuration::fromSeconds(file.getLength() / rate_);
     auto clip = recording->insertWaveClip("Recording", wav, {{te::TimePosition(), te::TimePosition() + len}, {}}, false);
