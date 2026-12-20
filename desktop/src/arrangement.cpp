@@ -330,42 +330,7 @@ struct Arrangement::Roll : juce::Component {
         a.paint_ms += took, a.worst_ms = std::max(a.worst_ms, took), ++a.paints;
     }
 
-    // Bars and beats where they were detected, else a tempo grid, else seconds. Bars brighter than beats, beats
-    // than their parts (shown once a beat is 48 pixels wide), and every other bar shaded to keep the place.
-    void grid(juce::Graphics& g, float top, float bottom) {
-        const auto& beats = a.lane_beats();
-        const double t0 = a.T(kHead), t1 = a.T(getWidth());
-        std::vector<std::pair<double, bool>> times;
-        int bar = 0;
-        if (!beats.empty()) {
-            for (const auto& b : beats) {
-                if (b.time_sec < t0 - 4) { bar += b.is_downbeat; continue; }
-                if (b.time_sec > t1 + 4) break;
-                times.emplace_back(b.time_sec, b.is_downbeat);
-            }
-        } else {
-            const double step = a.beat_len > 0 ? a.beat_len : 1;
-            const int first = std::max(0, int(std::floor(t0 / step)));
-            bar = a.beat_len > 0 ? (first + 3) / 4 : first;
-            for (int i = first; i * step <= t1 + step; ++i) times.emplace_back(i * step, a.beat_len > 0 ? i % 4 == 0 : true);
-        }
-        const auto x = [&](double t) { return std::round(a.X(t)); };
-        const float w = float(getWidth()), h = bottom - top;
-        for (std::size_t i = 0; i < times.size(); ++i) {
-            const auto [t, down] = times[i];
-            if (down && ++bar % 2 == 0) {
-                double to = t1;
-                for (std::size_t k = i + 1; k < times.size(); ++k) if (times[k].second) { to = times[k].first; break; }
-                const float from = std::max(float(kHead), x(t));
-                if (x(to) > from) g.setColour(colour(Token::grid_shade)), g.fillRect(from, top, x(to) - from, h);
-            }
-            if (i + 1 < times.size() && (times[i + 1].first - t) * a.pps >= 48) {
-                g.setColour(colour(Token::grid_sub));
-                for (int k = 1; k < 4; ++k) if (const float at = x(t + (times[i + 1].first - t) * k / 4); at >= kHead && at <= w) g.fillRect(at, top, 1.0f, h);
-            }
-            if (const float at = x(t); at >= kHead && at <= w) g.setColour(colour(down ? Token::grid_bar : Token::grid_beat)), g.fillRect(at, top, 1.0f, h);
-        }
-    }
+    void grid(juce::Graphics& g, float top, float bottom) { draw_grid(g, a.line(), getWidth(), top, bottom); }
 
     void draw(juce::Graphics& g) {
         const int w = getWidth(), h = getHeight();
@@ -445,7 +410,7 @@ struct Arrangement::Roll : juce::Component {
                 g.setColour(colour(Token::wave)), g.fillRectList(bars);
             }
             if (a.lanes) lanes(g, seen, mark_of);
-            ruler(g, t0, t1);
+            draw_ruler(g, a.line(), w, kRuler);
             loop(g);
         }
         g.setColour(colour(Token::border)), g.fillRect(kHead, a.top_h - 1, w - kHead, 1);
@@ -499,45 +464,10 @@ struct Arrangement::Roll : juce::Component {
             }
         }
     }
-    void ruler(juce::Graphics& g, double t0, double t1) {
-        const int w = getWidth();
-        g.setColour(colour(Token::raised)), g.fillRect(kHead, 0, w - kHead, kRuler);
-        const auto tick = [&](double t, const std::string& s, bool big) {
-            const float x = std::round(a.X(t));
-            if (x < kHead - 40 || x > float(w)) return;
-            g.setColour(colour(Token::muted)), g.fillRect(x, big ? 10.0f : 18.0f, 1.0f, big ? kRuler - 10.0f : kRuler - 18.0f);
-            if (!s.empty()) put(g, s, {x + 4, 1, 50, 20}, colour(Token::muted));
-        };
-        const auto& beats = a.lane_beats();
-        const int every = a.pps < 12 ? 8 : a.pps < 30 ? 4 : a.pps < 60 ? 2 : 1;
-        if (!beats.empty()) {
-            int bar = 0;
-            for (const auto& b : beats) {
-                bar += b.is_downbeat;
-                if (b.time_sec > t1) break;
-                if (b.time_sec >= t0 - 2 && (b.is_downbeat || a.pps >= 12)) tick(b.time_sec, b.is_downbeat && (bar - 1) % every == 0 ? std::to_string(bar) : "", b.is_downbeat);
-            }
-            return;
-        }
-        const double step = a.beat_len > 0 ? a.beat_len : 1;
-        for (int i = std::max(0, int(std::floor(t0 / step)) - 4); i * step <= t1; ++i) {
-            const bool big = a.beat_len <= 0 || i % 4 == 0;
-            tick(i * step, a.beat_len > 0 ? (i % (4 * every) == 0 ? std::to_string(i / 4 + 1) : "") : (i % every == 0 ? std::to_string(i) + "s" : ""), big);
-        }
-    }
     void loop(juce::Graphics& g) {  // the brace, across every lane
         const auto& l = a.m.loop;
         if (a.m.drill || (l.from <= 0 && l.to <= 0)) return;
-        const float from = a.X(l.from), h = float(getHeight());
-        if (l.to > 0) {
-            const float to = a.X(l.to);
-            g.setColour(colour(Token::loop)), g.fillRect(from, float(kRuler), to - from, h - kRuler);
-            g.setColour(colour(Token::select).withAlpha(.85f)), g.fillRect(from, 2.0f, to - from, 7.0f);
-            g.setColour(colour(Token::select)), g.fillRect(to - 1, 0.0f, 2.0f, h);
-        }
-        juce::Path p;
-        p.addTriangle(from - 6, 0, from + 6, 0, from, 8);
-        g.setColour(colour(Token::select)), g.fillRect(from - 1, 0.0f, 2.0f, h), g.fillPath(p);
+        draw_loop(g, a.line(), l.from, l.to, float(kRuler), float(getHeight()));
     }
     void headers(juce::Graphics& g, juce::Colour note_colour) {
         const int h = getHeight();
@@ -860,7 +790,7 @@ void Arrangement::paint(juce::Graphics& g) {
 }
 void Arrangement::roll_again() { roll->repaint(), live->repaint(); }
 void Arrangement::scroll_to(double x, double y, bool by_hand) {
-    const int most_x = std::max(0, int(kHead + end() * pps) - view_w()), most_y = std::max(0, top_h + (hi - lo + 1) * row + tab_h - view_h());
+    const int most_x = line().most(end(), view_w()), most_y = std::max(0, top_h + (hi - lo + 1) * row + tab_h - view_h());
     const int nx = std::clamp(int(std::lround(x)), 0, most_x), ny = std::clamp(int(std::lround(y)), 0, most_y);
     // Scrolled away by hand while the playhead runs: stop following, and say so.
     if (by_hand && nx != scroll_x && follow && m.playing) follow = false, follow_lost = true, follow_back->setVisible(true), make_toolbar(), toolbar.resized();
@@ -869,7 +799,7 @@ void Arrangement::scroll_to(double x, double y, bool by_hand) {
     bar_y.setRangeLimits(0, top_h + (hi - lo + 1) * row + tab_h, juce::dontSendNotification), bar_y.setCurrentRange(scroll_y, view_h(), juce::dontSendNotification);
 }
 void Arrangement::set_pps(double v) {
-    pps = std::clamp(v, 1.0, 640.0);
+    pps = Timeline::clamp_pps(v);
     const int had = div;
     resized();
     if (had != div && snap_name == "Auto" && !locked()) make_toolbar(), toolbar.resized();
@@ -877,9 +807,9 @@ void Arrangement::set_pps(double v) {
 }
 void Arrangement::zoom(double f, double px) {
     if (!draft) return;
-    if (px < kHead) px = view_w() / 2.0;
-    const double t = T(px);
-    set_pps(pps * f), scroll_to(t * pps - (px - kHead), scroll_y, false);
+    auto l = line();
+    l.zoom(f, px, view_w());
+    set_pps(l.pps), scroll_to(l.scroll_x, scroll_y, false);
 }
 void Arrangement::fit() { if (draft) set_pps((view_w() - kHead - 8) / end()), scroll_to(0, scroll_y, false); }
 void Arrangement::follow_on(bool on) { follow = on, follow_lost = false, follow_back->setVisible(false), make_toolbar(), toolbar.resized(); }
@@ -894,17 +824,7 @@ void Arrangement::keep_rows(double t) {
     const int top = (hi - high) * row, bottom = (hi - low + 1) * row, room = view_h() - top_h - tab_h;
     if (top < scroll_y || bottom > scroll_y + room) scroll_to(scroll_x, (top + bottom - room) / 2, false);
 }
-double Arrangement::snap(double t, bool free) const {
-    if (!div || free) return std::max(0.0, std::round(t * 1000) / 1000);
-    if (const auto& beats = lane_beats(); beats.size() > 1) {
-        auto i = std::upper_bound(beats.begin(), beats.end(), t, [](double v, const umds::Beat& b) { return v < b.time_sec; }) - beats.begin() - 1;
-        i = std::clamp<std::ptrdiff_t>(i, 0, std::ptrdiff_t(beats.size()) - 2);
-        const double a = beats[std::size_t(i)].time_sec, step = std::max(1e-3, (beats[std::size_t(i) + 1].time_sec - a) / div);
-        return std::max(0.0, a + std::round((t - a) / step) * step);
-    }
-    const double step = beat_len > 0 ? beat_len / div : .05;
-    return std::max(0.0, std::round(t / step) * step);
-}
+double Arrangement::snap(double t, bool free) const { return line().snap(t, div, free); }
 std::string Arrangement::tab_of(int p) const {
     if (m.kind == "harmonica") return harp_tab(p, m.key).value_or("");
     const auto s = guitar_spot(p);
@@ -934,7 +854,7 @@ void Arrangement::frame() {
     if (j) {
         const double t = j->song_time();
         if (follow && j->elapsed > 0) {
-            if (const float x = X(t); x > float(view_w()) * .85f || x < kHead) scroll_to(t * pps - (view_w() - kHead) * .15, scroll_y, false);
+            if (const auto to = line().follow(t, view_w())) scroll_to(*to, scroll_y, false);
             keep_rows(t);
         }
     }

@@ -2,7 +2,7 @@
 //
 //   f0craft-desktop [--song ID] [--view live|studio|setup]
 //   Options for tests: --library FILE, --silent (a pretend sound card), --check PICTURE.png (says how the
-//   drawing did, leaves a picture and quits), --play SECONDS, --edit, --dock takes|coach|progress, --size WxH
+//   drawing did, leaves a picture and quits), --play SECONDS, --edit, --project (one made from the song), --tracks N (that many, its tracks copied), --dock takes|coach|progress, --size WxH
 #include "live_view.hpp"
 #include "studio_view.hpp"
 
@@ -191,8 +191,9 @@ struct Main : juce::Component, juce::KeyListener {
         setup_view.on_theme = [this] { look.recolour(), sendLookAndFeelChange(), m.changed(Model::kAll), setup_view.refill(), repaint(); };
 
         if (args.has("--check")) checking = true, check = juce::File::getCurrentWorkingDirectory().getChildFile(args.after("--check"));
-        play_for = args.after("--play").getDoubleValue();
+        play_for = args.after("--play").getDoubleValue(), tracks_for = args.after("--tracks").getIntValue();
         if (args.has("--edit")) m.edit = true;
+        if (args.has("--project")) m.project_from_song(args.after("--song").toStdString());
         if (const auto d = args.after("--dock"); d.isNotEmpty()) m.dock = d == "coach" ? Model::coach : d == "progress" ? Model::progress_tab : Model::takes;
         auto v = args.after("--view");
         if (v.isEmpty()) v = m.prefs->getValue("view", "studio");
@@ -327,6 +328,11 @@ struct Main : juce::Component, juce::KeyListener {
         if (!from) {  // ready: the song drawn, its recording's outline read, the library's answers here
             if (now - started < (m.part ? 2500 : 6000)) return;
             from = now, first_frame = frames, a.paint_ms = a.worst_ms = 0, a.paints = 0;
+            if (const auto* p = m.own() ? m.project() : nullptr) {  // copies of its tracks, up to --tracks
+                const auto shown = Lanes::of(*p);
+                for (std::size_t i = 0; !shown.empty() && shown.size() + i < std::size_t(std::max(0, tracks_for)); ++i)
+                    p->edit->copyTrack(shown[i % shown.size()], te::TrackInsertPoint(nullptr, Lanes::of(*p).back()));
+            }
             if (play_for > 0) m.toggle();
         }
         if (now - from < play_for * 1000 + 300) return;
@@ -370,6 +376,7 @@ struct Main : juce::Component, juce::KeyListener {
     juce::File check;
     bool checking = false;
     double started = 0, from = 0, play_for = 0;
+    int tracks_for = 0;
     long frames = 0, first_frame = 0;
     juce::VBlankAttachment vblank{this, [this] { frame(); }};
 };

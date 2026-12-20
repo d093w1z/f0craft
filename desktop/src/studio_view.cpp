@@ -369,8 +369,8 @@ struct Drill : juce::Component {
 
 // --- the view ---------------------------------------------------------------------------------------
 
-StudioView::StudioView(Model& x) : arrangement(x), m(x), transport(std::make_unique<Transport>(x)), drill(std::make_unique<Drill>(x)) {
-    for (auto* c : std::initializer_list<juce::Component*>{transport.get(), &banner, drill.get(), &songs_scroll, &arrangement, &page_scroll, &tabs, &dock_scroll}) addAndMakeVisible(c);
+StudioView::StudioView(Model& x) : arrangement(x), tracks(x), m(x), transport(std::make_unique<Transport>(x)), drill(std::make_unique<Drill>(x)) {
+    for (auto* c : std::initializer_list<juce::Component*>{transport.get(), &banner, drill.get(), &songs_scroll, &arrangement, &tracks, &page_scroll, &tabs, &dock_scroll}) addAndMakeVisible(c);
     head = &songs.make<Row>(8, false);
     find = &songs.make<Field>("Find a song", "", std::function<void(const std::string&)>{}, "Find a song");
     find->onTextChange = [this] { m.find = find->value(), make_songs(), songs_scroll.fit(); };
@@ -384,7 +384,7 @@ const Import* StudioView::shown_import() const { for (const auto& i : m.imports)
 
 void StudioView::changed(int what) {
     using M = Model;
-    arrangement.changed(what);
+    arrangement.changed(what), tracks.changed(what);
     if (what & (M::kTransport | M::kPart | M::kShell | M::kSongs)) transport->make(), make_banner();
     if (what & (M::kSongs | M::kPart | M::kTransport)) make_songs();
     if (what & (M::kSongs | M::kPart | M::kTransport)) make_facts();
@@ -393,7 +393,7 @@ void StudioView::changed(int what) {
     resized(), repaint();
 }
 void StudioView::frame() {
-    transport->frame(), drill->frame(), arrangement.frame();
+    transport->frame(), drill->frame(), arrangement.frame(), tracks.frame();
     if (const auto* i = shown_import(); i && isShowing() && i->error.empty()) {
         const auto now = std::to_string(int((juce::Time::getCurrentTime() - i->started).inSeconds())) + std::to_string(i->progress());
         if (now != page_shown) page_shown = now, make_page(), page_scroll.fit();
@@ -420,9 +420,9 @@ void StudioView::resized() {
 
     browser_w = m.browser_open ? 250 : 44;
     songs_scroll.setBounds(r.removeFromLeft(browser_w).withTrimmedRight(1)), songs_scroll.fit();
-    const bool studying = !imp && m.song() && m.part;
-    arrangement.setVisible(studying), page_scroll.setVisible(!studying);
-    arrangement.setBounds(r);
+    const bool arranging = !imp && m.own() && m.project(), studying = !arranging && !imp && m.song() && m.part;
+    arrangement.setVisible(studying), tracks.setVisible(arranging), page_scroll.setVisible(!studying && !arranging);
+    arrangement.setBounds(r), tracks.setBounds(r);
     const int pw = std::min(560, r.getWidth() * 9 / 10), ph = std::min(page.height_for(pw), r.getHeight() - 48);
     page_scroll.setBounds(imp ? r.withTrimmedTop(48).withSizeKeepingCentre(pw + 10, r.getHeight() - 48) : r.withSizeKeepingCentre(pw + 10, std::max(40, ph + 4))), page_scroll.fit();
 }

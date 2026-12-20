@@ -4,6 +4,7 @@
 
 #include "kit.hpp"
 #include "model.hpp"
+#include "timeline.hpp"
 
 namespace f0craft::desk {
 
@@ -53,8 +54,9 @@ private:
     // --- geometry ---
     void measure();
     double end() const;
-    float X(double t) const { return float(kHead + t * pps - scroll_x); }
-    double T(double px) const { return (px - kHead + scroll_x) / pps; }
+    Timeline line() const { return {pps, scroll_x, kHead, &lane_beats(), beat_len}; }
+    float X(double t) const { return line().X(t); }
+    double T(double px) const { return line().T(px); }
     float Y(double p) const { return float(top_h + (hi - p) * row - scroll_y); }
     int tab_top() const { return std::min(top_h + (hi - lo + 1) * row - scroll_y, view_h() - tab_h); }
     int view_w() const;

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "arrangement.hpp"
+#include "tracks_view.hpp"
 
 namespace f0craft::desk {
 
@@ -24,6 +25,7 @@ public:
     std::function<void(Editing)> on_edit;
 
     Arrangement arrangement;
+    TracksView tracks;  // the open project's
 
 private:
     bool isInterestedInFileDrag(const juce::StringArray&) override { return !m.playing; }
