@@ -20,6 +20,9 @@ public:
     void frame();            // with every picture of the screen
     std::vector<Command> commands();
     bool key(const juce::KeyPress& k);  // when nothing with the focus wanted it
+    bool can(juce::CommandID) const;     // of the actions with keys: those of the part
+    std::string name(juce::CommandID) const;
+    void act(juce::CommandID);
     void resized() override;
     void paint(juce::Graphics& g) override;
 

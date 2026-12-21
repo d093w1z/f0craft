@@ -3,6 +3,7 @@
 #pragma once
 
 #include "api.hpp"
+#include "commands.hpp"
 #include "engine.hpp"
 #include "library.hpp"
 #include "music.hpp"

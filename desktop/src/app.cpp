@@ -165,6 +165,10 @@ struct Main : juce::Component, juce::KeyListener {
     }
     explicit Main(const Args& args) : m(options(args)), live_view(m), studio_view(m), setup_view(m) {
         set_high_contrast(m.prefs->getBoolValue("highContrast")), look.recolour();
+        actions.load(m.prefs->getValue("keys")), actions.store = [this](const juce::String& s) { m.prefs->setValue("keys", s), make_topbar(), m.changed(Model::kAll); };
+        actions.name = [this](juce::CommandID id) { return name_of(id); };
+        actions.possible = [this](juce::CommandID id) { return possible(id); };
+        actions.run = [this](juce::CommandID id) { run(id); };
         juce::Desktop::getInstance().setGlobalScaleFactor(float(m.prefs->getDoubleValue("scale", 1)));
         for (auto* c : std::initializer_list<juce::Component*>{&topbar, &live_view, &studio_view, &setup_view, &toasts}) addAndMakeVisible(c);
         setWantsKeyboardFocus(true), setOpaque(true), pointed();  // watches the mouse from here on
@@ -247,7 +251,7 @@ struct Main : juce::Component, juce::KeyListener {
             }
             topbar.make<Space>();
             auto& c = topbar.make<Button>("Commands", [this] { palette(); }, Button::chip);
-            c.keys = "Ctrl K", c.tip("Every command, by name (Ctrl+K)");
+            c.keys = keys_of(cmd::palette), c.tip(with_keys("Every command, by name", cmd::palette));
             auto& lat = topbar.make<Button>(l, [this] { show(setup); }, Button::chip);
             lat.ink = m.now && m.now->calibration.state == "done" ? Token::text : Token::error, lat.id = "latency", lat.tip("Round-trip latency: timing scores are corrected by it");
             auto& st = topbar.make<Button>(s.text, [this] { show(setup); }, Button::chip);
@@ -277,14 +281,15 @@ struct Main : juce::Component, juce::KeyListener {
     }
     void palette() {
         std::vector<Command> c;
-        for (int i = 0; i < 3; ++i) c.push_back({std::string("Go to ") + kViews[i], "Alt+" + std::to_string(i + 1), [this, i] { show(View(i)); }});
+        for (const auto& a : f0craft::desk::actions())
+            if (a.id != cmd::palette) c.push_back({actions.name_of(a.id), actions.keys_of(a.id), [this, id = a.id] { run(id); }, !possible(a.id)});
         for (const bool high : {false, true}) c.push_back({high ? "Theme: High contrast" : "Theme: Dark", "", [this, high] { set_high_contrast(high), m.prefs->setValue("highContrast", high), setup_view.on_theme(); }, high == high_contrast()});
         c.push_back({"Calibrate latency", "", [this] { show(setup), m.calibrate(); }, !m.now || m.playing});
         for (const auto& p : kProfiles) c.push_back({std::string("Instrument: ") + p.label, "", [this, &p] { m.set_instrument(p.kind, m.key); }, m.playing || m.kind == p.kind});
         if (view == studio) {
             auto s = m.commands(), a = studio_view.arrangement.commands();
-            c.insert(c.begin(), std::make_move_iterator(a.begin()), std::make_move_iterator(a.end()));
-            c.insert(c.begin(), std::make_move_iterator(s.begin()), std::make_move_iterator(s.end()));
+            c.insert(c.end(), std::make_move_iterator(s.begin()), std::make_move_iterator(s.end()));
+            c.insert(c.end(), std::make_move_iterator(a.begin()), std::make_move_iterator(a.end()));
         }
         auto p = std::make_unique<Palette>(std::move(c));
         auto* f = &p->field;
@@ -300,21 +305,53 @@ struct Main : juce::Component, juce::KeyListener {
     bool keyPressed(const juce::KeyPress& k, juce::Component*) override {
         if (k.isKeyCode(juce::KeyPress::tabKey)) return keys_used(), repaint(), false;
         if (over) return over->keyPressed(k);
-        const auto mods = k.getModifiers();
-        const auto letter = juce::CharacterFunctions::toLowerCase(juce::juce_wchar(k.getKeyCode()));
-        if (mods.isCommandDown() && letter == 'k') return palette(), true;
-        if (mods.isCommandDown() && letter == 'n' && !m.playing) return m.new_project(), true;
-        if (mods.isCommandDown() && letter == 's') return m.save_project(), true;
-        if (mods.isCommandDown() && (letter == 'z' || letter == 'y') && m.own() && !m.playing) return (letter == 'y' || mods.isShiftDown() ? m.redo_project() : m.undo_project()), true;
-        if (mods.isCommandDown() && letter == 'i' && view == studio && m.own()) return studio_view.tracks.import_dialog(), true;
-        if (mods.isAltDown() && !mods.isCommandDown() && letter >= '1' && letter <= '3') return show(View(letter - '1')), true;
-        if (view != studio) return false;
-        if (!mods.isCommandDown() && !mods.isAltDown()) {
-            if (k.isKeyCode(juce::KeyPress::spaceKey)) return m.toggle(), true;
-            if (letter == 'l' && !m.playing) return m.repeat = !m.repeat, m.changed(Model::kTransport), true;
-            if (letter == 'e') return m.set_edit(!m.edit), true;
+        if (actions.keys().keyPressed(k, nullptr)) return true;
+        return view == studio && studio_view.arrangement.key(k);
+    }
+
+    // --- the actions with keys (commands.hpp) ---
+    std::string name_of(juce::CommandID id) {
+        auto& a = studio_view.arrangement;
+        const auto* p = m.project();
+        switch (id) {
+            case cmd::play: return m.playing ? "Stop" : "Play";
+            case cmd::loop: return m.repeat ? "Loop off" : "Loop on";
+            case cmd::edit: return m.edit ? "Practise this part" : "Edit this part";
+            case cmd::save: return m.own() ? "Save the project" : a.name(id);
+            case cmd::undo: return m.own() ? (p && p->can_undo() ? "Undo: " + p->undo_steps()[0].toStdString() : "Undo") : a.name(id);
+            case cmd::redo: return m.own() ? (p && p->can_redo() ? "Redo: " + p->redo_steps()[0].toStdString() : "Redo") : a.name(id);
+            default: return {};
         }
-        return studio_view.arrangement.key(k);
+    }
+    bool possible(juce::CommandID id) {
+        const auto* p = m.project();
+        switch (id) {
+            case cmd::palette: case cmd::live: case cmd::studio: case cmd::setup: return true;
+            case cmd::new_project: return !m.playing;
+            case cmd::save: return m.own() || (view == studio && studio_view.arrangement.can(id));
+            case cmd::undo: return m.own() ? !m.playing && p && p->can_undo() : view == studio && studio_view.arrangement.can(id);
+            case cmd::redo: return m.own() ? !m.playing && p && p->can_redo() : view == studio && studio_view.arrangement.can(id);
+            case cmd::import: return view == studio && m.own();
+            case cmd::play: case cmd::edit: return view == studio;
+            case cmd::loop: return view == studio && !m.playing;
+            default: return view == studio && studio_view.arrangement.can(id);
+        }
+    }
+    void run(juce::CommandID id) {
+        if (!possible(id)) return;
+        switch (id) {
+            case cmd::palette: return palette();
+            case cmd::live: case cmd::studio: case cmd::setup: return show(View(id - cmd::live));
+            case cmd::new_project: return m.new_project();
+            case cmd::save: if (m.own()) m.save_project(); else studio_view.arrangement.act(id); return;
+            case cmd::undo: return m.own() ? m.undo_project() : studio_view.arrangement.act(id);
+            case cmd::redo: return m.own() ? m.redo_project() : studio_view.arrangement.act(id);
+            case cmd::import: return studio_view.tracks.import_dialog();
+            case cmd::play: return m.toggle();
+            case cmd::loop: return m.repeat = !m.repeat, m.changed(Model::kTransport);
+            case cmd::edit: return m.set_edit(!m.edit);
+            default: return studio_view.arrangement.act(id);
+        }
     }
 
     void frame() {
@@ -365,6 +402,7 @@ struct Main : juce::Component, juce::KeyListener {
     Look look;
     Default as_default{look};
     Model m;
+    Actions actions;  // before the views: their tips read its keys
     View view = studio;
     Row topbar{16, false};
     std::string topbar_shown;

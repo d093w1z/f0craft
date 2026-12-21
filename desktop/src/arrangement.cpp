@@ -290,7 +290,7 @@ struct Arrangement::Roll : juce::Component {
                      {"An octave higher", "Shift+↑", [this, ids] { a.edit_notes(ids, "Octave up", [](umds::Note& x) { x.pitch_midi = std::min(127, x.pitch_midi + 12); }); }},
                      {"An octave lower", "Shift+↓", [this, ids] { a.edit_notes(ids, "Octave down", [](umds::Note& x) { x.pitch_midi = std::max(0, x.pitch_midi - 12); }); }},
                      {"Start on the grid", "", [this, ids, these] { a.edit_notes(ids, "Quantize " + these, [this](umds::Note& x) { x.start_sec = a.snap(x.start_sec); }); }},
-                     {"Remove " + these, "Del", [this] { a.remove_selected(); }},
+                     {"Remove " + these, keys_of(cmd::remove),[this] { a.remove_selected(); }},
                      {}};
             }
         }
@@ -867,23 +867,9 @@ bool Arrangement::key(const juce::KeyPress& k) {
     if (!draft) return false;
     const auto mods = k.getModifiers();
     const int c = k.getKeyCode();
-    const auto is = [&](char ch) { return juce::CharacterFunctions::toLowerCase(juce::juce_wchar(c)) == juce::juce_wchar(ch); };
-    if (mods.isCommandDown()) {
-        if (locked()) return false;
-        if (is('z')) return (mods.isShiftDown() ? forward(1) : back(1)), true;
-        if (is('y')) return forward(1), true;
-        if (is('s')) return (dirty() ? save() : void()), true;
-        if (is('a')) { std::vector<std::string> all; for (const auto& n : draft->notes) all.push_back(n->note_id); return choose(all), true; }
-        return false;
-    }
-    if (mods.isAltDown()) return false;
-    if (k.getTextCharacter() == '+' || k.getTextCharacter() == '=') return zoom(1.5), true;
-    if (k.getTextCharacter() == '-') return zoom(1 / 1.5), true;
-    if (is('z')) return fit(), true;
-    if (c == juce::KeyPress::escapeKey) return choose({}), true;
-    if (sel_kind == none || locked()) return false;
-    if (c == juce::KeyPress::deleteKey || c == juce::KeyPress::backspaceKey) return remove_selected(), true;
-    if (sel_kind != note) return false;
+    if (mods.isCommandDown() || mods.isAltDown()) return false;
+    if (k.getTextCharacter() == '+') return zoom(1.5), true;  // where '+' is not on a key of its own
+    if (sel_kind != note || locked()) return false;
     const std::set<std::string> ids(picked.begin(), picked.end());
     const auto of = ids.size() > 1 ? ", " + many(ids.size(), "notes") : "";
     const int step = mods.isShiftDown() ? 12 : 1;
@@ -896,15 +882,43 @@ bool Arrangement::key(const juce::KeyPress& k) {
 std::vector<Command> Arrangement::commands() {
     if (!draft) return {};
     std::vector<Command> c = {
-        {"Fit the whole song", "Z", [this] { fit(); }}, {"Zoom in", "+", [this] { zoom(1.5); }}, {"Zoom out", "−", [this] { zoom(1 / 1.5); }},
         {follow ? "Stop following the playhead" : "Follow the playhead", "", [this] { follow_on(!follow); }},
-        {"Undo" + (undo.empty() ? "" : ": " + undo.back().what), "Ctrl+Z", [this] { back(1); }, locked() || undo.empty()},
-        {"Redo" + (redo.empty() ? "" : ": " + redo.back().what), "Ctrl+Shift+Z", [this] { forward(1); }, locked() || redo.empty()},
-        {"Save changes", "Ctrl+S", [this] { save(); }, locked() || undo.empty()},
         {"Discard changes", "", [this] { discard(); }, locked() || undo.empty()},
     };
     for (const char* s : kSnaps) c.push_back({std::string("Snap: ") + s, "", [this, s] { snap_name = s, set_snap(), make_toolbar(), resized(); }, locked() || snap_name == s});
     return c;
+}
+bool Arrangement::can(juce::CommandID id) const {
+    if (!draft) return false;
+    switch (id) {
+        case cmd::fit: case cmd::zoom_in: case cmd::zoom_out: case cmd::clear: return true;
+        case cmd::undo: case cmd::save: return !locked() && !undo.empty();
+        case cmd::redo: return !locked() && !redo.empty();
+        case cmd::select_all: return !locked();
+        case cmd::remove: return !locked() && sel_kind != none;
+        default: return false;
+    }
+}
+std::string Arrangement::name(juce::CommandID id) const {
+    if (id == cmd::undo) return "Undo" + (undo.empty() ? "" : ": " + undo.back().what);
+    if (id == cmd::redo) return "Redo" + (redo.empty() ? "" : ": " + redo.back().what);
+    if (id == cmd::save) return "Save changes";
+    return {};
+}
+void Arrangement::act(juce::CommandID id) {
+    if (!can(id)) return;
+    switch (id) {
+        case cmd::fit: return fit();
+        case cmd::zoom_in: return zoom(1.5);
+        case cmd::zoom_out: return zoom(1 / 1.5);
+        case cmd::clear: return choose({});
+        case cmd::undo: return back(1);
+        case cmd::redo: return forward(1);
+        case cmd::save: return save();
+        case cmd::remove: return remove_selected();
+        case cmd::select_all: { std::vector<std::string> all; for (const auto& n : draft->notes) all.push_back(n->note_id); return choose(all); }
+        default: return;
+    }
 }
 void Arrangement::discard() { draft = std::make_shared<Draft>(Draft{part->notes, part->chords, part->sections}), undo.clear(), redo.clear(), picked.clear(), sel_kind = none, sel_id.clear(), edited(); }
 
@@ -927,9 +941,9 @@ void Arrangement::make_toolbar() {
             t.add(std::move(pick_part));
             std::vector<std::unique_ptr<Button>> b;
             b.push_back(std::make_unique<Button>("Practise", [this] { m.set_edit(false); }));
-            b.back()->lit(!m.edit).tip("Play along: a click changes nothing (E)");
+            b.back()->lit(!m.edit).tip(with_keys("Play along: a click changes nothing", cmd::edit));
             b.push_back(std::make_unique<Button>(dirty() && !m.edit ? "Edit (unsaved)" : "Edit", [this] { m.set_edit(true); }));
-            b.back()->lit(m.edit).tip(dirty() ? "There are changes you have not saved (E)" : "Correct notes, chords and sections (E)");
+            b.back()->lit(m.edit).tip(with_keys(dirty() ? "There are changes you have not saved" : "Correct notes, chords and sections", cmd::edit));
             t.add(group(std::move(b)));
         }
         if (can_hide && !m.playing) {
@@ -956,9 +970,9 @@ void Arrangement::make_toolbar() {
             t.add(labelled("Snap", std::move(s)));
         }
         std::vector<std::unique_ptr<Button>> z;
-        z.push_back(std::make_unique<Button>("−", [this] { zoom(1 / 1.5); })), z.back()->tip("Zoom out (−)");
-        z.push_back(std::make_unique<Button>("+", [this] { zoom(1.5); })), z.back()->tip("Zoom in (+, or Ctrl+wheel)");
-        z.push_back(std::make_unique<Button>("Fit", [this] { fit(); })), z.back()->tip("Fit the whole song (Z)");
+        z.push_back(std::make_unique<Button>("−", [this] { zoom(1 / 1.5); })), z.back()->tip(with_keys("Zoom out", cmd::zoom_out));
+        z.push_back(std::make_unique<Button>("+", [this] { zoom(1.5); })), z.back()->tip(with_keys("Zoom in", cmd::zoom_in));
+        z.push_back(std::make_unique<Button>("Fit", [this] { fit(); })), z.back()->tip(with_keys("Fit the whole song", cmd::fit));
         t.add(group(std::move(z)));
         t.make<Button>("Follow", [this] { follow_on(!follow); }).lit(follow).tip("Keep the playhead in view");
         if (m.kind == "harmonica" || m.kind == "guitar")
@@ -966,11 +980,11 @@ void Arrangement::make_toolbar() {
                 .tip(m.kind == "harmonica" ? "Holes on the notes instead of their names: − is draw, each ' a half-step bend" : "String:fret on the notes instead of their names");
         if (!still) {
             std::vector<std::unique_ptr<Button>> h;
-            h.push_back(std::make_unique<Button>("Undo", [this] { back(1); })), h.back()->enabled(!undo.empty()).tip("Undo (Ctrl+Z)");
-            h.push_back(std::make_unique<Button>("Redo", [this] { forward(1); })), h.back()->enabled(!redo.empty()).tip("Redo (Ctrl+Shift+Z)");
+            h.push_back(std::make_unique<Button>("Undo", [this] { back(1); })), h.back()->enabled(!undo.empty()).tip(with_keys("Undo", cmd::undo));
+            h.push_back(std::make_unique<Button>("Redo", [this] { forward(1); })), h.back()->enabled(!redo.empty()).tip(with_keys("Redo", cmd::redo));
             t.add(group(std::move(h)));
             t.make<Button>(!undo.empty() ? "Save changes" : checked ? "Checked" : "Mark as checked", [this] { save(); }, Button::primary_small).enabled(!undo.empty() || !checked)
-                .tip(!undo.empty() ? "Not saved yet, but kept on this computer (Ctrl+S)" : checked ? "You have checked or corrected this part" : "Say that the notes are right as they are");
+                .tip(!undo.empty() ? with_keys("Not saved yet, but kept on this computer", cmd::save) : checked ? "You have checked or corrected this part" : "Say that the notes are right as they are");
         }
     });
 }

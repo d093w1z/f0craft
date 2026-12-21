@@ -47,7 +47,10 @@ public:
     void frame();
     void resized() override;
     void refill();
+    bool keyPressed(const juce::KeyPress& k) override;  // the new key of the action being changed
 private:
+    juce::CommandID changing = 0;
+    std::string warning;
     struct Columns : Group {
         int height_for(int w) override { return layout(w, false); }
         void resized() override { layout(getWidth(), true); }

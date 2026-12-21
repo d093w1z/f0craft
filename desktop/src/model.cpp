@@ -957,19 +957,12 @@ std::vector<Command> Model::commands() {
     const bool has = song() && !parts().empty();
     const bool still = !can_jump() || loop.to > 0;
     std::vector<Command> c = {
-        {playing ? "Stop" : "Play", "Space", [this] { toggle(); }, !playing && !blocked().empty()},
-        {edit ? "Practise this part" : "Edit this part", "E", [this] { set_edit(!edit); }, !song() || drill},
         {"Pause", "", [this] { stop(true); }, !playing || drill || loop.to > 0},
         {"Back a bar", "", [this] { jump(-1); }, still},
         {"Forward a bar", "", [this] { jump(1); }, still},
-        {repeat ? "Loop off" : "Loop on", "L", [this] { repeat = !repeat, changed(kTransport); }, playing || loop.to <= 0 || drill},
         {click ? "Click off" : "Click on", "", [this] { click = !click, changed(kTransport); }, playing || click_bpm <= 0 || drill},
         {count_in ? "Count-in off" : "Count-in on", "", [this] { count_in = !count_in, prefs->setValue("countIn", count_in), changed(kTransport); }, playing || click_bpm <= 0 || drill},
         {"Clear the loop", "", [this] { set_loop({}); }, playing || (loop.from <= 0 && loop.to <= 0)},
-        {"New project", "Ctrl N", [this] { new_project(); }, playing},
-        {own_ && project_ && project_->can_undo() ? "Undo: " + project_->undo_steps()[0].toStdString() : "Undo", "Ctrl Z", [this] { undo_project(); }, !own_ || !project_ || !project_->can_undo()},
-        {own_ && project_ && project_->can_redo() ? "Redo: " + project_->redo_steps()[0].toStdString() : "Redo", "Ctrl Shift Z", [this] { redo_project(); }, !own_ || !project_ || !project_->can_redo()},
-        {"Save the project", "Ctrl S", [this] { save_project(); }, !own_},
         {"Save the project as…", "", [this] { if (ask_name) ask_name("Save the project as", project_title(), [this](std::string n) { save_project_as(n); }); }, !own_},
         {"Import a song…", "", [this] { choose_file(); }, playing},
         {"Add the demo song", "", [this] { import_demo(); }, playing},

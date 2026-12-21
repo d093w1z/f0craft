@@ -232,7 +232,7 @@ struct Transport : juce::Component {
             buttons.refill([&] {
                 auto& play = buttons.make<PlayButton>();
                 play.stop = m.playing, play.id = "Play", play.setEnabled(m.playing || hint.empty()), play.onClick = [this] { m.toggle(); };
-                play.setTitle(m.playing ? "Stop" : drilled ? "Play the drill" : "Play"), play.setTooltip(m.playing ? "Stop (Space)" : hint.empty() ? "Play (Space)" : u8(hint));
+                play.setTitle(m.playing ? "Stop" : drilled ? "Play the drill" : "Play"), play.setTooltip(u8(m.playing ? with_keys("Stop", cmd::play) : hint.empty() ? with_keys("Play", cmd::play) : hint));
                 clicks = nullptr;
                 if (m.can_jump()) {
                     const std::string no = "A loop plays from its start: clear the loop first";
@@ -245,7 +245,7 @@ struct Transport : juce::Component {
                 }
                 if (drilled) return;
                 const bool idle = !m.playing;
-                tool(buttons, "Loop", [this] { m.repeat = !m.repeat, m.changed(Model::kTransport); }, still ? "Repeat the loop until you stop (L)" : "Drag on the ruler to choose a stretch to loop", m.repeat, idle && still);
+                tool(buttons, "Loop", [this] { m.repeat = !m.repeat, m.changed(Model::kTransport); }, still ? with_keys("Repeat the loop until you stop", cmd::loop) :"Drag on the ruler to choose a stretch to loop", m.repeat, idle && still);
                 tool(buttons, "Click", [this] { m.click = !m.click, m.changed(Model::kTransport); }, "Click on every beat while the song plays", m.click, idle && m.click_bpm > 0);
                 tool(buttons, "Count-in", [this] { m.count_in = !m.count_in, m.prefs->setValue("countIn", m.count_in), m.changed(Model::kTransport); }, "One bar of clicks before the song starts", m.count_in, idle && m.click_bpm > 0);
                 if (!m.click && !m.count_in && m.click_bpm > 0) return;
@@ -491,8 +491,8 @@ void StudioView::make_songs() {
             if (m.own() && m.project()) {
                 const auto us = m.project()->undo_steps(), rs = m.project()->redo_steps();
                 auto& u = list->make<Row>(8, false);
-                u.make<Button>("Undo", [this] { m.undo_project(); }).enabled(idle && !us.isEmpty()).tip(us.isEmpty() ? "Nothing to undo" : "Undo: " + us[0].toStdString() + " (Ctrl+Z)");
-                u.make<Button>("Redo", [this] { m.redo_project(); }).enabled(idle && !rs.isEmpty()).tip(rs.isEmpty() ? "Nothing to redo" : "Redo: " + rs[0].toStdString() + " (Ctrl+Shift+Z)");
+                u.make<Button>("Undo", [this] { m.undo_project(); }).enabled(idle && !us.isEmpty()).tip(us.isEmpty() ? "Nothing to undo" : with_keys("Undo: " + us[0].toStdString(), cmd::undo));
+                u.make<Button>("Redo", [this] { m.redo_project(); }).enabled(idle && !rs.isEmpty()).tip(rs.isEmpty() ? "Nothing to redo" : with_keys("Redo: " + rs[0].toStdString(), cmd::redo));
                 u.make<Space>();
                 const auto step = [&](const std::string& what, bool now, bool undone, std::function<void()> f) { auto& b = list->make<Button>(what, std::move(f), Button::plain); b.left = b.grow = true, b.ink = undone ? Token::muted : Token::text, b.keys = now ? "now" : ""; b.enabled(idle); };
                 if (!us.isEmpty() || !rs.isEmpty()) {

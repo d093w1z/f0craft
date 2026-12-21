@@ -270,7 +270,16 @@ void LiveView::draw_fretboard(juce::Graphics& g, juce::Rectangle<float> box) {
 }
 
 // --- setup ---
-SetupView::SetupView(Model& x) : m(x) { setViewedComponent(&all, false), setScrollBarsShown(true, false), setTitle("Setup"); }
+SetupView::SetupView(Model& x) : m(x) { setViewedComponent(&all, false), setScrollBarsShown(true, false), setTitle("Setup"), setWantsKeyboardFocus(true); }
+bool SetupView::keyPressed(const juce::KeyPress& k) {
+    auto* a = Actions::the;
+    if (!changing || !a || k.isKeyCode(juce::KeyPress::tabKey)) return false;
+    if (k.isKeyCode(juce::KeyPress::escapeKey)) changing = 0;
+    else if (a->set_key(changing, k)) changing = 0, warning.clear();
+    else warning = key_text(k) + " is taken by " + a->name_of(a->taken(k, changing)) + ". Press another key.";
+    refill();
+    return true;
+}
 int SetupView::Columns::layout(int w, bool apply) {
     const int gap = 40, room = w - 48, n = std::max(1, (room + gap) / (320 + gap)), each = std::min(520, (room - gap * (n - 1)) / n);
     int y = 22, tall = 0, i = 0;
@@ -384,11 +393,24 @@ void SetupView::refill() {
         }
         auto& c = column("Keyboard shortcuts");
         auto& list = c.make<Column>(6);
+        if (auto* a = Actions::the) {
+            for (const auto& x : actions()) {
+                auto& f = list.make<Fact>();
+                f.at = 220, f.add(says({{x.name}}));
+                const auto k = a->keys_of(x.id);
+                if (changing == x.id) f.add(says({{"Press a key, or Esc", Token::muted}}));
+                else {
+                    auto b = std::make_unique<Button>(k.empty() ? "None" : k, [this, id = x.id] { changing = id, warning.clear(), refill(), grabKeyboardFocus(); }, Button::chip);
+                    b->tip("Change the key"), f.add(std::move(b));
+                }
+            }
+            if (!warning.empty()) c.make<Text>(warning, Token::error);
+            c.make<Button>("Reset all keys", [this, a] { a->reset(), changing = 0, warning.clear(), refill(); });
+        }
         for (const auto& [k, what] : std::initializer_list<std::pair<const char*, const char*>>{
-                 {"[Ctrl K]", "every command, by name"}, {"[Space]", "play or stop"}, {"[L]", "loop on or off"}, {"[E]", "practise or edit"}, {"[Alt 1, 2, 3]", "Live, Studio, Setup"}, {"[Z]", "fit the song"}, {"[+ −, Ctrl wheel]", "zoom"},
-                 {"[Shift wheel]", "scroll along the song"}, {"[Ctrl Z, Ctrl Shift Z]", "undo, redo"}, {"[Delete]", "while editing: remove the selection"}, {"[Arrows]", "nudge notes; Shift for an octave"},
-                 {"[Shift click, drag a box]", "select several notes"}, {"[Alt drag]", "copy notes, or place without snapping"}, {"[Double-click a lane]", "add a note, chord or section"}, {"[Double-click a number]", "reset it"}, {"[Esc]", "clear the selection"}})
-            { auto& f = list.make<Fact>(); f.at = 160, f.add(keyed(k)), f.add(says({{what}})); }
+                 {"[Ctrl wheel]", "zoom"}, {"[Shift wheel]", "scroll along the song"}, {"[Arrows]", "nudge notes; Shift for an octave"},
+                 {"[Shift click, drag a box]", "select several notes"}, {"[Alt drag]", "copy notes, or place without snapping"}, {"[Double-click a lane]", "add a note, chord or section"}, {"[Double-click a number]", "reset it"}})
+            { auto& f = list.make<Fact>(); f.at = 220, f.add(keyed(k)), f.add(says({{what}})); }
     });
     resized();
 }
