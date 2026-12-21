@@ -67,4 +67,29 @@ std::vector<umds::Note> paste_notes(const NoteBoard& b, double at, const std::fu
     return v;
 }
 
+std::map<std::string, int> velocity_stroke(const std::vector<std::shared_ptr<const umds::Note>>& notes, double t0, int v0, double t1, int v1) {
+    if (t1 < t0) std::swap(t0, t1), std::swap(v0, v1);
+    std::map<std::string, int> out;
+    for (const auto& n : notes) {
+        if (n->start_sec < t0 || n->start_sec > t1) continue;
+        const double f = t1 > t0 ? (n->start_sec - t0) / (t1 - t0) : 1;
+        out[n->note_id] = std::clamp(int(std::lround(v0 + (v1 - v0) * f)), 1, 127);
+    }
+    return out;
+}
+std::map<std::string, int> velocity_group(const std::vector<std::shared_ptr<const umds::Note>>& group, const std::string& lead, int to) {
+    std::map<std::string, int> out;
+    int base = 90, low = 127, high = 1;
+    for (const auto& n : group) {
+        if (n->note_id == lead) base = n->velocity.value_or(90);
+        if (n->velocity) low = std::min(low, *n->velocity), high = std::max(high, *n->velocity);
+    }
+    const int by = std::clamp(to - base, 1 - low, 127 - high);  // all stay inside 1..127, so the differences stay
+    for (const auto& n : group) {
+        if (n->note_id == lead) out[n->note_id] = std::clamp(base + by, 1, 127);
+        else if (n->velocity) out[n->note_id] = *n->velocity + by;
+    }
+    return out;
+}
+
 }  // namespace f0craft::desk

@@ -91,6 +91,62 @@ struct Arrangement::Roll : juce::Component {
     struct { bool on = false, moved = false; juce::Point<float> from, to; std::vector<std::string> base; } box;
     struct { bool on = false, resize = false, moved = false; std::string id, clicked, what; juce::Point<float> from; Notes origs; std::shared_ptr<const Draft> before; } drag;
     std::optional<std::pair<double, int>> ghost;  // where a double-click would add a note
+    struct { bool on = false, size = false, draw = false, moved = false; int base_h = 0, v0 = 0; double t0 = 0; std::string id, what; juce::Point<float> from; Notes group; std::shared_ptr<const Draft> before; } vel;
+
+    // --- the velocity lane: a bar at the start of each note ---
+    int vel_top() const { return getHeight() - a.vel_h; }
+    float vel_y(int v) const { return float(getHeight() - 4) - float(v - 1) / 126 * float(a.vel_h - 12); }
+    int vel_of(float y) const { return std::clamp(int(std::lround(1 + float(getHeight() - 4 - y) / float(a.vel_h - 12) * 126)), 1, 127); }
+    bool in_vel(juce::Point<float> p) const { return a.vel_h && p.y >= float(vel_top()) - 3; }
+    std::shared_ptr<const umds::Note> bar_at(juce::Point<float> p) const {
+        std::shared_ptr<const umds::Note> best;
+        float near = 1e9f;
+        for (const auto& n : a.draft->notes) {
+            if (std::abs(p.x - a.X(n->start_sec)) > 4) continue;
+            const float d = std::abs(p.y - vel_y(n->velocity.value_or(90)));
+            if (d < near) near = d, best = n;
+        }
+        return best;
+    }
+    void vel_down(const juce::MouseEvent& e) {
+        const auto p = e.position;
+        vel = {};
+        vel.from = p, vel.before = a.draft;
+        if (p.y < float(vel_top()) + 3) { vel.on = vel.size = true, vel.base_h = a.vel_h; return; }
+        if (p.x < kHead || a.locked()) return;
+        vel.on = true;
+        if (const auto n = bar_at(p)) {
+            const bool has = std::find(a.picked.begin(), a.picked.end(), n->note_id) != a.picked.end();
+            const auto ids = has ? a.picked : std::vector<std::string>{n->note_id};
+            if (!has) a.choose(ids, n->note_id);
+            for (const auto& x : a.draft->notes) if (std::find(ids.begin(), ids.end(), x->note_id) != ids.end()) vel.group.push_back(x);
+            vel.id = n->note_id, vel.what = ids.size() > 1 ? "Change velocity of " + many(ids.size(), "notes") : "Change velocity";
+        } else vel.draw = true, vel.what = "Draw velocities", vel.t0 = a.T(p.x), vel.v0 = vel_of(p.y);
+        vel_drag(e);
+    }
+    void vel_drag(const juce::MouseEvent& e) {
+        const auto p = e.position;
+        if (vel.size) {
+            a.vel_h = std::clamp(vel.base_h - int(p.y - vel.from.y), 40, std::max(40, getHeight() - a.top_h - 100));
+            return a.resized();
+        }
+        const auto put_in = vel.draw ? velocity_stroke(vel.before->notes, vel.t0, vel.v0, a.T(p.x), vel_of(p.y)) : velocity_group(vel.group, vel.id, vel_of(p.y));
+        auto next = *vel.before;
+        for (auto& n : next.notes) {
+            const auto it = put_in.find(n->note_id);
+            if (it == put_in.end() || n->velocity == it->second) continue;
+            auto c = *n;
+            c.velocity = it->second, c.source = "human_edit", c.confidence = 1;
+            n = std::make_shared<umds::Note>(std::move(c)), vel.moved = true;
+        }
+        a.draft = std::make_shared<Draft>(std::move(next)), a.sure = surer(a.draft->notes, a.m.hide), repaint();
+    }
+    void vel_up() {
+        if (vel.size) return;
+        if (vel.moved) { auto next = *a.draft; a.change(std::move(next), vel.what); }
+        else a.draft = vel.before, a.sure = surer(a.draft->notes, a.m.hide), a.edited();
+        vel.before = nullptr, vel.group.clear();
+    }
 
     void focusGained(FocusChangeType) override { a.repaint(); }
     void focusLost(FocusChangeType) override { a.repaint(); }
@@ -116,6 +172,7 @@ struct Arrangement::Roll : juce::Component {
         if (!a.draft) return;
         const auto p = e.position;
         if (e.mods.isPopupMenu()) return menu(p, e.mods.isAltDown());
+        if (in_vel(p)) return vel_down(e);
         if (p.x < kHead) return;
         if (on_ruler(p)) {  // drag a loop (or an edge of it), click a start point
             if (a.m.drill) return;
@@ -166,6 +223,7 @@ struct Arrangement::Roll : juce::Component {
     }
     void mouseDrag(const juce::MouseEvent& e) override {
         const auto p = e.position;
+        if (vel.on) return vel_drag(e);
         if (brace.on) {
             if (std::abs(p.x - brace.x) < 4) return;
             const double t = a.snap(a.T(p.x), e.mods.isAltDown());
@@ -204,6 +262,7 @@ struct Arrangement::Roll : juce::Component {
         a.draft = std::make_shared<Draft>(std::move(next)), a.sure = surer(a.draft->notes, a.m.hide), repaint();
     }
     void mouseUp(const juce::MouseEvent& e) override {
+        if (std::exchange(vel.on, false)) return vel_up();
         if (std::exchange(brace.on, false)) { if (std::abs(e.position.x - brace.x) < 4) a.m.set_loop({brace.t, 0}); return; }  // a click: play from here
         if (std::exchange(box.on, false)) { if (!box.moved) a.choose(box.base); return repaint(); }
         if (!std::exchange(drag.on, false)) return;
@@ -220,6 +279,10 @@ struct Arrangement::Roll : juce::Component {
     void mouseMove(const juce::MouseEvent& e) override {
         if (!a.draft) return;
         const auto p = e.position;
+        if (in_vel(p)) {
+            if (ghost) ghost.reset(), repaint();
+            return setMouseCursor(p.y < float(vel_top()) + 3 ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
+        }
         const bool roll = p.x > kHead && p.y >= float(a.top_h);
         const auto over = roll && !a.locked() ? note_at(p) : nullptr;
         using C = juce::MouseCursor;
@@ -236,7 +299,7 @@ struct Arrangement::Roll : juce::Component {
     void mouseExit(const juce::MouseEvent&) override { if (ghost) ghost.reset(), repaint(); }
     void mouseDoubleClick(const juce::MouseEvent& e) override {
         const auto p = e.position;
-        if (!a.draft || a.locked() || p.x < kHead || on_ruler(p) || (a.tab_h && p.y >= float(a.tab_top()))) return;
+        if (!a.draft || a.locked() || p.x < kHead || on_ruler(p) || in_vel(p) || (a.tab_h && p.y >= float(a.tab_top()))) return;
         const double t = a.snap(a.T(p.x), e.mods.isAltDown());
         auto next = *a.draft;
         const auto by_start = [](const auto& x, const auto& y) { return x.start_sec < y.start_sec; };
@@ -354,7 +417,7 @@ struct Arrangement::Roll : juce::Component {
         const float size = std::min(15.0f, R - 2) / kRem;
         {
             juce::Graphics::ScopedSaveState save(g);
-            g.reduceClipRegion(kHead, a.top_h, w - kHead, h - a.top_h);
+            g.reduceClipRegion(kHead, a.top_h, w - kHead, h - a.vel_h - a.top_h);
             for (int p = a.lo; p <= a.hi; ++p) {
                 if (black_key(p)) g.setColour(colour(Token::row_black)), g.fillRect(float(kHead), a.Y(p), float(w - kHead), R);
                 if (p % 12 == 0) g.setColour(colour(Token::grid_beat)), g.fillRect(float(kHead), a.Y(p) + R - 1, float(w - kHead), 1.0f);
@@ -380,7 +443,8 @@ struct Arrangement::Roll : juce::Component {
                 const auto mark = mark_of(n.note_id);
                 // Paler where the analysis was less sure. Your own notes are solid, with a pale line along the top.
                 const float alpha = hidden ? .15f : mark == Mark::missed ? .3f : edited ? 1 : .4f + .6f * float(n.confidence);
-                g.setColour(note_colour.withMultipliedAlpha(alpha)), g.fillRoundedRectangle(x0, y + 1, ww, R - 2, std::min(3.0f, ww / 2));
+                const float soft = n.velocity ? .85f + .15f * float(*n.velocity) / 127 : 1;  // a harder note a little stronger
+                g.setColour(note_colour.withMultipliedAlpha(alpha * soft)), g.fillRoundedRectangle(x0, y + 1, ww, R - 2, std::min(3.0f, ww / 2));
                 if (edited) g.setColour(tint.withMultipliedAlpha(alpha)), g.fillRect(x0 + 1, y + 1, std::max(2.0f, ww - 2), 2.0f);
                 if (mark == Mark::missed) g.setColour(colour(Token::late)), dashed(g, {x0 + .5f, y + 1.5f, ww - 1, R - 3}, 1.5f);
                 else if (mark == Mark::early) g.setColour(colour(Token::early)), g.fillRect(x0 - 3, y + 2, 3.0f, R - 4);
@@ -427,7 +491,34 @@ struct Arrangement::Roll : juce::Component {
         }
         g.setColour(colour(Token::border)), g.fillRect(kHead, a.top_h - 1, w - kHead, 1);
         headers(g, note_colour);
+        velocities(g, t0, t1, note_colour);
     }
+
+    void velocities(juce::Graphics& g, double t0, double t1, juce::Colour note_colour) {
+        if (!a.vel_h) return;
+        const int w = getWidth(), top = vel_top();
+        g.setColour(colour(Token::panel)), g.fillRect(kHead, top, w - kHead, a.vel_h);
+        g.setColour(colour(Token::raised)), g.fillRect(0, top, kHead, a.vel_h);
+        g.setColour(colour(Token::border)), g.fillRect(0, top, w, 1);
+        g.setColour(colour(Token::border_strong)), g.fillRoundedRectangle(float(w) / 2 - 12, float(top) + 1, 24, 3, 1.5f);
+        put(g, "Velocity", {10, float(top) + 6, kHead - 14, 16}, colour(Token::text), 1, true);
+        put(g, "hollow: not set", {10, float(top) + 22, kHead - 14, 16}, colour(Token::muted), 11 / kRem);
+        juce::Graphics::ScopedSaveState save(g);
+        g.reduceClipRegion(kHead, top + 1, w - kHead, a.vel_h - 1);
+        const float bottom = float(h_end());
+        for (const auto& np : a.locked() ? a.sure : a.draft->notes) {
+            const auto& n = *np;
+            if (n.start_sec > t1) break;
+            if (n.start_sec < t0 - 1) continue;
+            const float y = vel_y(n.velocity.value_or(90));
+            const juce::Rectangle<float> bar(a.X(n.start_sec) - 2, y, 5, bottom - y);
+            const bool chosen = n.note_id == a.sel_id || std::find(a.picked.begin(), a.picked.end(), n.note_id) != a.picked.end();
+            if (n.velocity) g.setColour(note_colour.withMultipliedAlpha(chosen ? 1.0f : .7f)), g.fillRect(bar);
+            else g.setColour(note_colour.withMultipliedAlpha(.7f)), g.drawRect(bar, 1.0f);
+            if (chosen) g.setColour(colour(Token::select)), g.fillRect(bar.withHeight(2));
+        }
+    }
+    int h_end() const { return getHeight() - 4; }
 
     template <class S, class M> void lanes(juce::Graphics& g, S seen, M mark_of) {
         const auto name = [&](const std::string& s, double from, double to, int top, int tall, bool bold) {
@@ -815,7 +906,7 @@ void Arrangement::measure() {
     lanes = !m.drill && !clip, wave_h = !m.drill && !m.peaks.peaks.empty() ? kWave : 0;
     sec_top = kRuler + wave_h, chord_top = sec_top + (lanes ? kSections : 0), top_h = chord_top + (lanes ? kChords : 0);
     tab_h = m.kind == "harmonica" ? 30 : m.kind == "guitar" ? 74 : 0;
-    row = std::clamp((view_h() - top_h - tab_h) / (hi - lo + 1), 14, 24);  // bigger when there is room, to be read from an instrument
+    row = std::clamp((view_h() - vel_h - top_h - tab_h) / (hi - lo + 1), 14, 24);  // bigger when there is room, to be read from an instrument
     const double bpm = m.bpm();
     beat_len = bpm > 0 ? 60 / bpm : 0;
     const auto& beats = lane_beats();
@@ -834,7 +925,7 @@ void Arrangement::resized() {
     inspector.setVisible(inspect);
     if (inspect) inspector.setBounds(r.removeFromRight(kInspector).withTrimmedLeft(1));
     for (int pass = 0; pass < 2; ++pass) {  // the row's height and the bars depend on each other
-        const bool need_x = draft && kHead + end() * pps > r.getWidth(), need_y = draft && top_h + (hi - lo + 1) * row + tab_h > r.getHeight() - (need_x ? 10 : 0);
+        const bool need_x = draft && kHead + end() * pps > r.getWidth(), need_y = draft && top_h + (hi - lo + 1) * row + tab_h > r.getHeight() - vel_h - (need_x ? 10 : 0);
         bar_x.setVisible(need_x), bar_y.setVisible(need_y);
         roll->setBounds(r.withTrimmedBottom(need_x ? 10 : 0).withTrimmedRight(need_y ? 10 : 0));
         measure();
@@ -853,13 +944,13 @@ void Arrangement::paint(juce::Graphics& g) {
 }
 void Arrangement::roll_again() { roll->repaint(), live->repaint(); }
 void Arrangement::scroll_to(double x, double y, bool by_hand) {
-    const int most_x = line().most(end(), view_w()), most_y = std::max(0, top_h + (hi - lo + 1) * row + tab_h - view_h());
+    const int most_x = line().most(end(), view_w()), most_y = std::max(0, top_h + (hi - lo + 1) * row + tab_h - view_h() + vel_h);
     const int nx = std::clamp(int(std::lround(x)), 0, most_x), ny = std::clamp(int(std::lround(y)), 0, most_y);
     // Scrolled away by hand while the playhead runs: stop following, and say so.
     if (by_hand && nx != scroll_x && follow && m.playing) follow = false, follow_lost = true, follow_back->setVisible(true), make_toolbar(), toolbar.resized();
     if (nx != scroll_x || ny != scroll_y) scroll_x = nx, scroll_y = ny, roll_again();
     bar_x.setRangeLimits(0, kHead + end() * pps - kHead, juce::dontSendNotification), bar_x.setCurrentRange(scroll_x, view_w() - kHead, juce::dontSendNotification);
-    bar_y.setRangeLimits(0, top_h + (hi - lo + 1) * row + tab_h, juce::dontSendNotification), bar_y.setCurrentRange(scroll_y, view_h(), juce::dontSendNotification);
+    bar_y.setRangeLimits(0, top_h + (hi - lo + 1) * row + tab_h, juce::dontSendNotification), bar_y.setCurrentRange(scroll_y, view_h() - vel_h, juce::dontSendNotification);
 }
 void Arrangement::set_pps(double v) {
     pps = Timeline::clamp_pps(v);
@@ -884,7 +975,7 @@ void Arrangement::keep_rows(double t) {
         if (n->start_sec + n->duration_sec > t) low = std::min(low, n->pitch_midi), high = std::max(high, n->pitch_midi);
     }
     if (high < 0) return;
-    const int top = (hi - high) * row, bottom = (hi - low + 1) * row, room = view_h() - top_h - tab_h;
+    const int top = (hi - high) * row, bottom = (hi - low + 1) * row, room = view_h() - vel_h - top_h - tab_h;
     if (top < scroll_y || bottom > scroll_y + room) scroll_to(scroll_x, (top + bottom - room) / 2, false);
 }
 double Arrangement::snap(double t, bool free) const { return line().snap(t, div, free); }
@@ -1069,6 +1160,7 @@ void Arrangement::make_toolbar() {
         if (m.kind == "harmonica" || m.kind == "guitar")
             t.make<Button>("Tab on notes", [this] { tab_names = !tab_names, m.prefs->setValue("tabNames", tab_names), make_toolbar(), toolbar.resized(), roll_again(); }).lit(tab_names)
                 .tip(m.kind == "harmonica" ? "Holes on the notes instead of their names: − is draw, each ' a half-step bend" : "String:fret on the notes instead of their names");
+        t.make<Button>("Velocities", [this] { vel_h = vel_h ? 0 : 90, make_toolbar(), toolbar.resized(), resized(), roll_again(); }).lit(vel_h > 0).tip("A lane under the roll with the strength of each note");
         if (!still) {
             std::vector<std::unique_ptr<Button>> h;
             const bool undo = sheet->can_undo();

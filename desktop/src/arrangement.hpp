@@ -68,7 +68,7 @@ private:
     float X(double t) const { return line().X(t); }
     double T(double px) const { return line().T(px); }
     float Y(double p) const { return float(top_h + (hi - p) * row - scroll_y); }
-    int tab_top() const { return std::min(top_h + (hi - lo + 1) * row - scroll_y, view_h() - tab_h); }
+    int tab_top() const { return std::min(top_h + (hi - lo + 1) * row - scroll_y, view_h() - vel_h - tab_h); }
     int view_w() const;
     int view_h() const;
     double snap(double t, bool free = false) const;
@@ -106,6 +106,7 @@ private:
     bool can_hide = false;
 
     double pps = 80;
+    int vel_h = 0;  // the velocity lane under the roll; 0: closed
     int scroll_x = 0, scroll_y = 0, lo = 57, hi = 75, row = 18, top_h = 0, tab_h = 0, sec_top = 0, chord_top = 0, wave_h = 0, div = 1;
     bool lanes = true, tab_names = true, follow = true, follow_lost = false, fresh = true;
     std::string snap_name = "Auto";

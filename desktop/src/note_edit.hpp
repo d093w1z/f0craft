@@ -4,6 +4,8 @@
 #include "schema/umds.hpp"
 
 #include <functional>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -33,5 +35,10 @@ NoteBoard& note_board();
 void copy_notes(NoteBoard& to, const std::vector<umds::Note>& from);
 // The copies for `at`, each with an id from `new_id`.
 std::vector<umds::Note> paste_notes(const NoteBoard& b, double at, const std::function<std::string()>& new_id);
+
+// Velocities by hand. A stroke from (t0, v0) to (t1, v1) sets every note starting between, along the line.
+std::map<std::string, int> velocity_stroke(const std::vector<std::shared_ptr<const umds::Note>>& notes, double t0, int v0, double t1, int v1);
+// A group moved so that `lead` has `to`: every note with a velocity moves by the same amount; notes without one stay without.
+std::map<std::string, int> velocity_group(const std::vector<std::shared_ptr<const umds::Note>>& group, const std::string& lead, int to);
 
 }  // namespace f0craft::desk
