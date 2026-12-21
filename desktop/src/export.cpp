@@ -148,7 +148,10 @@ void Exporting::next() {
     r.useMasterPlugins = true;
     r.canRenderInMono = false;
     r.checkNodesForAudio = false;
-    render_ = te::EditRenderer::render(r, [this, alive](tl::expected<juce::File, std::string> res) {
+    // The render plays the edit's own plugins: without this, a note held when the last render or playback stopped
+    // would still sound, and a tail still ring.
+    for (auto* pl : te::getAllPlugins(*p_.edit, true)) pl->reset();
+    render_ =te::EditRenderer::render(r, [this, alive](tl::expected<juce::File, std::string> res) {
         const juce::String error = res ? juce::String() : juce::String(res.error());
         juce::MessageManager::callAsync([this, alive, error] {
             if (!alive.lock()) return;

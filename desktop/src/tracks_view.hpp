@@ -17,21 +17,34 @@ class Model;
 
 // Where every lane is, and what is at a point. No window: the tests use it.
 struct Lanes {
-    static constexpr int kHead = 220, kRuler = 26, kLane = 66;
+    // The ruler is the bars above the tempo and metre lane; under each track its automation lanes.
+    static constexpr int kHead = 220, kBar = 26, kTempo = 22, kRuler = kBar + kTempo, kLane = 66, kAuto = 46;
     Timeline line{40, 0, kHead};
     int scroll_y = 0;
     std::vector<te::AudioTrack*> tracks;  // top to bottom
+    std::vector<std::vector<te::AutomatableParameter*>> autos;  // shown under each track
 
-    int top(std::size_t i) const { return kRuler + int(i) * kLane - scroll_y; }
-    int height() const { return int(tracks.size()) * kLane; }
+    int row(std::size_t i) const { return kLane + (i < autos.size() ? int(autos[i].size()) * kAuto : 0); }
+    int offset(std::size_t i) const { int y = 0; for (std::size_t k = 0; k < i && k < tracks.size(); ++k) y += row(k); return y; }
+    int top(std::size_t i) const { return kRuler + offset(i) - scroll_y; }
+    int height() const { return offset(tracks.size()); }
     int index_at(float y) const {
         if (y < float(kRuler)) return -1;
-        const int i = int(std::floor((y - float(kRuler) + float(scroll_y)) / float(kLane)));
-        return i < int(tracks.size()) ? i : -1;
+        for (std::size_t i = 0; i < tracks.size(); ++i) if (y < float(top(i) + row(i))) return int(i);
+        return -1;
+    }
+    // The automation lane at y, and its top; null in a track's own lane.
+    te::AutomatableParameter* auto_at(float y, int* lane_top = nullptr) const {
+        const int i = index_at(y);
+        if (i < 0 || std::size_t(i) >= autos.size()) return nullptr;
+        const int k = int(std::floor((y - float(top(std::size_t(i)) + kLane)) / float(kAuto)));
+        if (k < 0 || k >= int(autos[std::size_t(i)].size())) return nullptr;
+        if (lane_top) *lane_top = top(std::size_t(i)) + kLane + k * kAuto;
+        return autos[std::size_t(i)][std::size_t(k)];
     }
     te::Clip* clip_at(juce::Point<float> p) const {
         const int i = p.x < float(kHead) ? -1 : index_at(p.y);
-        if (i < 0) return nullptr;
+        if (i < 0 || p.y >= float(top(std::size_t(i)) + kLane)) return nullptr;
         const double s = line.T(p.x);
         const auto& clips = tracks[std::size_t(i)]->getClips();
         for (int k = clips.size(); --k >= 0;)  // the one drawn last is on top
@@ -76,10 +89,22 @@ struct Lanes {
         for (auto* t : p.tracks()) if (t != p.keys.get()) v.push_back(t);
         return v;
     }
-    // The project's tempo and metre, for the ruler and the grid.
+    // The project's tempo and metre, for the ruler and the grid; with changes, every beat where it falls.
+    std::vector<umds::Beat> grid;
     void tempo_of(const te::Edit& e) {
-        const double bpm = e.tempoSequence.getTempo(0)->getBpm();
-        line.beat_len = bpm > 0 ? 60 / bpm : 0, line.per_bar = std::max(1, e.tempoSequence.getTimeSig(0)->numerator.get());
+        const auto& ts = e.tempoSequence;
+        const double bpm = ts.getTempo(0)->getBpm();
+        line.beat_len = bpm > 0 ? 60 / bpm : 0, line.per_bar = std::max(1, ts.getTimeSig(0)->numerator.get());
+        grid.clear(), line.beats = nullptr;
+        if (ts.getNumTempos() < 2 && ts.getNumTimeSigs() < 2) return;
+        const double until = std::max(600.0, e.getLength().inSeconds() + 120);
+        for (int bar = 0; bar < 4000; ++bar) {
+            const auto b0 = ts.toBeats(te::tempo::BarsAndBeats{.bars = bar});
+            if (ts.toTime(b0).inSeconds() > until) break;
+            const int n = std::max(1, ts.getTimeSigAt(b0).numerator.get());
+            for (int k = 0; k < n; ++k) grid.push_back({ts.toTime(b0 + te::BeatDuration::fromBeats(k)).inSeconds(), int(grid.size()), k == 0, 1, "tempo"});
+        }
+        line.beats = &grid;
     }
 };
 
@@ -120,6 +145,12 @@ private:
     Project* proj() const { return const_cast<Project*>(shown); }
     void menu(te::AudioTrack* on);  // right-click on a header, or on the lanes with none
     void clip_menu(double at);      // right-click on a clip, at that time
+    void tempo_menu(double at);     // a click on the tempo lane, at that time
+    void tempo_dialog(int bar);
+    std::unique_ptr<juce::AlertWindow> tempo_window;
+    // The automation lanes shown, by track.
+    std::map<juce::String, std::vector<te::AutomatableParameter::Ptr>> shown_autos;
+    void show_auto(te::AudioTrack& t, te::AutomatableParameter& a);  // or hide it
     double playhead() const { return shown ? shown->edit->getTransport().getPosition().inSeconds() : 0; }
     void refresh();  // the edit changed
     void again();    // draw the still pictures again

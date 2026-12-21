@@ -541,6 +541,81 @@ void Project::set_master_pan(float pan) {
     if (auto p = edit->getMasterVolumePlugin()) one_step(*edit, changed_volume_), p->setPan(pan);
 }
 
+// --- automation ---
+
+std::vector<te::AutomatableParameter*> Project::automatable(te::AudioTrack& t) {
+    std::vector<te::AutomatableParameter*> v;
+    if (auto* p = t.getVolumePlugin()) v.push_back(p->volParam.get()), v.push_back(p->panParam.get());
+    for (auto* x : t.pluginList)
+        if (is_effect(x)) for (auto* a : x->getAutomatableParameters()) v.push_back(a);
+    return v;
+}
+int Project::add_point(te::AutomatableParameter& a, double sec, float value) {
+    step("Add point");
+    return a.getCurve().addPoint(te::TimePosition::fromSeconds(std::max(0.0, sec)), a.getValueRange().clipValue(value), 0, &edit->getUndoManager());
+}
+int Project::move_point(te::AutomatableParameter& a, int index, double sec, float value) {
+    step("Move point");
+    return a.getCurve().movePoint(index, te::TimePosition::fromSeconds(std::max(0.0, sec)), a.getValueRange().clipValue(value), std::nullopt, false, &edit->getUndoManager());
+}
+void Project::remove_point(te::AutomatableParameter& a, int index) {
+    step("Remove point");
+    a.getCurve().removePoint(index, &edit->getUndoManager());
+}
+
+// --- tempo and metre ---
+
+std::vector<Project::TempoChange> Project::tempo_changes() const {
+    std::vector<TempoChange> v;
+    auto& ts = edit->tempoSequence;
+    const auto bar_of = [&](te::BeatPosition b) { return ts.toBarsAndBeats(ts.toTime(b)).bars; };
+    for (auto* t : ts.getTempos()) {
+        auto& sig = ts.getTimeSigAt(t->getStartBeat());
+        v.push_back({bar_of(t->getStartBeat()), t->getBpm() / rate_, sig.numerator.get(), sig.denominator.get()});
+    }
+    for (auto* s : ts.getTimeSigs())
+        if (const int bar = bar_of(s->startBeatNumber.get()); std::none_of(v.begin(), v.end(), [bar](const TempoChange& c) { return c.bar == bar; }))
+            v.push_back({bar, ts.getTempoAt(s->startBeatNumber.get()).getBpm() / rate_, s->numerator.get(), s->denominator.get()});
+    std::sort(v.begin(), v.end(), [](const TempoChange& a, const TempoChange& b) { return a.bar < b.bar; });
+    return v;
+}
+void Project::set_tempo_change(int bar, double bpm_to, int num, int den) {
+    auto& ts = edit->tempoSequence;
+    bar = std::max(0, bar);
+    step("Tempo change");
+    te::EditTimecodeRemapperSnapshot snap;
+    snap.savePreChangeState(*edit);
+    const auto beat = ts.toBeats(te::tempo::BarsAndBeats{.bars = bar});
+    te::TempoSetting* tempo = nullptr;
+    for (auto* t : ts.getTempos()) if (std::abs((t->getStartBeat() - beat).inBeats()) < 1e-6) tempo = t;
+    if (!tempo) tempo = ts.insertTempo(beat, bpm_to * rate_, 1.0f).get();
+    for (auto* t : ts.getTempos()) t->set(t->getStartBeat(), t == tempo ? std::clamp(bpm_to, 20.0, 300.0) * rate_ : t->getBpm(), 1.0f, false);  // steps, not ramps
+    te::TimeSigSetting* sig = nullptr;
+    for (auto* s : ts.getTimeSigs()) if (std::abs((s->startBeatNumber.get() - beat).inBeats()) < 1e-6) sig = s;
+    if (!sig) sig = ts.insertTimeSig(ts.toTime(beat)).get();
+    sig->numerator = std::clamp(num, 1, 32), sig->denominator = den == 2 || den == 8 || den == 16 ? den : 4;
+    snap.remapEdit(*edit);
+    if (bar == 0) bpm = bpm_to;
+}
+void Project::remove_tempo_change(int bar) {
+    if (bar <= 0) return;
+    auto& ts = edit->tempoSequence;
+    const auto beat = ts.toBeats(te::tempo::BarsAndBeats{.bars = bar});
+    step("Remove tempo change");
+    te::EditTimecodeRemapperSnapshot snap;
+    snap.savePreChangeState(*edit);
+    for (int i = ts.getNumTempos(); --i > 0;) if (std::abs((ts.getTempo(i)->getStartBeat() - beat).inBeats()) < 1e-6) ts.removeTempo(i, false);
+    for (int i = ts.getNumTimeSigs(); --i > 0;) if (std::abs((ts.getTimeSig(i)->startBeatNumber.get() - beat).inBeats()) < 1e-6) ts.removeTimeSig(i);
+    snap.remapEdit(*edit);
+}
+double Project::bar_time(int bar) const {
+    return edit->tempoSequence.toTime(te::tempo::BarsAndBeats{.bars = bar}).inSeconds() * rate_;
+}
+void Project::set_follows_tempo(te::Clip& c, bool on) {
+    step(on ? "Follow the tempo" : "Stay in time");
+    c.setSyncType(on ? te::Clip::syncBarsBeats : te::Clip::syncAbsolute);
+}
+
 // --- clips ---
 
 static double to_ms(double t) { return std::max(0.0, std::round(t * 1000) / 1000); }
@@ -771,7 +846,13 @@ void Project::set_speed(double rate) {
     changed_at_ = song_time();
     changed_ms_ = juce::Time::getMillisecondCounterHiRes();
     // Every tempo by the same factor: a song second is then 1 / rate played seconds wherever it is.
+    std::vector<std::pair<te::Clip::Ptr, te::ClipPosition>> fixed;  // those that stay in time: in song seconds still
+    for (auto* t : tracks()) for (auto* c : t->getClips()) if (!follows_tempo(*c)) fixed.emplace_back(c, c->getPosition());
     for (auto* t : edit->tempoSequence.getTempos()) t->setBpm(t->getBpm() / rate_ * rate);
+    const double f = rate_ / rate;
+    using P = te::TimePosition;
+    for (auto& [c, at] : fixed)
+        c->setPosition({{P::fromSeconds(at.getStart().inSeconds() * f), P::fromSeconds(at.getEnd().inSeconds() * f)}, te::TimeDuration::fromSeconds(at.getOffset().inSeconds() * f)});
     rate_ = rate;
     if (loop_to_ > loop_from_) loop(loop_from_, loop_to_);
     if (!playing()) go_to(changed_at_);

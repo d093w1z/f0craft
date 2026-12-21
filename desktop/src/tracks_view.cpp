@@ -10,8 +10,16 @@ namespace f0craft::desk {
 
 namespace {
 const juce::Identifier kArm("f0_arm");
-constexpr int kHead = Lanes::kHead, kRuler = Lanes::kRuler, kLane = Lanes::kLane;
+constexpr int kHead = Lanes::kHead, kRuler = Lanes::kRuler, kLane = Lanes::kLane, kBar = Lanes::kBar, kTempo = Lanes::kTempo, kAuto = Lanes::kAuto;
 double ms() { return juce::Time::getMillisecondCounterHiRes(); }
+
+juce::String name_of(const te::AutomatableParameter& a) {
+    auto* pl = a.getPlugin();
+    return !pl || dynamic_cast<te::VolumeAndPanPlugin*>(pl) ? a.getParameterName() : pl->getName() + ": " + a.getParameterName();
+}
+// In an automation lane from `top`: where a value is, and back.
+float y_of(const te::AutomatableParameter& a, float v, float top) { return top + kAuto - 6 - a.valueRange.convertTo0to1(a.getValueRange().clipValue(v)) * (kAuto - 12); }
+float value_at(const te::AutomatableParameter& a, float y, float top) { return a.valueRange.convertFrom0to1(std::clamp((top + kAuto - 6 - y) / (kAuto - 12), 0.0f, 1.0f)); }
 
 juce::Colour colour_of(const te::Track& t) {
     const auto c = t.getColour();
@@ -55,7 +63,7 @@ struct TracksView::Header : juce::Component {
     void mouseDrag(const juce::MouseEvent& e) override { if (!e.mods.isPopupMenu() && std::abs(e.getDistanceFromDragStartY()) > 6) dragged = true; }
     void mouseUp(const juce::MouseEvent& e) override {
         if (!dragged || e.mods.isPopupMenu()) return;
-        const int to = (e.getEventRelativeTo(&v.header_box).y + v.lanes.scroll_y) / kLane;
+        const int to = v.lanes.index_at(float(e.getEventRelativeTo(&v.header_box).y + kRuler));
         if (to >= 0 && to < int(v.lanes.tracks.size())) v.proj()->move_track(t, to);
     }
     void mouseDoubleClick(const juce::MouseEvent&) override { rename(); }
@@ -73,6 +81,15 @@ struct TracksView::Header : juce::Component {
         g.setColour(colour_of(t)), g.fillRect(0, 0, 5, getHeight() - 1);
         g.setColour(colour(Token::text)), g.setFont(font(1, true));
         g.drawText(t.getName(), juce::Rectangle<int>(14, 6, getWidth() - 22, 22), juce::Justification::centredLeft, true);
+        const auto& L = v.lanes;
+        if (const auto i = std::size_t(std::find(L.tracks.begin(), L.tracks.end(), &t) - L.tracks.begin()); i < L.autos.size())
+            for (std::size_t k = 0; k < L.autos[i].size(); ++k) {
+                const int y = kLane + int(k) * kAuto;
+                g.setColour(colour(Token::border)), g.fillRect(14, y - 1, getWidth() - 14, 1);
+                g.setColour(colour(Token::muted)), g.setFont(font());
+                g.drawText(name_of(*L.autos[i][k]), juce::Rectangle<int>(14, y + 4, getWidth() - 22, 18), juce::Justification::centredLeft, true);
+                g.drawText(L.autos[i][k]->getCurrentValueAsStringWithLabel(), juce::Rectangle<int>(14, y + 22, getWidth() - 22, 18), juce::Justification::centredLeft, true);
+            }
         g.setColour(colour(Token::border)), g.fillRect(0, getHeight() - 1, getWidth(), 1), g.fillRect(getWidth() - 1, 0, 1, getHeight());
     }
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override { v.wheel(e, w); }
@@ -83,7 +100,7 @@ struct TracksView::Header : juce::Component {
 struct TracksView::Still : juce::Component {
     explicit Still(TracksView& x) : v(x) {
         setBufferedToImage(true), setOpaque(true), setRepaintsOnMouseActivity(false);
-        setTitle("Tracks"), setDescription("Every track on one timeline. Drag a clip to move it, an edge to trim it, the lower right corner to loop it; Alt to copy or leave the grid. Ctrl and the wheel zoom; double-click a part to see its notes.");
+        setTitle("Tracks"), setDescription("Every track on one timeline. Drag a clip to move it, an edge to trim it, the lower right corner to loop it; Alt to copy or leave the grid. Ctrl and the wheel zoom; double-click a part to see its notes. In an automation lane, click to add a point, drag to move it, right-click to remove it; click the tempo lane to change the tempo or metre.");
     }
     TracksView& v;
 
@@ -105,22 +122,32 @@ struct TracksView::Still : juce::Component {
             g.reduceClipRegion(kHead, kRuler, w - kHead, h - kRuler);
             for (std::size_t i = 0; i < L.tracks.size(); ++i) {
                 const int y = L.top(i);
-                if (y + kLane < kRuler || y > h) continue;
-                if (i % 2) g.setColour(colour(Token::row_black)), g.fillRect(kHead, y, w - kHead, kLane);
+                if (y + L.row(i) < kRuler || y > h) continue;
+                if (i % 2) g.setColour(colour(Token::row_black)), g.fillRect(kHead, y, w - kHead, L.row(i));
             }
             draw_grid(g, L.line, w, float(kRuler), float(h));
             for (std::size_t i = 0; i < L.tracks.size(); ++i) {
                 const int y = L.top(i);
-                if (y + kLane < kRuler || y > h) continue;
-                g.setColour(colour(Token::border)), g.fillRect(kHead, y + kLane - 1, w - kHead, 1);
+                if (y + L.row(i) < kRuler || y > h) continue;
+                g.setColour(colour(Token::border)), g.fillRect(kHead, y + L.row(i) - 1, w - kHead, 1);
                 const auto c = colour_of(*L.tracks[i]);
                 for (auto* clip : L.tracks[i]->getClips()) draw_clip(g, *clip, c, float(y), t0, t1);
+                if (i < L.autos.size())
+                    for (std::size_t k = 0; k < L.autos[i].size(); ++k) draw_auto(g, *L.autos[i][k], float(y + kLane + int(k) * kAuto), w, c);
             }
         }
         {
             juce::Graphics::ScopedSaveState save(g);
             g.reduceClipRegion(kHead, 0, w - kHead, h);
-            draw_ruler(g, L.line, w, kRuler);
+            draw_ruler(g, L.line, w, kBar);
+            g.setColour(colour(Token::raised)), g.fillRect(kHead, kBar, w - kHead, kTempo);
+            g.setFont(font());
+            for (const auto& c : v.shown->tempo_changes()) {
+                const float x = std::round(L.line.X(v.shown->bar_time(c.bar) / v.shown->speed()));
+                g.setColour(colour(Token::text)), g.fillRect(x, float(kBar + 3), 1.0f, float(kTempo - 6));
+                g.drawText(juce::String(c.bpm, std::abs(c.bpm - std::round(c.bpm)) < .05 ? 0 : 1) + " bpm, " + juce::String(c.num) + "/" + juce::String(c.den),
+                           juce::Rectangle<float>(x + 4, float(kBar), 200, float(kTempo)), juce::Justification::centredLeft, false);
+            }
             auto& tr = e->getTransport();
             if (tr.looping.get()) {
                 const auto r = tr.getLoopRange();
@@ -132,8 +159,32 @@ struct TracksView::Still : juce::Component {
             g.setColour(colour(Token::text).withAlpha(.08f)), g.fillRect(r), g.setColour(colour(Token::text).withAlpha(.5f)), g.drawRect(r, 1);
         }
         g.setColour(colour(Token::raised)), g.fillRect(0, 0, kHead, h);
-        g.setColour(colour(Token::text)), g.setFont(font(1, true)), g.drawText("Bar", juce::Rectangle<int>(10, 0, kHead - 14, kRuler), juce::Justification::centredLeft, false);
-        g.setColour(colour(Token::border)), g.fillRect(0, kRuler - 1, w, 1), g.fillRect(kHead - 1, 0, 1, h);
+        g.setColour(colour(Token::text)), g.setFont(font(1, true)), g.drawText("Bar", juce::Rectangle<int>(10, 0, kHead - 14, kBar), juce::Justification::centredLeft, false);
+        g.setFont(font()), g.drawText("Tempo and metre", juce::Rectangle<int>(10, kBar, kHead - 14, kTempo), juce::Justification::centredLeft, false);
+        g.setColour(colour(Token::border)), g.fillRect(0, kBar - 1, w, 1), g.fillRect(0, kRuler - 1, w, 1), g.fillRect(kHead - 1, 0, 1, h);
+    }
+    // A parameter's points joined by lines, held flat before the first and after the last.
+    void draw_auto(juce::Graphics& g, te::AutomatableParameter& a, float top, int w, juce::Colour col) {
+        const auto& L = v.lanes;
+        const auto& c = a.getCurve();
+        g.setColour(colour(Token::border)), g.fillRect(float(kHead), top + kAuto - 1, float(w - kHead), 1.0f);
+        const int n = c.getNumPoints();
+        if (n == 0) return g.setColour(col.withAlpha(.4f)), g.fillRect(float(kHead), y_of(a, a.getCurrentValue(), top), float(w - kHead), 1.0f);
+        const auto x_of = [&](int k) { return L.line.X(te::toTime(c.getPointPosition(k), v.edit()->tempoSequence).inSeconds()); };
+        juce::Path line;
+        line.startNewSubPath(std::min(float(kHead), x_of(0)), y_of(a, c.getPointValue(0), top));
+        for (int k = 0; k < n; ++k) line.lineTo(x_of(k), y_of(a, c.getPointValue(k), top));
+        line.lineTo(std::max(float(w), x_of(n - 1)), y_of(a, c.getPointValue(n - 1), top));
+        g.setColour(col), g.strokePath(line, juce::PathStrokeType(1.5f));
+        for (int k = 0; k < n; ++k)
+            if (const float x = x_of(k); x > float(kHead) - 4 && x < float(w) + 4) g.fillEllipse(x - 3.5f, y_of(a, c.getPointValue(k), top) - 3.5f, 7, 7);
+    }
+    // The point of `a` near p, or -1.
+    int point_near(te::AutomatableParameter& a, juce::Point<float> p, float top) const {
+        const auto& c = a.getCurve();
+        for (int k = 0; k < c.getNumPoints(); ++k)
+            if (juce::Point<float>(v.lanes.line.X(te::toTime(c.getPointPosition(k), v.edit()->tempoSequence).inSeconds()), y_of(a, c.getPointValue(k), top)).getDistanceFrom(p) <= 6) return k;
+        return -1;
     }
     void draw_clip(juce::Graphics& g, te::Clip& c, juce::Colour col, float top, double t0, double t1) {
         const auto& L = v.lanes;
@@ -198,10 +249,13 @@ struct TracksView::Still : juce::Component {
         }
     }
     // --- clips: select, move, trim, loop, fade ---
-    enum Kind { none, move, start, end, loop, fade_in, fade_out, box };
+    enum Kind { none, move, start, end, loop, fade_in, fade_out, box, point };
     struct Orig { te::Clip::Ptr c; double s; int lane; };
     struct {
         Kind kind = none;
+        te::AutomatableParameter::Ptr param;  // of the point dragged
+        int index = -1;
+        float lane_top = 0;
         bool moved = false, copy = false;
         juce::Point<float> from, to;
         te::Clip::Ptr lead;
@@ -238,8 +292,18 @@ struct TracksView::Still : juce::Component {
     void mouseDown(const juce::MouseEvent& e) override {
         auto& L = v.lanes;
         const auto p = e.position;
-        auto* c = p.y < kRuler ? nullptr : L.clip_at(p);
         drag = {};
+        if (p.x >= kHead && p.y >= kBar && p.y < kRuler) return v.tempo_menu(L.line.T(p.x));
+        int lane_top = 0;
+        if (auto* a = p.x >= kHead ? L.auto_at(p.y, &lane_top) : nullptr; a && v.proj()) {  // a point: add, move, or remove (right-click)
+            const int k = point_near(*a, p, float(lane_top));
+            if (e.mods.isPopupMenu()) { if (k >= 0) v.proj()->remove_point(*a, k); return; }
+            drag.kind = point, drag.param = a, drag.lane_top = float(lane_top), drag.moved = true;
+            v.proj()->drag_begin(k < 0 ? "Add point" : "Move point");
+            drag.index = k >= 0 ? k : v.proj()->add_point(*a, L.snap(L.line.T(p.x), e.mods.isAltDown()), value_at(*a, p.y, float(lane_top)));
+            return;
+        }
+        auto* c = p.y < kRuler ? nullptr : L.clip_at(p);
         if (e.mods.isPopupMenu()) {
             if (!c) return v.menu(nullptr);
             if (!L.has(c)) L.click(c, false), repaint();
@@ -258,11 +322,15 @@ struct TracksView::Still : juce::Component {
         auto& L = v.lanes;
         if (!p || drag.kind == none) return;
         const auto q = e.position;
+        if (drag.kind == point) {
+            drag.index = p->move_point(*drag.param, drag.index, L.snap(L.line.T(q.x), e.mods.isAltDown()), value_at(*drag.param, q.y, drag.lane_top));
+            return;
+        }
         if (drag.kind == box) return drag.moved = true, drag.to = q, L.box(juce::Rectangle<float>(drag.from, drag.to), drag.base), repaint();
         if (!drag.moved) {
             if (q.getDistanceFrom(drag.from) < 4) return;
             drag.moved = true;
-            static const char* const names[]{"", "Move clip", "Trim clip", "Trim clip", "Loop clip", "Fade", "Fade", ""};
+            static const char* const names[]{"", "Move clip", "Trim clip", "Trim clip", "Loop clip", "Fade", "Fade", "", ""};
             p->drag_begin(drag.copy ? (drag.origs.size() > 1 ? "Copy clips" : "Copy clip") : drag.kind == move && drag.origs.size() > 1 ? "Move clips" : names[drag.kind]);
             if (drag.copy) {  // move copies, leave the clips
                 std::vector<te::Clip*> from;
@@ -307,6 +375,7 @@ struct TracksView::Still : juce::Component {
         auto& L = v.lanes;
         const auto k = std::exchange(drag.kind, none);
         if (k == none) return;
+        if (k == point) return v.proj()->drag_end();
         if (k == box) { if (!drag.moved) L.picked = drag.base; return repaint(); }
         if (drag.moved) {
             v.proj()->drag_end();
@@ -354,8 +423,8 @@ void TracksView::changed(int) {
 }
 void TracksView::use(const Project* p) {
     if (shown) shown->edit->state.removeListener(this);
-    if (p != shown) exporting.reset(), export_window.reset(), separating.reset();  // an export of a project that goes is cancelled, and what it takes apart
-    headers.clear(), lanes.tracks.clear(), lanes.picked.clear(), thumbs.clear();
+    if (p != shown) exporting.reset(), export_window.reset(), separating.reset(), tempo_window.reset(), shown_autos.clear();  // an export of a project that goes is cancelled, and what it takes apart
+    headers.clear(), lanes.tracks.clear(), lanes.autos.clear(), lanes.picked.clear(), thumbs.clear();
     if (opened) open(nullptr);
     shown = p, fresh = true, lanes.line.scroll_x = lanes.scroll_y = 0, loop_drawn = {-1, -1};
     if (p) p->edit->state.addListener(this);
@@ -369,12 +438,23 @@ void TracksView::refresh() {
     if (shown) lanes.tempo_of(*shown->edit);
     if (opened && !opened->state.getParent().isValid()) open(nullptr);
     std::erase_if(lanes.picked, [](const te::Clip::Ptr& c) { return !c->state.getParent().isValid(); });
+    std::vector<std::vector<te::AutomatableParameter*>> autos;
+    for (auto* t : now) {
+        auto& v = autos.emplace_back();
+        if (auto it = shown_autos.find(t->itemID.toString()); it != shown_autos.end()) {
+            std::erase_if(it->second, [](const te::AutomatableParameter::Ptr& a) { return !a->getPlugin() || !a->getPlugin()->state.getParent().isValid(); });
+            for (auto& a : it->second) v.push_back(a.get());
+        }
+    }
+    const bool taller = autos != lanes.autos;
+    lanes.autos = std::move(autos);
     if (now != lanes.tracks) {
         lanes.tracks = now, headers.clear();
         for (auto* t : now) header_box.addAndMakeVisible(*headers.emplace_back(std::make_unique<Header>(*this, *t)));
         resized();
     } else {
         for (auto& h : headers) h->update();
+        if (taller) resized();
     }
     again();
 }
@@ -403,6 +483,13 @@ void TracksView::menu(te::AudioTrack* t) {
                          [p, t, m = juce::String(mode)] { p->set_monitor(*t, m); }});
         c.push_back({"Pan to centre", "", [p, t] { p->set_pan(*t, 0); }});
         c.push_back({});
+        const auto& on = shown_autos[t->itemID.toString()];
+        for (auto* a : Project::automatable(*t)) {
+            const bool shown = std::any_of(on.begin(), on.end(), [a](const auto& x) { return x.get() == a; });
+            c.push_back({(shown ? "Hide automation: " : "Automation: ") + name_of(*a).toStdString(), "",
+                         [this, t, a = te::AutomatableParameter::Ptr(a)] { if (std::find(lanes.tracks.begin(), lanes.tracks.end(), t) != lanes.tracks.end()) show_auto(*t, *a); }});
+        }
+        c.push_back({});
         const std::pair<const char*, juce::uint32> cols[]{{"Red", 0xffe05a5a}, {"Orange", 0xffe0903a}, {"Green", 0xff5ab86a}, {"Blue", 0xff4a8fe0}, {"Purple", 0xff9a6ae0}, {"Automatic", 0}};
         for (const auto& [name, rgba] : cols) c.push_back({std::string("Colour: ") + name, "", [p, t, rgba] { p->set_track_colour(*t, juce::Colour(rgba)); }});
     }
@@ -422,6 +509,12 @@ void TracksView::clip_menu(double at) {
     for (auto* x : sel) if (auto* a = dynamic_cast<te::AudioClipBase*>(x); a && (a->getFadeIn() > te::TimeDuration() || a->getFadeOut() > te::TimeDuration())) faded.push_back(a);
     if (!faded.empty()) c.push_back({"No fades", "", [this, faded] { if (auto* p = proj()) for (auto* a : faded) p->set_fades(*a, 0, 0); }});
     const bool sound = std::any_of(sel.begin(), sel.end(), [](te::Clip* x) { return dynamic_cast<te::AudioClipBase*>(x) != nullptr; });
+    if (!sel.empty()) {
+        const bool follows = Project::follows_tempo(*sel[0]);
+        c.push_back({follows ? "Stay in time when the tempo changes" : "Follow tempo changes", "", [this, follows] {
+            if (auto* p = proj()) for (auto* x : lanes.selected()) p->set_follows_tempo(*x, !follows);
+        }});
+    }
     c.push_back({});
     c.push_back({"Separate into parts", "", [this] { separate(Separating::parts); }, !sound});
     c.push_back({"Turn into MIDI", "", [this] { separate(Separating::midi); }, !sound});
@@ -430,6 +523,42 @@ void TracksView::clip_menu(double at) {
             if (std::any_of(sel.begin(), sel.end(), [&](te::Clip* x) { return x->itemID == j.clip; }))
                 c.push_back({j.into == Separating::parts ? "Cancel separating" : "Cancel turning into MIDI", "", [this, key = j.key] { if (separating) separating->cancel(key); }});
     open_menu(c);
+}
+void TracksView::show_auto(te::AudioTrack& t, te::AutomatableParameter& a) {
+    auto& on = shown_autos[t.itemID.toString()];
+    if (std::erase_if(on, [&a](const auto& x) { return x.get() == &a; }) == 0) on.push_back(&a);
+    refresh();
+}
+void TracksView::tempo_menu(double at) {
+    auto* p = proj();
+    if (!p) return;
+    const auto bb = p->edit->tempoSequence.toBarsAndBeats(te::TimePosition::fromSeconds(std::max(0.0, at)));
+    const int bar = bb.bars + (bb.beats.inBeats() * 2 > bb.numerator ? 1 : 0);  // the nearest start of a bar
+    const auto ch = p->tempo_changes();
+    const bool there = bar > 0 && std::any_of(ch.begin(), ch.end(), [bar](const auto& c) { return c.bar == bar; });
+    const auto n = std::to_string(bar + 1);
+    std::vector<Command> c{{"Change tempo or metre from bar " + n, "", [this, bar] { tempo_dialog(bar); }}};
+    if (there) c.push_back({"Remove the change at bar " + n, "", [p, bar] { p->remove_tempo_change(bar); }});
+    open_menu(c);
+}
+void TracksView::tempo_dialog(int bar) {
+    auto* p = proj();
+    if (!p) return;
+    Project::TempoChange now{0, p->bpm, 4, 4};
+    for (const auto& c : p->tempo_changes()) if (c.bar <= bar) now = c;
+    tempo_window = std::make_unique<juce::AlertWindow>("Tempo and metre", "From bar " + juce::String(bar + 1), juce::MessageBoxIconType::NoIcon, this);
+    tempo_window->addTextEditor("bpm", juce::String(now.bpm, std::abs(now.bpm - std::round(now.bpm)) < .05 ? 0 : 1), "Tempo (bpm)");
+    tempo_window->addTextEditor("metre", juce::String(now.num) + "/" + juce::String(now.den), "Metre");
+    tempo_window->addButton("Change", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    tempo_window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    tempo_window->enterModalState(true, juce::ModalCallbackFunction::create([this, bar](int r) {
+        if (r != 1 || !tempo_window) return;
+        const double bpm = tempo_window->getTextEditorContents("bpm").getDoubleValue();
+        const auto metre = tempo_window->getTextEditorContents("metre");
+        const int num = metre.upToFirstOccurrenceOf("/", false, false).getIntValue(), den = metre.fromFirstOccurrenceOf("/", false, false).getIntValue();
+        if (bpm < 20 || bpm > 300 || num < 1 || num > 32 || (den != 2 && den != 4 && den != 8 && den != 16)) return m.toast("A tempo from 20 to 300 bpm, and a metre such as 3/4");
+        if (auto* pr = proj()) pr->set_tempo_change(bar, bpm, num, den);
+    }), false);
 }
 void TracksView::separate(Separating::Into into) {
     auto* p = proj();
@@ -652,7 +781,7 @@ void TracksView::resized() {
     follow_back->setBounds(s.getRight() - follow_back->wanted_width() - 14, s.getBottom() - 40, follow_back->wanted_width(), 26);
     if (fresh && shown && view_w() > kHead + 8) fresh = false, lanes.line.pps = Timeline::clamp_pps((view_w() - kHead - 8) / end());
     scroll_to(lanes.line.scroll_x, lanes.scroll_y, false);
-    for (std::size_t i = 0; i < headers.size(); ++i) headers[i]->setBounds(0, int(i) * kLane - lanes.scroll_y, kHead, kLane);
+    for (std::size_t i = 0; i < headers.size(); ++i) headers[i]->setBounds(0, lanes.offset(i) - lanes.scroll_y, kHead, lanes.row(i));
 }
 
 void TracksView::scroll_to(double x, double y, bool by_hand) {
@@ -663,7 +792,7 @@ void TracksView::scroll_to(double x, double y, bool by_hand) {
     if (nx != l.scroll_x || ny != lanes.scroll_y) {
         const bool down = ny != lanes.scroll_y;
         l.scroll_x = nx, lanes.scroll_y = ny, again();
-        if (down) for (std::size_t i = 0; i < headers.size(); ++i) headers[i]->setTopLeftPosition(0, int(i) * kLane - ny);
+        if (down) for (std::size_t i = 0; i < headers.size(); ++i) headers[i]->setTopLeftPosition(0, lanes.offset(i) - ny);
     }
     bar_x.setRangeLimits(0, end() * l.pps, juce::dontSendNotification), bar_x.setCurrentRange(nx, view_w() - kHead, juce::dontSendNotification);
     bar_y.setRangeLimits(0, lanes.height(), juce::dontSendNotification), bar_y.setCurrentRange(ny, lanes_h() - kRuler, juce::dontSendNotification);

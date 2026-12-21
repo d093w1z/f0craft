@@ -106,6 +106,24 @@ public:
     void move_effect(te::AudioTrack* t, te::Plugin& p, int to);  // to place `to` among the effects, from 0
     void bypass_effect(te::Plugin& p, bool on);
     void set_effect_param(te::Plugin& p, int index, float value);  // joins changes within a moment
+
+    // Automation of a track: its volume, its pan, then every parameter of its effects. Points in the edit's
+    // seconds and the parameter's own values; each call one undo step, from drag_begin to drag_end all are one.
+    static std::vector<te::AutomatableParameter*> automatable(te::AudioTrack& t);
+    int add_point(te::AutomatableParameter& a, double sec, float value);  // its index
+    int move_point(te::AutomatableParameter& a, int index, double sec, float value);  // its new index
+    void remove_point(te::AutomatableParameter& a, int index);
+
+    // Tempo and metre: changes at the start of a bar (from 0), in the song's own tempo; the speed is a factor over
+    // them all. What comes after keeps its beats: a clip moves with them, but for one set to stay in time.
+    struct TempoChange { int bar; double bpm; int num, den; };
+    std::vector<TempoChange> tempo_changes() const;  // the first at bar 0
+    void set_tempo_change(int bar, double bpm, int num, int den);
+    void remove_tempo_change(int bar);  // not the first
+    double bar_time(int bar) const;     // in song seconds
+    // Whether a clip moves with the beats when the tempo changes, or stays in time.
+    static bool follows_tempo(const te::Clip& c) { return c.getSyncType() != te::Clip::syncAbsolute; }
+    void set_follows_tempo(te::Clip& c, bool on);
     // Clips. Each call is one undo step; from drag_begin to drag_end all are one. Times in the edit's
     // seconds, to the millisecond.
     void drag_begin(const juce::String& what);
