@@ -159,9 +159,124 @@ Project::~Project() {
 }
 
 void Project::instrument(te::AudioTrack& t, float db) {
+    set_sound(t, sound_for(t.getName()));
+    if (auto* v = t.getVolumePlugin()) v->setVolumeDb(db);
+}
+
+namespace {
+const juce::Identifier kSound("f0_sound");
+const char* const kNames[] = {"Piano", "Organ", "Bass", "Lead", "Pad", "Pluck", "Strings", "Reed", "Synth"};
+struct Preset { int w1, w2; float level2, tune2, fine2, a, d, s, r, cutoff; };
+using W = te::Oscillator;
+const Preset kPresets[] = {
+    {W::triangle, W::sine, -9, 12, 0, .002f, 1.2f, 25, .1f, 100},
+    {W::sine, W::sine, -4, 12, 0, .005f, .1f, 100, .05f, 120},
+    {W::saw, W::square, -6, -12, 0, .005f, .3f, 60, .1f, 60},
+    {W::saw, W::square, -6, 0, 7, .01f, .1f, 80, .15f, 100},
+    {W::saw, W::saw, -3, 0, 12, .6f, .5f, 80, 1.2f, 75},
+    {W::saw, W::triangle, -6, 12, 0, .001f, .35f, 0, .15f, 85},
+    {W::saw, W::saw, -3, 0, -10, .25f, .3f, 85, .5f, 85},
+    {W::square, W::triangle, -8, 12, 0, .04f, .1f, 85, .12f, 90},
+    {W::sine, W::none, 0, 0, 0, .1f, .1f, 80, .1f, 135},  // no filter
+};
+te::Plugin* synth_in(te::AudioTrack& t) {
+    for (auto* p : t.pluginList)
+        if (dynamic_cast<te::FourOscPlugin*>(p) || dynamic_cast<te::SamplerPlugin*>(p)) return p;
+    return nullptr;
+}
+int note_number(juce::String s) {
+    s = s.trim().toUpperCase();
+    if (s.isNotEmpty() && s.containsOnly("0123456789")) return s.getIntValue() <= 127 ? s.getIntValue() : -1;
+    static const int step[] = {9, 11, 0, 2, 4, 5, 7};  // A to G
+    if (s.length() < 2 || s[0] < 'A' || s[0] > 'G') return -1;
+    int n = step[s[0] - 'A'], i = 1;
+    if (s[i] == '#') ++n, ++i;
+    else if (s[i] == 'B') --n, ++i;
+    const auto oct = s.substring(i);
+    if (oct.isEmpty() || !oct.containsOnly("-0123456789")) return -1;
+    n += (oct.getIntValue() + 1) * 12;
+    return n >= 0 && n <= 127 ? n : -1;
+}
+}  // namespace
+
+const char* Project::sound_name(Sound s) { return kNames[int(s)]; }
+Project::Sound Project::sound_for(const juce::String& part_name) {
+    const auto n = part_name.toLowerCase();
+    const auto has = [&](std::initializer_list<const char*> words) {
+        for (auto* w : words) if (n.contains(w)) return true;
+        return false;
+    };
+    if (has({"bass"})) return Sound::bass;
+    if (has({"organ"})) return Sound::organ;
+    if (has({"string", "violin", "viola", "cello"})) return Sound::strings;
+    if (has({"pad", "choir", "synth"})) return Sound::pad;
+    if (has({"guitar", "pluck", "harp", "banjo", "ukulele"})) return Sound::pluck;
+    if (has({"harmonica", "flute", "sax", "clarinet", "oboe", "reed", "accordion"})) return Sound::reed;
+    if (has({"lead", "vocal", "voice", "melody", "sing", "trumpet"})) return Sound::lead;
+    if (has({"piano", "keys"})) return Sound::piano;
+    return Sound::plain;
+}
+std::vector<Project::SampleKey> Project::sample_map(const juce::File& folder) {
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::map<int, juce::File> by;
+    for (const auto& f : folder.findChildFiles(juce::File::findFiles, false))
+        if (formats.findFormatForFileExtension(f.getFileExtension()))
+            if (const int k = note_number(f.getFileNameWithoutExtension()); k >= 0 && !by.count(k)) by[k] = f;
+    std::vector<SampleKey> out;
+    for (auto& [k, f] : by) out.push_back({f, k, 0, 127});
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        if (i > 0) out[i].low = (out[i - 1].key + out[i].key) / 2 + 1;
+        if (i + 1 < out.size()) out[i].high = (out[i].key + out[i + 1].key) / 2;
+    }
+    return out;
+}
+void Project::set_sound(te::AudioTrack& t, Sound s) {
+    while (auto* p = synth_in(t)) p->deleteFromParent();
     auto p = edit->getPluginCache().createNewPlugin(te::FourOscPlugin::xmlTypeName, {});
     t.pluginList.insertPlugin(p, 0, nullptr);
-    if (auto* v = t.getVolumePlugin()) v->setVolumeDb(db);
+    auto& f = static_cast<te::FourOscPlugin&>(*p);
+    const auto& x = kPresets[int(s)];
+    auto* um = &edit->getUndoManager();  // with the track's own step, so that undo takes it whole
+    f.oscParams[0]->waveShapeValue.setValue(x.w1, um);
+    f.oscParams[1]->waveShapeValue.setValue(x.w2, um);
+    f.oscParams[1]->levelValue.setValue(x.level2, um), f.oscParams[1]->tuneValue.setValue(x.tune2, um), f.oscParams[1]->fineTuneValue.setValue(x.fine2, um);
+    f.ampAttackValue.setValue(x.a, um), f.ampDecayValue.setValue(x.d, um), f.ampSustainValue.setValue(x.s, um), f.ampReleaseValue.setValue(x.r, um);
+    f.filterTypeValue.setValue(x.cutoff >= 135 ? 0 : 1, um), f.filterFreqValue.setValue(x.cutoff, um);
+    f.masterLevelValue.setValue(-6, um);
+    t.state.setProperty(kSound, kNames[int(s)], um);
+}
+juce::String Project::set_samples(te::AudioTrack& t, const juce::File& folder) {
+    const auto map = sample_map(folder);
+    if (map.empty()) return "No samples named by note in " + folder.getFileName() + ". Name them like C4.wav or 60.wav.";
+    while (auto* p = synth_in(t)) p->deleteFromParent();
+    auto p = edit->getPluginCache().createNewPlugin(te::SamplerPlugin::xmlTypeName, {});
+    t.pluginList.insertPlugin(p, 0, nullptr);
+    auto& s = static_cast<te::SamplerPlugin&>(*p);
+    for (const auto& k : map) {
+        const auto err = s.addSound(k.file.getFullPathName(), k.file.getFileNameWithoutExtension(), 0, 0, 0);
+        if (err.isNotEmpty()) continue;
+        const int i = s.getNumSounds() - 1;
+        s.setSoundParams(i, k.key, k.low, k.high);
+        s.setSoundOpenEnded(i, true);
+    }
+    t.state.setProperty(kSound, "Samples: " + folder.getFileName(), nullptr);
+    return {};
+}
+juce::String Project::sound_of(te::AudioTrack& t) { return synth_in(t) ? t.state[kSound].toString() : juce::String(); }
+void Project::set_tone(te::AudioTrack& t, float bright) {
+    if (auto* f = dynamic_cast<te::FourOscPlugin*>(synth_in(t))) f->filterFreq->setParameter(std::clamp(bright, 0.f, 1.f) * 135, juce::sendNotification);
+}
+void Project::set_release(te::AudioTrack& t, float sec) {
+    if (auto* f = dynamic_cast<te::FourOscPlugin*>(synth_in(t))) f->ampRelease->setParameter(std::clamp(sec, .001f, 10.f), juce::sendNotification);
+}
+float Project::tone_of(te::AudioTrack& t) {
+    auto* f = dynamic_cast<te::FourOscPlugin*>(synth_in(t));
+    return f ? f->filterFreq->getCurrentValue() / 135 : -1;
+}
+float Project::release_of(te::AudioTrack& t) {
+    auto* f = dynamic_cast<te::FourOscPlugin*>(synth_in(t));
+    return f ? f->ampRelease->getCurrentValue() : -1;
 }
 
 void Project::hear_keys(bool on, float db) {

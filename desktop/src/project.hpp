@@ -77,6 +77,21 @@ public:
     void set_volume(te::AudioTrack& t, float db);
     void set_pan(te::AudioTrack& t, float pan);  // -1 left, 1 right
     void set_master_volume(float db);
+
+    // The instrument of a MIDI track: a preset of the synth, or a folder of samples named by note
+    // (C4.wav, F#3.flac or 60.wav; each plays up to halfway to its neighbours).
+    enum class Sound { piano, organ, bass, lead, pad, pluck, strings, reed, plain };  // plain: a part no name fits; not in the menu
+    static constexpr int kSounds = 8;
+    static const char* sound_name(Sound s);
+    static Sound sound_for(const juce::String& part_name);  // a fitting one by the part's name
+    struct SampleKey { juce::File file; int key, low, high; };
+    static std::vector<SampleKey> sample_map(const juce::File& folder);  // by note, empty if none
+    void set_sound(te::AudioTrack& t, Sound s);
+    juce::String set_samples(te::AudioTrack& t, const juce::File& folder);  // an error, or empty
+    juce::String sound_of(te::AudioTrack& t);  // "Piano", "Samples: folder", or empty
+    void set_tone(te::AudioTrack& t, float bright);  // 0 to 1, of the synth
+    void set_release(te::AudioTrack& t, float sec);
+    float tone_of(te::AudioTrack& t), release_of(te::AudioTrack& t);  // -1 if not a synth
     void set_master_pan(float pan);
     // Clips. Each call is one undo step; from drag_begin to drag_end all are one. Times in the edit's
     // seconds, to the millisecond.

@@ -1,5 +1,6 @@
 #include "mixer_view.hpp"
 
+#include "model.hpp"
 #include "tracks_view.hpp"
 
 #include <cmath>
@@ -11,6 +12,9 @@ constexpr int kStrip = 100, kSlots = 3;
 constexpr float kFloor = -60;
 
 std::string db_text(double d) { return juce::String(d, 1).toStdString() + " dB"; }
+std::string pct_text(double d) { return std::to_string(int(std::lround(d))) + "%"; }
+double pct_parse(const std::string& s) { return juce::String(s).getDoubleValue(); }
+std::string sec_text(double d) { return juce::String(d, 2).toStdString() + " s"; }
 double db_parse(const std::string& s) { return juce::String(s).getDoubleValue(); }
 std::string pan_text(double p) {
     const int n = int(std::lround(p * 100));
@@ -40,7 +44,10 @@ struct MixerView::Strip : juce::Component {
     Strip(MixerView& x, Project& pr, te::AudioTrack* tr) : v(x), p(pr), t(tr),
         mute("M", [this] { p.set_mute(*t, !t->isMuted(false)); }, Button::chip), solo("S", [this] { p.set_solo(*t, !t->isSolo(false)); }, Button::chip),
         pan("Pan", {-1, 1, .01, 0}, 0, pan_text, pan_parse, [this](double d) { t ? p.set_pan(*t, float(d)) : p.set_master_pan(float(d)); }),
-        volume("Volume", {-60, 6, .5, 0}, 0, db_text, db_parse, [this](double d) { t ? p.set_volume(*t, float(d)) : p.set_master_volume(float(d)); }) {
+        volume("Volume", {-60, 6, .5, 0}, 0, db_text, db_parse, [this](double d) { t ? p.set_volume(*t, float(d)) : p.set_master_volume(float(d)); }),
+        sound("", [this] { choose(); }, Button::plain),
+        tone("Tone", {0, 100, 1, 70}, 70, pct_text, pct_parse, [this](double d) { p.set_tone(*t, float(d / 100)); }),
+        release("Release", {.01, 5, .01, .3}, .3, sec_text, db_parse, [this](double d) { p.set_release(*t, float(d)); }) {
         vol = t ? te::VolumeAndPanPlugin::Ptr(t->getVolumePlugin()) : p.edit->getMasterVolumePlugin();
         auto& list = plugins_of(p, t);
         meter = list.findFirstPluginOfType<te::LevelMeterPlugin>();
@@ -49,6 +56,12 @@ struct MixerView::Strip : juce::Component {
         pan.setTitle("Pan"), volume.setTitle("Volume");
         if (t) addAndMakeVisible(mute), addAndMakeVisible(solo);
         addAndMakeVisible(pan), addAndMakeVisible(volume);
+        if (t && p.sound_of(*t).isNotEmpty()) {
+            sound.left = true, sound.tip("Instrument");
+            tone.min_width = release.min_width = 40, tone.setTitle("Tone"), release.setTitle("Release");
+            addAndMakeVisible(sound), addAndMakeVisible(tone), addAndMakeVisible(release);
+            has_sound = true;
+        }
         for (auto* e : effects(list)) {
             te::Plugin::Ptr keep(e);
             auto& b = *slots.emplace_back(std::make_unique<Button>(e->getName().toStdString(), [keep] { keep->showWindowExplicitly(); }, Button::plain));
@@ -64,6 +77,7 @@ struct MixerView::Strip : juce::Component {
     static juce::String names(Project& p, te::AudioTrack* t) {
         juce::String s;
         for (auto* e : effects(plugins_of(p, t))) s << e->itemID.toString() << e->getName() << int(e->isEnabled()) << ";";
+        if (t) s << p.sound_of(*t);
         return s;
     }
 
@@ -75,6 +89,25 @@ struct MixerView::Strip : juce::Component {
     te::LevelMeasurer::Client client;
     Button mute, solo;
     Value pan, volume;
+    Button sound;
+    Value tone, release;
+    bool has_sound = false;
+    std::unique_ptr<juce::FileChooser> chooser;
+    void choose() {
+        std::vector<Command> menu;
+        for (int i = 0; i < Project::kSounds; ++i) {
+            const auto s = Project::Sound(i);
+            menu.push_back({Project::sound_name(s), "", [this, s] { p.set_sound(*t, s); }});
+        }
+        menu.push_back({});
+        menu.push_back({"Samples from a folder…", "", [this] {
+            chooser = std::make_unique<juce::FileChooser>("A folder of samples named by note (C4.wav)", juce::File::getSpecialLocation(juce::File::userMusicDirectory));
+            chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this](const juce::FileChooser& c) {
+                if (c.getResult().isDirectory()) p.set_samples(*t, c.getResult());
+            });
+        }});
+        open_menu(menu);
+    }
     std::vector<std::unique_ptr<Button>> slots;
     juce::String signature;
     float level[2] = {kFloor, kFloor};
@@ -83,6 +116,12 @@ struct MixerView::Strip : juce::Component {
     void update() {
         if (t) mute.lit(t->isMuted(false)), solo.lit(t->isSolo(false));
         if (vol) pan.set(vol->getPan()), volume.set(vol->getVolumeDb());
+        if (has_sound) {
+            sound.label(p.sound_of(*t).toStdString());
+            const bool synth = p.tone_of(*t) >= 0;
+            tone.setEnabled(synth), release.setEnabled(synth);
+            if (synth) tone.set(p.tone_of(*t) * 100), release.set(p.release_of(*t));
+        }
         repaint();
     }
     // The meter: drawn again only while something sounds, or while it falls back to rest.
@@ -99,6 +138,7 @@ struct MixerView::Strip : juce::Component {
     void resized() override {
         auto r = getLocalBounds().reduced(6, 0).withTrimmedTop(30);
         for (auto& b : slots) b->setBounds(r.removeFromTop(22)), r.removeFromTop(2);
+        if (has_sound) sound.setBounds(r.removeFromTop(22)), r.removeFromTop(2), tone.setBounds(r.removeFromTop(24)), r.removeFromTop(2), release.setBounds(r.removeFromTop(24)), r.removeFromTop(2);
         r.removeFromTop(4), pan.setBounds(r.removeFromTop(24)), r.removeFromTop(4);
         if (t) {
             auto ms = r.removeFromTop(24);
