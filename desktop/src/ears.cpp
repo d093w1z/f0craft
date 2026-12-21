@@ -1,5 +1,6 @@
 #include "ears.hpp"
 
+#include "recorder.hpp"
 #include "sound_card.hpp"
 
 #include <tracktion_graph/tracktion_graph.h>
@@ -36,6 +37,15 @@ void Ears::follow(Project* p) {
     while (busy_.load()) std::this_thread::yield();  // a callback may still use the one before
 }
 
+void Ears::tape(Recorder* r) {
+    tape_.store(r);
+    while (busy_.load()) std::this_thread::yield();
+}
+
+void Ears::audioDeviceStopped() {
+    if (auto* r = tape_.load()) r->lost();
+}
+
 void Ears::audioDeviceAboutToStart(juce::AudioIODevice* d) {
     set_rate(std::uint32_t(d->getCurrentSampleRate()));
     buffer_size_ = std::uint32_t(d->getCurrentBufferSizeSamples());
@@ -58,21 +68,33 @@ void Ears::audioDeviceIOCallbackWithContext(const float* const* in, int ins, flo
             const auto loop = ph->getLoopRange();
             now.playing = true, now.looping = ph->isLooping(), now.loop_from = loop.getStart(), now.loop_to = loop.getEnd();
         }
-    busy_.store(false);
     if (fresh_.exchange(false)) said_ = {}, publish({.t0 = t0, .rate = now.rate});
     const bool goes_on = said_.playing && now.looping == said_.looping && now.loop_from == said_.loop_from && now.loop_to == said_.loop_to &&
                          now.rate == said_.rate && at(said_, std::int64_t(now.t0 - said_.t0)) == now.at;
     if (!now.playing || goes_on) publish(now);
     said_ = now;
+    const float* mic = ins > 0 ? in[0] : nullptr;
+    auto* tape = tape_.load();
+    if (tape) {
+        const auto p = this->now();
+        tape->period(t0, mic, n, p.playing && p.t0 == t0, p.at);
+    }
 
     for (int at = 0; at < n;) {
         const auto k = std::uint32_t(std::min(n - at, int(audio::kMaxBlock)));
         begin(k, 0);
         if (at == 0)
-            for (Midi m; keys_.pop(m);) push_midi({t0, m.status, m.d1, m.d2});
-        run(t0 + std::uint64_t(at), ins > 0 && in[0] ? in[0] + at : nullptr, outs > 0 ? out[0] + at : l_, outs > 1 ? out[1] + at : r_, k);
+            for (Midi m; keys_.pop(m);) {
+                push_midi({t0, m.status, m.d1, m.d2});
+                if (tape) tape->key(t0, m.status, m.d1, m.d2);
+            }
+        run(t0 + std::uint64_t(at), mic ? mic + at : nullptr, outs > 0 ? out[0] + at : l_, outs > 1 ? out[1] + at : r_, k);
         at += int(k);
     }
+    busy_.store(false);
+    if (mic && monitor_.load(std::memory_order_relaxed))
+        for (int c = 0; c < std::min(outs, 2); ++c)
+            for (int i = 0; i < n; ++i) out[c][i] += mic[i];
     for (int c = 2; c < outs; ++c) std::memset(out[c], 0, std::size_t(n) * sizeof(float));
 }
 

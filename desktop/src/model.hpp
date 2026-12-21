@@ -131,6 +131,10 @@ public:
     void play(std::optional<Loop> region = {});
     void stop(std::optional<bool> stay = {});
     void toggle() { if (playing) stop(); else if (blocked().empty()) play(); }
+    // On the armed tracks of the project, from the playhead or over the loop, after a bar of clicks if
+    // the count-in is on. Again, or Stop, keeps it.
+    void record();
+    bool recording() const { return recorder_ != nullptr; }
     void jump(int direction);
     bool can_jump() const { return song() && !drill; }
     double bpm() const { return drill ? number(*drill, "tempo_bpm") : song() ? song()->bpm : 0; }
@@ -226,6 +230,9 @@ private:
     std::string sound_;                // the file the project's recording is of
     json starting_;                    // a jam waiting for Tracktion to play
     std::unique_ptr<Engine> engine_;
+    std::unique_ptr<class Recorder> recorder_;
+    void keep_recording(const std::string& why);  // the takes onto the tracks; why it stopped by itself
+    void monitor();                                // whether the microphone is heard, by the armed tracks
     int pending_ = 0, opening_ = 0, asked_ = 0, speeding_ = 0, ticks_ = 0;
     Notes expected_;
     Marks marks_;

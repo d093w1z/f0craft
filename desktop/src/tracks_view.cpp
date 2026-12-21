@@ -396,6 +396,11 @@ void TracksView::menu(te::AudioTrack* t) {
         c.push_back({t->isMuted(false) ? "Unmute" : "Mute", "", [p, t] { p->set_mute(*t, !t->isMuted(false)); }});
         c.push_back({t->isSolo(false) ? "Unsolo" : "Solo", "", [p, t] { p->set_solo(*t, !t->isSolo(false)); }});
         c.push_back({bool(t->state[kArm]) ? "Disarm" : "Arm for recording", "", [p, t] { p->set_arm(*t, !bool(t->state[kArm])); }});
+        const auto shown = t->state[juce::Identifier("f0_monitor")].toString();
+        const std::pair<const char*, const char*> modes[]{{"off", "off"}, {"on", "on"}, {"auto", "automatic"}};
+        for (const auto& [mode, name] : modes)
+            c.push_back({std::string("Hear the input: ") + name + (shown == mode || (shown.isEmpty() && std::string(mode) == "off") ? " (now)" : ""), "",
+                         [p, t, m = juce::String(mode)] { p->set_monitor(*t, m); }});
         c.push_back({"Pan to centre", "", [p, t] { p->set_pan(*t, 0); }});
         c.push_back({});
         const std::pair<const char*, juce::uint32> cols[]{{"Red", 0xffe05a5a}, {"Orange", 0xffe0903a}, {"Green", 0xff5ab86a}, {"Blue", 0xff4a8fe0}, {"Purple", 0xff9a6ae0}, {"Automatic", 0}};

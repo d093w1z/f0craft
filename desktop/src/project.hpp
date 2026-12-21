@@ -74,6 +74,8 @@ public:
     void set_mute(te::AudioTrack& t, bool on);
     void set_solo(te::AudioTrack& t, bool on);
     void set_arm(te::AudioTrack& t, bool on);
+    // Whether an armed track's input is heard: "off", "on", or "auto" (while recording or stopped).
+    void set_monitor(te::AudioTrack& t, const juce::String& mode);
     void set_volume(te::AudioTrack& t, float db);
     void set_pan(te::AudioTrack& t, float pan);  // -1 left, 1 right
     void set_master_volume(float db);

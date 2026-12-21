@@ -315,6 +315,7 @@ struct Main : juce::Component, juce::KeyListener {
         const auto* p = m.project();
         switch (id) {
             case cmd::play: return m.playing ? "Stop" : "Play";
+            case cmd::record: return m.recording() ? "Stop recording" : "Record";
             case cmd::loop: return m.repeat ? "Loop off" : "Loop on";
             case cmd::edit: return m.edit ? "Practise this part" : "Edit this part";
             case cmd::save: return m.own() ? "Save the project" : a.name(id);
@@ -335,6 +336,7 @@ struct Main : juce::Component, juce::KeyListener {
             case cmd::import: return view == studio && m.own();
             case cmd::export_song: return view == studio && m.own() && !m.playing;
             case cmd::mixer: return view == studio && m.own();
+            case cmd::record: return view == studio && m.own() && (m.recording() || !m.playing);
             case cmd::play: case cmd::edit: return view == studio;
             case cmd::loop: return view == studio && !m.playing;
             case cmd::select_all: case cmd::remove: case cmd::clear: case cmd::split: case cmd::duplicate: case cmd::copy: case cmd::cut: case cmd::paste:
@@ -359,6 +361,7 @@ struct Main : juce::Component, juce::KeyListener {
                 else m.dock = Model::mixer, m.dock_open = true;
                 return m.changed(Model::kDock);
             case cmd::play: return m.toggle();
+            case cmd::record: return m.record();
             case cmd::loop: return m.repeat = !m.repeat, m.changed(Model::kTransport);
             case cmd::edit: return m.set_edit(!m.edit);
             case cmd::select_all: case cmd::remove: case cmd::clear: case cmd::split: case cmd::duplicate: case cmd::copy: case cmd::cut: case cmd::paste:

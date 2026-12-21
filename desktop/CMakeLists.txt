@@ -40,7 +40,7 @@ file(CREATE_LINK ${RUBBERBAND_INCLUDE}/rubberband ${CMAKE_BINARY_DIR}/include/ru
 
 set(RT ${CMAKE_CURRENT_SOURCE_DIR}/../engine-rt/src)
 # Everything but the window; JUCE's modules are compiled once, here.
-add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp src/separate.cpp src/scores.cpp src/music.cpp ${RT}/dsp/pitch_tracker.cpp)
+add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp src/separate.cpp src/scores.cpp src/music.cpp src/recorder.cpp ${RT}/dsp/pitch_tracker.cpp)
 target_include_directories(f0craft_desk PUBLIC src ${RT} ${CMAKE_BINARY_DIR}/include
   $<TARGET_PROPERTY:tracktion::tracktion_engine,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_definitions(f0craft_desk PUBLIC
@@ -163,3 +163,7 @@ add_executable(effects_test tests/effects_test.cpp)
 target_link_libraries(effects_test PRIVATE f0craft_desk)
 target_compile_options(effects_test PRIVATE -UNDEBUG)
 add_test(NAME effects_test COMMAND effects_test)
+add_executable(record_test tests/record_test.cpp src/ears.cpp src/sound_card.cpp)
+target_link_libraries(record_test PRIVATE f0craft_desk f0craft_session)
+target_compile_options(record_test PRIVATE -UNDEBUG)
+add_test(NAME record_test COMMAND record_test)

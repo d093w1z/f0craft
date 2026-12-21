@@ -25,6 +25,10 @@ public:
     void follow(Project* p);
     // Tracktion plays on from where it was put, as the callback saw since the last follow(). Any thread.
     bool rolling() const noexcept { return now().playing; }
+    // What is recorded: it hears each period from now on; null to let go, after which it is heard no more.
+    void tape(class Recorder* r);
+    // The microphone in the output, to hear oneself. Any thread.
+    void monitor(bool on) noexcept { monitor_ = on; }
 
     std::int64_t sample_to_epoch_us(std::uint64_t) const override { return 0; }
     std::uint32_t reported_capture_latency() const override { return in_latency_.load(); }
@@ -37,7 +41,7 @@ public:
     double song_time(std::uint64_t s) const noexcept override;
 
     void audioDeviceAboutToStart(juce::AudioIODevice* d) override;
-    void audioDeviceStopped() override {}
+    void audioDeviceStopped() override;
     void audioDeviceIOCallbackWithContext(const float* const* in, int ins, float* const* out, int outs, int n, const juce::AudioIODeviceCallbackContext&) override;
     void handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& m) override;
 
@@ -62,7 +66,9 @@ private:
     class SoundCard* card_;
     juce::AudioIODeviceCallback* tracktion_;
     std::atomic<te::EditPlaybackContext*> context_{nullptr};
-    std::atomic<bool> busy_{false};  // the callback is using context_
+    std::atomic<bool> busy_{false};  // the callback is using context_ or tape_
+    std::atomic<class Recorder*> tape_{nullptr};
+    std::atomic<bool> monitor_{false};
     std::atomic<bool> fresh_{false};  // follow() was called: what Tracktion said before counts no more
     std::atomic<double> rate_{1};
     // Now, as a sequence lock: odd while the callback writes it.

@@ -2,6 +2,8 @@
 
 #include "audio/load_stereo.hpp"
 
+#include <tracktion_graph/tracktion_graph.h>
+
 #include <nlohmann/json.hpp>
 
 namespace f0craft::desk {
@@ -468,6 +470,10 @@ void Project::set_arm(te::AudioTrack& t, bool on) {
     edit->getUndoManager().beginNewTransaction("Arm");
     t.state.setProperty(juce::Identifier("f0_arm"), on, &edit->getUndoManager());
 }
+void Project::set_monitor(te::AudioTrack& t, const juce::String& mode) {
+    edit->getUndoManager().beginNewTransaction("Monitoring");
+    t.state.setProperty(juce::Identifier("f0_monitor"), mode, &edit->getUndoManager());
+}
 static void one_step(te::Edit& e, double& last) {
     const double now = juce::Time::getMillisecondCounterHiRes();
     if (now - last > 600) e.getUndoManager().beginNewTransaction("Mix");
@@ -725,7 +731,16 @@ void Project::add_recording(const juce::File& decoded_wav) {
 
 void Project::play(std::optional<double> from_sec) {
     if (from_sec) go_to(*from_sec);
-    edit->getTransport().play(false);
+    auto& tr = edit->getTransport();
+    const auto at = tr.getPosition();
+    tr.play(false);
+    // Tracktion starts a loop at its start; from before it, it rolls into it, as after a count-in.
+    if (tr.looping.get() && at < tr.getLoopRange().getStart())
+        if (auto* c = tr.getCurrentPlaybackContext())
+            if (auto* ph = c->getNodePlayHead()) {
+                const auto s = te::toSamples(at, c->getSampleRate());
+                ph->setRollInToLoop(s), ph->setPosition(s), c->postPosition(at);  // in place of the loop's start it posted
+            }
 }
 void Project::sound_from(double song_sec) {
     const auto at = te::TimePosition::fromSeconds(std::max(0.0, song_sec) / rate_);

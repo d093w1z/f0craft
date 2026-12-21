@@ -37,7 +37,7 @@ const std::vector<Action>& actions() {
         {cmd::legato, "Make legato", {K('g')}},
         {cmd::open, "Open a project", {K('o', ctrl, 0)}},
         {cmd::save_as, "Save as", {K('s', ctrl | shift, 0)}},
-        {cmd::record_arm, "Arm for recording", {K('r')}},
+        {cmd::record_arm, "Arm for recording", {K('r', shift, 0)}},
         {cmd::add_track, "Add a track", {K('t', ctrl, 0)}},
         {cmd::duplicate_track, "Duplicate the track", {K('d', ctrl | shift, 0)}},
         {cmd::remove_track, "Remove the track", {K(K::deleteKey, ctrl | shift, 0)}},
@@ -50,6 +50,7 @@ const std::vector<Action>& actions() {
         {cmd::rename, "Rename", {K(K::F2Key)}},
         {cmd::export_song, "Export", {K('e', ctrl | shift, 0)}},
         {cmd::mixer, "Show the mixer", {K(K::F9Key)}},
+        {cmd::record, "Record", {K('r')}},
     };
     return all;
 }
@@ -61,7 +62,7 @@ std::string menu_of(juce::CommandID id) {
         case cmd::paste: case cmd::quantize: case cmd::legato: case cmd::nudge: case cmd::octave: case cmd::rename: return "Edit";
         case cmd::add_track: case cmd::duplicate_track: case cmd::remove_track: case cmd::mute: case cmd::solo: case cmd::record_arm: return "Track";
         case cmd::fit: case cmd::zoom_in: case cmd::zoom_out: case cmd::follow: case cmd::snap: case cmd::mixer: return "View";
-        case cmd::play: case cmd::loop: case cmd::edit: case cmd::live: case cmd::studio: case cmd::setup: return "Go";
+        case cmd::play: case cmd::record: case cmd::loop: case cmd::edit: case cmd::live: case cmd::studio: case cmd::setup: return "Go";
         default: return "";
     }
 }

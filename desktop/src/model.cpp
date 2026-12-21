@@ -1,6 +1,7 @@
 #include "model.hpp"
 
 #include "BinaryData.h"
+#include "recorder.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -104,7 +105,10 @@ Model::Model(const Options& o) : elsewhere_(Api::elsewhere()), library_(o.librar
     open_song(o.song.empty() ? prefs->getValue("song").toStdString() : o.song);
     startTimer(1000);
 }
-Model::~Model() { stopTimer(), cancelPendingUpdate(), prefs->saveIfNeeded(); }
+Model::~Model() {
+    if (recorder_) keep_recording({});
+    stopTimer(), cancelPendingUpdate(), prefs->saveIfNeeded();
+}
 
 void Model::connected() {
     engine_->send("set_instrument", {{"kind", kind}, {"key", key}});
@@ -154,6 +158,9 @@ void Model::frame() {
     now = engine_->now(), pressed = engine_->pressed();
     if (!before != !now) changed(kAll);
     const bool on = (now && now->state != "stopped") || (own_ && project_ && project_->playing());
+    if (recorder_)
+        if (const auto why = recorder_->trouble(); why.isNotEmpty() || !on) keep_recording(why.toStdString()), project_->stop();
+    monitor();
     if (on != playing) {
         playing = on;
         if (playing) dock_after_ = dock_open, dock_open = false, message.clear();  // the roll gets the room of the lower panel
@@ -656,8 +663,67 @@ void Model::play(std::optional<Loop> region) {
     starting_ = std::move(jam);
     roll(++asked_, 1000);
 }
+// --- recording ----------------------------------------------------------------------------------
+
+static bool armed(te::AudioTrack& t) { return bool(t.state[juce::Identifier("f0_arm")]); }
+static bool keyed(te::AudioTrack& t) {
+    for (auto* p : t.pluginList) if (p->isSynth()) return true;
+    return false;
+}
+
+void Model::record() {
+    if (recorder_) return stop();
+    if (!own_ || !project_ || playing) return;
+    bool sound = false, keys = false;
+    for (auto* t : project_->tracks()) if (armed(*t)) (keyed(*t) ? keys : sound) = true;
+    if (!sound && !keys) return toast("Arm a track to record on first");
+    auto& ears = engine_->ears();
+    auto& tr = project_->edit->getTransport();
+    auto& ts = project_->edit->tempoSequence;
+    const double rate = ears.sample_rate();
+    const auto loop_range = tr.getLoopRange();
+    const bool looped = tr.looping.get() && !loop_range.isEmpty();
+    const auto from = looped ? loop_range.getStart() : tr.getPosition();
+    const auto start = count_in ? ts.toTime(ts.toBeats(from) - te::BeatDuration::fromBeats(ts.getTimeSigAt(from).numerator.get())) : from;
+    // The round trip as measured in Setup; else what the sound card says of itself.
+    std::int64_t trip = ears.reported_capture_latency() + ears.reported_playback_latency();
+    if (now && now->calibration.state == "done") trip = std::llround(now->calibration.ms * rate / 1000);
+    const auto dir = project_->folder() != juce::File() ? project_->folder().getChildFile("audio") : juce::File(Api::data().string()).getChildFile("recordings-desktop");
+    const auto name = "Recording " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H-%M-%S");
+    recorder_ = std::make_unique<Recorder>(Recorder::Setup{.wav = sound ? dir.getChildFile(name + ".wav") : juce::File(), .mid = keys ? dir.getChildFile(name + ".mid") : juce::File(),
+                                                           .rate = rate, .round_trip = trip, .out_latency = ears.reported_playback_latency(), .from = from.inSeconds(),
+                                                           .loop_from = looped ? from.inSeconds() : 0, .loop_to = looped ? loop_range.getEnd().inSeconds() : 0});
+    if (recorder_->trouble().isNotEmpty()) return recorder_.reset(), toast("Could not write to " + dir.getFullPathName().toStdString());
+    project_->edit->setClickTrackRange(te::TimeRange(start, from));  // the count-in clicks
+    ears.tape(recorder_.get());
+    project_->play(start.inSeconds() * project_->speed());
+    ears.follow(project_.get());
+    message.clear(), changed(kAll);
+}
+
+void Model::keep_recording(const std::string& why) {
+    const auto r = std::move(recorder_);
+    engine_->ears().tape(nullptr);
+    if (project_) project_->edit->setClickTrackRange({}), r->keep(*project_);
+    if (!why.empty()) toast(why);
+    changed(kAll);
+}
+
+// Each armed audio track: off, on, or "auto" (while recording, and while stopped to set a level).
+void Model::monitor() {
+    bool on = false;
+    if (own_ && project_)
+        for (auto* t : project_->tracks())
+            if (armed(*t) && !keyed(*t)) {
+                const auto m = t->state[juce::Identifier("f0_monitor")].toString();
+                on = on || m == "on" || (m == "auto" && (recorder_ || !playing));
+            }
+    engine_->ears().monitor(on);
+}
+
 // Stop goes back to the start marker; with "stay where you stopped" in Setup the marker moves there.
 void Model::stop(std::optional<bool> stay) {
+    if (recorder_) keep_recording({});
     ++asked_, preparing.clear(), starting_ = nullptr;
     if (const auto j = now ? now->jam_now() : std::nullopt; j && stay.value_or(prefs->getBoolValue("stopInPlace", false)) && j->elapsed >= 0 && !drill && loop.to <= 0) set_loop({j->song_time(), 0});
     engine_->send("stop_jam");
