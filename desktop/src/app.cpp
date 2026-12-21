@@ -335,7 +335,7 @@ struct Main : juce::Component, juce::KeyListener {
             case cmd::import: return view == studio && m.own();
             case cmd::play: case cmd::edit: return view == studio;
             case cmd::loop: return view == studio && !m.playing;
-            case cmd::select_all: case cmd::remove: case cmd::clear: case cmd::split: case cmd::duplicate:
+            case cmd::select_all: case cmd::remove: case cmd::clear: case cmd::split: case cmd::duplicate: case cmd::copy: case cmd::cut: case cmd::paste:
                 if (m.own() && !studio_view.tracks.open_clip()) return view == studio && studio_view.tracks.can(id);
                 [[fallthrough]];
             default: return view == studio && studio_view.arrangement.can(id);
@@ -354,7 +354,7 @@ struct Main : juce::Component, juce::KeyListener {
             case cmd::play: return m.toggle();
             case cmd::loop: return m.repeat = !m.repeat, m.changed(Model::kTransport);
             case cmd::edit: return m.set_edit(!m.edit);
-            case cmd::select_all: case cmd::remove: case cmd::clear: case cmd::split: case cmd::duplicate:
+            case cmd::select_all: case cmd::remove: case cmd::clear: case cmd::split: case cmd::duplicate: case cmd::copy: case cmd::cut: case cmd::paste:
                 if (m.own() && !studio_view.tracks.open_clip()) return studio_view.tracks.act(id);
                 [[fallthrough]];
             default: return studio_view.arrangement.act(id);

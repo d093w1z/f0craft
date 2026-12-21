@@ -30,6 +30,11 @@ const std::vector<Action>& actions() {
         {cmd::clear, "Clear the selection", {K(K::escapeKey)}},
         {cmd::split, "Split at the playhead", {K('s')}},
         {cmd::duplicate, "Duplicate", {K('d', ctrl, 0)}},
+        {cmd::copy, "Copy", {K('c', ctrl, 0)}},
+        {cmd::cut, "Cut", {K('x', ctrl, 0)}},
+        {cmd::paste, "Paste at the playhead", {K('v', ctrl, 0)}},
+        {cmd::quantize, "Quantize", {K('q')}},
+        {cmd::legato, "Make legato", {K('g')}},
     };
     return all;
 }

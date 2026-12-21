@@ -1,5 +1,7 @@
 #include "arrangement.hpp"
 
+#include "note_edit.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
@@ -726,6 +728,45 @@ void Arrangement::remove_selected() {
     picked.clear(), sel_kind = none, sel_id.clear();
     change(std::move(next), kind == note ? gone.size() > 1 ? "Remove " + many(gone.size(), "notes") : "Remove note" : kind == chord ? "Remove chord" : "Remove section");
 }
+std::set<std::string> Arrangement::picked_or_all() const {
+    std::set<std::string> ids(picked.begin(), picked.end());
+    if (sel_kind != note || ids.empty()) for (const auto& n : draft->notes) ids.insert(n->note_id);
+    return ids;
+}
+void Arrangement::copy_selected(bool cut) {
+    if (sel_kind != note) return;
+    std::vector<umds::Note> v;
+    for (const auto& n : draft->notes) if (std::find(picked.begin(), picked.end(), n->note_id) != picked.end()) v.push_back(*n);
+    if (v.empty()) return;
+    copy_notes(note_board(), v);
+    if (cut) remove_selected();
+}
+void Arrangement::paste_at_playhead() {
+    if (locked() || note_board().notes.empty()) return;
+    double at = m.loop.to > 0 ? m.loop.from : 0;
+    if (const auto* p = m.project(); p && clip) at = p->edit->getTransport().getPosition().inSeconds() - clip->getPosition().getStart().inSeconds();
+    auto next = *draft;
+    std::vector<std::string> ids;
+    for (auto& n : paste_notes(note_board(), at, [] { return new_id("n"); })) ids.push_back(n.note_id), next.notes.push_back(std::make_shared<umds::Note>(std::move(n)));
+    change(std::move(next), ids.size() > 1 ? "Paste " + many(ids.size(), "notes") : "Paste note");
+    choose(ids);
+}
+void Arrangement::quantize_selected() {
+    const auto& q = last_quantize();
+    const double step = grid_seconds(q.grid, beat_sec);
+    edit_notes(picked_or_all(), "Quantize", [&](umds::Note& x) { quantize(x, step, q); });
+}
+void Arrangement::legato_selected() {
+    auto next = *draft;
+    std::vector<umds::Note*> v;
+    for (auto& p : next.notes) {
+        if (std::find(picked.begin(), picked.end(), p->note_id) == picked.end()) continue;
+        auto c = std::make_shared<umds::Note>(*p);
+        c->source = "human_edit", c->confidence = 1, v.push_back(c.get()), p = std::move(c);
+    }
+    make_legato(v);
+    change(std::move(next), "Make legato");
+}
 void Arrangement::choose(std::vector<std::string> ids, const std::string& primary) {
     sel_id = !primary.empty() ? primary : ids.empty() ? "" : ids.back(), sel_kind = ids.empty() ? none : note, picked = std::move(ids);
     make_inspector(), roll_again();
@@ -889,10 +930,11 @@ bool Arrangement::key(const juce::KeyPress& k) {
     if (!draft) return false;
     const auto mods = k.getModifiers();
     const int c = k.getKeyCode();
-    if (mods.isCommandDown() || mods.isAltDown()) return false;
+    if (mods.isCommandDown() || (mods.isAltDown() && c != juce::KeyPress::leftKey && c != juce::KeyPress::rightKey)) return false;
     if (k.getTextCharacter() == '+') return zoom(1.5), true;  // where '+' is not on a key of its own
     if (sel_kind != note || locked()) return false;
     const std::set<std::string> ids(picked.begin(), picked.end());
+    if (mods.isAltDown()) return edit_notes(ids, "Nudge", [&](umds::Note& n) { nudge(n, c == juce::KeyPress::leftKey ? -.01 : .01); }), true;  // 10 ms
     const auto of = ids.size() > 1 ? ", " + many(ids.size(), "notes") : "";
     const int step = mods.isShiftDown() ? 12 : 1;
     if (c == juce::KeyPress::upKey) return edit_notes(ids, "Change pitch" + of, [&](umds::Note& n) { n.pitch_midi = std::min(127, n.pitch_midi + step); }), true;
@@ -907,6 +949,16 @@ std::vector<Command> Arrangement::commands() {
         {follow ? "Stop following the playhead" : "Follow the playhead", "", [this] { follow_on(!follow); }},
         {"Discard changes", "", [this] { discard(); }, locked() || clip || !sheet->can_undo()},
     };
+    auto& q = last_quantize();
+    const auto sel = [this] { return picked_or_all(); };
+    for (const auto& [name, edge] : {std::pair<const char*, Quantize::Edge>{"starts", Quantize::starts}, {"ends", Quantize::ends}, {"starts and ends", Quantize::both}})
+        c.push_back({std::string("Quantize: ") + name, "", [&q, edge] { q.edge = edge; }, locked() || q.edge == edge});
+    for (const double s : {.25, .5, .75, 1.0}) c.push_back({"Quantize strength: " + std::to_string(int(s * 100)) + "%", "", [&q, s] { q.strength = s; }, locked() || q.strength == s});
+    for (const double s : {.5, .55, .6, 2.0 / 3}) c.push_back({"Quantize swing: " + std::to_string(int(std::lround(s * 100))) + "%", "", [&q, s] { q.swing = s; }, locked() || q.swing == s});
+    for (const char* g : {"1/4", "1/8", "1/16", "1/8T", "1/16T"}) c.push_back({std::string("Quantize grid: ") + g, "", [&q, g] { q.grid = g; }, locked() || q.grid == g});
+    const auto step_by = [this, sel](const char* what, double sec) { return [this, sel, what, sec] { edit_notes(sel(), what, [sec](umds::Note& x) { nudge(x, sec); }); }; };
+    c.push_back({"Nudge 10 ms earlier", "Alt+←", step_by("Nudge", -.01), locked()});
+    c.push_back({"Nudge 10 ms later", "Alt+→", step_by("Nudge", .01), locked()});
     for (const char* s : kSnaps) c.push_back({std::string("Snap: ") + s, "", [this, s] { snap_name = s, set_snap(), make_toolbar(), resized(); }, locked() || snap_name == s});
     return c;
 }
@@ -919,6 +971,11 @@ bool Arrangement::can(juce::CommandID id) const {
         case cmd::redo: return !locked() && sheet->can_redo();
         case cmd::select_all: return !locked();
         case cmd::remove: return !locked() && sel_kind != none;
+        case cmd::copy: return sel_kind == note && !picked.empty();
+        case cmd::cut: return !locked() && sel_kind == note && !picked.empty();
+        case cmd::paste: return !locked() && !note_board().notes.empty();
+        case cmd::quantize: return !locked() && !draft->notes.empty();
+        case cmd::legato: return !locked() && sel_kind == note && picked.size() > 1;
         default: return false;
     }
 }
@@ -941,6 +998,11 @@ void Arrangement::act(juce::CommandID id) {
         case cmd::redo: return forward(1);
         case cmd::save: return save();
         case cmd::remove: return remove_selected();
+        case cmd::copy: return copy_selected(false);
+        case cmd::cut: return copy_selected(true);
+        case cmd::paste: return paste_at_playhead();
+        case cmd::quantize: return quantize_selected();
+        case cmd::legato: return legato_selected();
         case cmd::select_all: { std::vector<std::string> all; for (const auto& n : draft->notes) all.push_back(n->note_id); return choose(all); }
         default: return;
     }

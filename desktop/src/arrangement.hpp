@@ -48,6 +48,11 @@ private:
     void edited();  // the draft or the selection changed
     void edit_notes(const std::set<std::string>& ids, const std::string& what, const std::function<void(umds::Note&)>& how);
     void remove_selected();
+    void copy_selected(bool cut);
+    void paste_at_playhead();
+    void quantize_selected();
+    void legato_selected();
+    std::set<std::string> picked_or_all() const;
     void choose(std::vector<std::string> ids, const std::string& primary = {});
     void pick(Kind k, const std::string& id);
     void save();

@@ -93,6 +93,12 @@ public:
     // Copies `by` seconds later; by default right after the last of them.
     std::vector<te::Clip*> duplicate(const std::vector<te::Clip*>& clips, std::optional<double> by = {});
     void remove_clips(const std::vector<te::Clip*>& clips);
+    // The clipboard of clips is one for all projects. Pasted from `at`, each on the track as far from `onto` as
+    // it was from the first; with no `onto`, on the tracks they came from (by place). A MIDI clip that cannot go
+    // on its track is left out.
+    static void copy_clips(const std::vector<te::Clip*>& clips);
+    static bool can_paste_clips();
+    std::vector<te::Clip*> paste_clips(double at, te::AudioTrack* onto = nullptr);
 
     // Whether the keyboard makes sound, and how loud (dB). The keys still reach whoever listens.
     void hear_keys(bool on, float db);

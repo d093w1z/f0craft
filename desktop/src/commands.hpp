@@ -10,7 +10,7 @@
 namespace f0craft::desk {
 
 namespace cmd {
-enum : juce::CommandID { palette = 1, new_project, save, undo, redo, import, live, studio, setup, play, loop, edit, fit, zoom_in, zoom_out, select_all, remove, clear, split, duplicate };
+enum : juce::CommandID { palette = 1, new_project, save, undo, redo, import, live, studio, setup, play, loop, edit, fit, zoom_in, zoom_out, select_all, remove, clear, split, duplicate, copy, cut, paste, quantize, legato };
 }
 
 struct Action {

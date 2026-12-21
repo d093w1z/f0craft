@@ -419,6 +419,61 @@ std::vector<te::Clip*> Project::duplicate(const std::vector<te::Clip*>& clips, s
         }
     return made;
 }
+namespace {
+struct ClipBoard {
+    struct Item { juce::ValueTree state; juce::File file; double at; int track; };
+    std::vector<Item> items;
+    int base = 0;
+};
+ClipBoard& clip_board() {
+    static ClipBoard b;
+    return b;
+}
+}  // namespace
+void Project::copy_clips(const std::vector<te::Clip*>& clips) {
+    if (clips.empty()) return;
+    auto& b = clip_board();
+    b.items.clear();
+    double lo = 1e18;
+    int base = 1 << 20;
+    const auto index = [](te::Clip* c) {
+        auto* t = c->getTrack();
+        if (!t) return 0;
+        int i = 0;
+        for (auto* x : te::getAudioTracks(t->edit)) { if (x == t) return i; ++i; }
+        return 0;
+    };
+    for (auto* c : clips) lo = std::min(lo, c->getPosition().getStart().inSeconds()), base = std::min(base, index(c));
+    b.base = base;
+    for (auto* c : clips) {
+        juce::File f;
+        if (auto* a = dynamic_cast<te::AudioClipBase*>(c)) f = a->getSourceFileReference().getFile();
+        b.items.push_back({c->state.createCopy(), f, c->getPosition().getStart().inSeconds() - lo, index(c) - base});
+    }
+}
+bool Project::can_paste_clips() { return !clip_board().items.empty(); }
+std::vector<te::Clip*> Project::paste_clips(double at, te::AudioTrack* onto) {
+    std::vector<te::Clip*> made;
+    const auto& b = clip_board();
+    if (b.items.empty()) return made;
+    const auto ts = tracks();
+    const int base = onto ? ts.indexOf(onto) : b.base;
+    step(b.items.size() > 1 ? "Paste clips" : "Paste clip");
+    for (const auto& it : b.items) {
+        const int i = base + it.track;
+        if (base < 0 || i < 0 || i >= ts.size()) continue;
+        auto s = it.state.createCopy();
+        te::EditItemID::remapIDs(s, nullptr, *edit);
+        auto* c = ts[i]->insertClipWithState(s);
+        if (!c) continue;
+        if (refusal(*c, *ts[i]).isNotEmpty()) { c->removeFromParent(); continue; }
+        if (auto* a = dynamic_cast<te::AudioClipBase*>(c); a && it.file.existsAsFile())
+            a->getSourceFileReference().setToFile(take_in(it.file), te::SourceFileReference::PathStyle::alwaysRelative, false);
+        c->setStart(at_(to_ms(at + it.at)), false, true);
+        made.push_back(c);
+    }
+    return made;
+}
 void Project::remove_clips(const std::vector<te::Clip*>& clips) {
     if (clips.empty()) return;
     step(clips.size() > 1 ? "Remove clips" : "Remove clip");

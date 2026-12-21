@@ -405,7 +405,7 @@ void TracksView::clip_menu(double at) {
     const auto sel = lanes.selected();
     const bool here = std::any_of(sel.begin(), sel.end(), [at](te::Clip* c) { return c->getPosition().time.reduced(te::TimeDuration::fromSeconds(.001)).contains(te::TimePosition::fromSeconds(at)); });
     std::vector<Command> c{item(cmd::split), {"Split here", "", [this, at] { if (auto* p = proj()) p->split(lanes.selected(), at); }, !here},
-                           item(cmd::duplicate), item(cmd::remove), {}, item(cmd::select_all)};
+                           item(cmd::duplicate), item(cmd::copy), item(cmd::cut), item(cmd::paste), item(cmd::remove), {}, item(cmd::select_all)};
     std::vector<te::AudioClipBase*> faded;
     for (auto* x : sel) if (auto* a = dynamic_cast<te::AudioClipBase*>(x); a && (a->getFadeIn() > te::TimeDuration() || a->getFadeOut() > te::TimeDuration())) faded.push_back(a);
     if (!faded.empty()) c.push_back({"No fades", "", [this, faded] { if (auto* p = proj()) for (auto* a : faded) p->set_fades(*a, 0, 0); }});
@@ -416,7 +416,8 @@ bool TracksView::can(juce::CommandID id) const {
     const auto sel = lanes.selected();
     switch (id) {
         case cmd::select_all: return std::any_of(lanes.tracks.begin(), lanes.tracks.end(), [](te::AudioTrack* t) { return t->getClips().size() > 0; });
-        case cmd::clear: case cmd::remove: case cmd::duplicate: return !sel.empty();
+        case cmd::clear: case cmd::remove: case cmd::duplicate: case cmd::copy: case cmd::cut: return !sel.empty();
+        case cmd::paste: return Project::can_paste_clips();
         case cmd::split: {
             const auto t = te::TimePosition::fromSeconds(playhead());
             return std::any_of(sel.begin(), sel.end(), [t](te::Clip* c) { return c->getPosition().time.reduced(te::TimeDuration::fromSeconds(.001)).contains(t); });
@@ -432,6 +433,15 @@ void TracksView::act(juce::CommandID id) {
         case cmd::clear: lanes.picked.clear(); break;
         case cmd::remove: p->remove_clips(lanes.selected()), lanes.picked.clear(); break;
         case cmd::split: p->split(lanes.selected(), playhead()); break;
+        case cmd::copy: Project::copy_clips(lanes.selected()); break;
+        case cmd::cut: Project::copy_clips(lanes.selected()), p->remove_clips(lanes.selected()), lanes.picked.clear(); break;
+        case cmd::paste: {
+            const auto sel = lanes.selected();
+            auto* onto = sel.empty() ? nullptr : dynamic_cast<te::AudioTrack*>(sel[0]->getTrack());
+            const auto made = p->paste_clips(playhead(), onto);
+            lanes.picked.assign(made.begin(), made.end());
+            break;
+        }
         case cmd::duplicate: {
             const auto made = p->duplicate(lanes.selected());
             lanes.picked.assign(made.begin(), made.end());
