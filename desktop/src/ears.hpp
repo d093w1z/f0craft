@@ -85,6 +85,10 @@ private:
 
     struct Midi { std::uint8_t status, d1, d2; };
     rt::SpscQueue<Midi, 256> keys_;  // MIDI thread -> the callback, which stamps it with the sample clock
+    // Callback only: when the card started, by its host time or ours, and the samples it was given since.
+    std::int64_t base_ns_ = 0;
+    std::uint64_t played_ = 0;
+    std::atomic<bool> restart_{true};
     float l_[audio::kMaxBlock] = {}, r_[audio::kMaxBlock] = {};
 };
 

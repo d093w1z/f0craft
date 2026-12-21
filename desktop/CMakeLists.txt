@@ -171,3 +171,7 @@ add_executable(record_test tests/record_test.cpp src/ears.cpp src/sound_card.cpp
 target_link_libraries(record_test PRIVATE f0craft_desk f0craft_session)
 target_compile_options(record_test PRIVATE -UNDEBUG)
 add_test(NAME record_test COMMAND record_test)
+add_executable(soak_test tests/soak_test.cpp src/ears.cpp src/sound_card.cpp)
+target_link_libraries(soak_test PRIVATE f0craft_desk f0craft_session)
+target_compile_options(soak_test PRIVATE -UNDEBUG)
+add_test(NAME soak_test COMMAND soak_test)

@@ -5,6 +5,7 @@
 
 #include <tracktion_graph/tracktion_graph.h>
 
+#include <chrono>
 #include <cstring>
 #include <thread>
 
@@ -48,6 +49,7 @@ void Ears::audioDeviceStopped() {
 
 void Ears::audioDeviceAboutToStart(juce::AudioIODevice* d) {
     set_rate(std::uint32_t(d->getCurrentSampleRate()));
+    restart_ = true;
     buffer_size_ = std::uint32_t(d->getCurrentBufferSizeSamples());
     in_latency_ = std::uint32_t(std::max(0, d->getInputLatencyInSamples()));
     out_latency_ = std::uint32_t(std::max(0, d->getOutputLatencyInSamples()));
@@ -57,8 +59,15 @@ void Ears::audioDeviceAboutToStart(juce::AudioIODevice* d) {
     inputs_ = d->getActiveInputChannels().countNumberOfSetBits(), outputs_ = d->getActiveOutputChannels().countNumberOfSetBits();
 }
 
-void Ears::audioDeviceIOCallbackWithContext(const float* const* in, int ins, float* const* out, int outs, int n, const juce::AudioIODeviceCallbackContext&) {
+void Ears::audioDeviceIOCallbackWithContext(const float* const* in, int ins, float* const* out, int outs, int n, const juce::AudioIODeviceCallbackContext& ctx) {
     const auto t0 = clock();
+    // Samples the card lost: time that passed beyond what it was given, in whole periods.
+    const auto ns = ctx.hostTimeNs ? std::int64_t(*ctx.hostTimeNs) : std::int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    std::uint64_t lost = 0;
+    if (restart_.exchange(false)) base_ns_ = ns, played_ = 0;
+    else if (const auto behind = std::int64_t(double(ns - base_ns_) * 1e-9 * sample_rate()) - std::int64_t(played_); behind >= n)
+        lost = std::uint64_t(behind / n) * std::uint64_t(n);
+    played_ += lost + std::uint64_t(n);
     Now now{.t0 = t0, .rate = rate_.load(std::memory_order_relaxed)};
     busy_.store(true);
     if (auto* c = context_.load())
@@ -82,7 +91,7 @@ void Ears::audioDeviceIOCallbackWithContext(const float* const* in, int ins, flo
 
     for (int at = 0; at < n;) {
         const auto k = std::uint32_t(std::min(n - at, int(audio::kMaxBlock)));
-        begin(k, 0);
+        begin(k, at == 0 ? lost : 0);
         if (at == 0)
             for (Midi m; keys_.pop(m);) {
                 push_midi({t0, m.status, m.d1, m.d2});
