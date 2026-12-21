@@ -68,6 +68,7 @@ public:
     std::function<void(const std::string&)> on_toast;
     void changed(int what) { pending_ |= what, triggerAsyncUpdate(); }
     void toast(const std::string& s) { if (on_toast) on_toast(s); }
+    Api& api() { return api_; }
 
     void frame();  // with every picture of the screen
 

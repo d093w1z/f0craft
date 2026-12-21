@@ -6,6 +6,7 @@
 #include "export.hpp"
 #include "kit.hpp"
 #include "project.hpp"
+#include "separate.hpp"
 #include "timeline.hpp"
 
 #include <map>
@@ -156,6 +157,8 @@ private:
     std::vector<std::unique_ptr<juce::ToggleButton>> export_picks;
     std::unique_ptr<Exporting> exporting;
     double export_progress = 0;
+    std::unique_ptr<Separating> separating;  // made with the first clip taken apart
+    void separate(Separating::Into into);   // the selected clips of sound, or their stretch in the loop
 };
 
 }  // namespace f0craft::desk

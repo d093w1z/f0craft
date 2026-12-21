@@ -160,6 +160,12 @@ struct TracksView::Still : juce::Component {
             g.setColour(colour(Token::text)), g.setFont(font(11 / kRem, true));
             g.drawText(c.getName(), juce::Rectangle<float>(from + 6, top + 3, to - from - 10, 15), juce::Justification::centredLeft, true);
         }
+        if (const auto* j = v.separating ? v.separating->of(c) : nullptr) {  // being taken apart: how far, under its stretch
+            const float a = std::max(L.line.X(j->from), box.getX()) + 3, b = std::min(L.line.X(j->to), box.getRight()) - 3;
+            const juce::Rectangle<float> bar(a, box.getBottom() - 7, std::max(0.0f, b - a), 4);
+            g.setColour(colour(Token::text).withAlpha(.25f)), g.fillRect(bar);
+            g.setColour(colour(Token::text)), g.fillRect(bar.withWidth(bar.getWidth() * float(j->progress)));
+        }
         const auto body = juce::Rectangle<float>(from, top + 19, to - from, kLane - 25);
         if (body.getWidth() < 1) return;
         if (auto* wave = dynamic_cast<te::WaveAudioClip*>(&c)) {
@@ -348,7 +354,7 @@ void TracksView::changed(int) {
 }
 void TracksView::use(const Project* p) {
     if (shown) shown->edit->state.removeListener(this);
-    if (p != shown) exporting.reset(), export_window.reset();  // an export of a project that goes is cancelled
+    if (p != shown) exporting.reset(), export_window.reset(), separating.reset();  // an export of a project that goes is cancelled, and what it takes apart
     headers.clear(), lanes.tracks.clear(), lanes.picked.clear(), thumbs.clear();
     if (opened) open(nullptr);
     shown = p, fresh = true, lanes.line.scroll_x = lanes.scroll_y = 0, loop_drawn = {-1, -1};
@@ -410,7 +416,36 @@ void TracksView::clip_menu(double at) {
     std::vector<te::AudioClipBase*> faded;
     for (auto* x : sel) if (auto* a = dynamic_cast<te::AudioClipBase*>(x); a && (a->getFadeIn() > te::TimeDuration() || a->getFadeOut() > te::TimeDuration())) faded.push_back(a);
     if (!faded.empty()) c.push_back({"No fades", "", [this, faded] { if (auto* p = proj()) for (auto* a : faded) p->set_fades(*a, 0, 0); }});
+    const bool sound = std::any_of(sel.begin(), sel.end(), [](te::Clip* x) { return dynamic_cast<te::AudioClipBase*>(x) != nullptr; });
+    c.push_back({});
+    c.push_back({"Separate into parts", "", [this] { separate(Separating::parts); }, !sound});
+    c.push_back({"Turn into MIDI", "", [this] { separate(Separating::midi); }, !sound});
+    if (separating)
+        for (const auto& j : separating->jobs())
+            if (std::any_of(sel.begin(), sel.end(), [&](te::Clip* x) { return x->itemID == j.clip; }))
+                c.push_back({j.into == Separating::parts ? "Cancel separating" : "Cancel turning into MIDI", "", [this, key = j.key] { if (separating) separating->cancel(key); }});
     open_menu(c);
+}
+void TracksView::separate(Separating::Into into) {
+    auto* p = proj();
+    if (!p) return;
+    if (!m.api_up) return m.toast(Api::can_start() ? "The library is still starting. Try again in a moment." : "This needs the F0Craft server, which isn't on this computer.");
+    if (!separating) {
+        auto& api = m.api();
+        separating = std::make_unique<Separating>(*p, Server{[&api](const juce::File& f, Api::Done d) { api.upload(f, "", std::move(d), "/stems"); },
+                                                             [&api](const std::string& method, const std::string& path, Api::Done d) { api.ask(method, path, nullptr, std::move(d)); }});
+        separating->on_message = [this](const juce::String& s) { m.toast(s.toStdString()); };
+        separating->on_change = [this] { again(); };
+    }
+    const auto& tr = p->edit->getTransport();
+    const auto loop = tr.getLoopRange();
+    for (auto* c : lanes.selected()) {
+        if (!dynamic_cast<te::AudioClipBase*>(c)) continue;
+        const auto r = c->getPosition().time;
+        const bool stretch = tr.looping.get() && loop.getLength().inSeconds() > 0 && loop.overlaps(r);  // the loop's stretch of it
+        if (const auto why = separating->add(*c, into, (stretch ? loop : r).getStart().inSeconds(), (stretch ? loop : r).getEnd().inSeconds()); why.isNotEmpty())
+            m.toast(why.toStdString());
+    }
 }
 bool TracksView::can(juce::CommandID id) const {
     if (!shown) return false;

@@ -204,24 +204,41 @@ std::unique_ptr<Project> Project::from_song(te::Engine& e, const Song& s) {
         if (t.algorithm == "htdemucs+pyin") name << " (pitch tracker)";
         else if (t.provenance == "human_verified") name << " (checked)";
         name = name.substring(0, 1).toUpperCase() + name.substring(1);
-        auto track = p->add_midi_track(name);
-        auto clip = p->parts.back().clip;
-        clip->setName(juce::String(t.track_id));
-        clip->state.setProperty(kTrack, juce::String(t.track_id), nullptr);
-        clip->state.setProperty(kRole, juce::String(t.role), nullptr);
-        clip->state.setProperty(kProvenance, juce::String(t.provenance), nullptr);
-        if (t.algorithm) clip->state.setProperty(kAlgorithm, juce::String(*t.algorithm), nullptr);
-        auto& list = clip->getSequence();
-        for (const auto& n : t.notes) {
-            auto tree = te::createValueTree(te::IDs::NOTE, te::IDs::p, n.pitch_midi, te::IDs::b, n.start_sec * bpm / 60, te::IDs::l, n.duration_sec * bpm / 60,
-                                            te::IDs::v, n.velocity.value_or(90), te::IDs::c, 0);
-            te::MidiNote note(tree);
-            put_details(note, n);
-            list.state.addChild(tree, -1, nullptr);
-        }
+        p->add_midi_track(name);
+        fill(*p->parts.back().clip, t, [bpm](double s) { return s * bpm / 60; }, nullptr);
     }
     p->ready();
     return p;
+}
+
+void Project::fill(te::MidiClip& clip, const umds::Track& t, const std::function<double(double)>& beat, juce::UndoManager* um) {
+    clip.setName(juce::String(t.track_id));
+    clip.state.setProperty(kTrack, juce::String(t.track_id), nullptr);
+    clip.state.setProperty(kRole, juce::String(t.role), nullptr);
+    clip.state.setProperty(kProvenance, juce::String(t.provenance), nullptr);
+    if (t.algorithm) clip.state.setProperty(kAlgorithm, juce::String(*t.algorithm), nullptr);
+    auto& list = clip.getSequence();
+    for (const auto& n : t.notes) {
+        const double b = beat(n.start_sec);
+        auto tree = te::createValueTree(te::IDs::NOTE, te::IDs::p, n.pitch_midi, te::IDs::b, b, te::IDs::l, beat(n.start_sec + n.duration_sec) - b,
+                                        te::IDs::v, n.velocity.value_or(90), te::IDs::c, 0);
+        te::MidiNote note(tree);
+        put_details(note, n);
+        list.state.addChild(tree, -1, um);
+    }
+}
+
+te::AudioTrack::Ptr Project::add_notes(const juce::String& name, const umds::Track& t, double at_sec) {
+    const auto& ts = edit->tempoSequence;
+    const auto at = te::TimePosition::fromSeconds(std::max(0.0, at_sec));
+    const double from = ts.toBeats(at).inBeats();
+    double end = 0;
+    for (const auto& n : t.notes) end = std::max(end, n.start_sec + n.duration_sec);
+    auto track = add_midi_track(name);
+    auto& clip = *parts.back().clip;
+    clip.setPosition({{at, at + te::TimeDuration::fromSeconds(std::max(end, 1.0))}, {}});
+    fill(clip, t, [&](double s) { return ts.toBeats(at + te::TimeDuration::fromSeconds(s)).inBeats() - from; }, &edit->getUndoManager());
+    return track;
 }
 
 te::AudioTrack::Ptr Project::add_audio_track(const juce::String& name) {
@@ -247,11 +264,11 @@ void Project::set_bpm(double to) {
     bpm = to;
 }
 
-Project::Imported Project::add_files(const juce::Array<juce::File>& files, double at_sec, te::AudioTrack* onto) {
+Project::Imported Project::add_files(const juce::Array<juce::File>& files, double at_sec, te::AudioTrack* onto, const juce::String& step) {
     Imported r;
     r.was_empty = true;
     for (auto* t : tracks()) if (t != keys.get() && t->getClips().size() > 0) r.was_empty = false;
-    edit->getUndoManager().beginNewTransaction("Add files");
+    edit->getUndoManager().beginNewTransaction(step);
     const auto at =te::TimePosition::fromSeconds(std::max(0.0, at_sec));
     for (const auto& f : files) {
         const auto name = f.getFileNameWithoutExtension();

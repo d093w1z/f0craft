@@ -55,12 +55,14 @@ public:
     te::AudioTrack::Ptr add_audio_track(const juce::String& name);
     // A track with an instrument and an empty part over the whole song.
     te::AudioTrack::Ptr add_midi_track(const juce::String& name);
+    // A track with a part of `t`'s notes, their times from `at_sec`, and what made them. No undo step of its own.
+    te::AudioTrack::Ptr add_notes(const juce::String& name, const umds::Track& t, double at_sec);
     // What came of a drop or a dialog: the tracks made, the files that could not be read, and the tempo of a
     // MIDI file. `was_empty`: nothing was on the timeline before.
     struct Imported { std::vector<te::AudioTrack*> tracks; std::vector<juce::String> bad; std::optional<double> bpm; bool was_empty = false; };
     // Audio files become clips (copied into the project) starting at `at_sec`, a MIDI file a track for each
     // channel with notes. One file alone with `onto` goes on that track, any more each on a track of its own.
-    Imported add_files(const juce::Array<juce::File>& files, double at_sec, te::AudioTrack* onto = nullptr);
+    Imported add_files(const juce::Array<juce::File>& files, double at_sec, te::AudioTrack* onto = nullptr, const juce::String& step = "Add files");
     void set_bpm(double to);
     // What a track's header does; each is one undo step, a volume drag too (changes of it within a moment join).
     void remove_track(te::AudioTrack& t);
@@ -138,6 +140,8 @@ private:
     Project(te::Engine& e, double bpm, std::unique_ptr<te::Edit> loaded = {});
     juce::ValueTree snapshot();                  // the edit as it is now, to write on any thread
     juce::File take_in(const juce::File& audio);  // the copy in audio/
+    // A part of `t`'s notes, each at beat(its seconds) from the clip's start.
+    static void fill(te::MidiClip& clip, const umds::Track& t, const std::function<double(double)>& beat, juce::UndoManager* um);
     void timerCallback() override;               // the autosave
     juce::File folder_;
     std::future<bool> writing_;

@@ -75,8 +75,8 @@ void Api::run(std::function<Answer()> job, Done done) {
 void Api::ask(const std::string& method, const std::string& path, json body, Done done) {
     run([this, method, url = juce::URL(juce::String(base_ + path)), b = body.is_null() ? std::string() : body.dump()] { return fetch(method, url, b); }, std::move(done));
 }
-void Api::upload(const juce::File& f, const std::string& song_id, Done done) {
-    auto url = juce::URL(juce::String(base_ + "/songs/import")).withFileToUpload("file", f, "application/octet-stream");
+void Api::upload(const juce::File& f, const std::string& song_id, Done done, const std::string& to) {
+    auto url = juce::URL(juce::String(base_ + to)).withFileToUpload("file", f, "application/octet-stream");
     if (!song_id.empty()) url = url.withParameter("song_id", juce::String(song_id));
     run([this, url] { return fetch("POST", url, ""); }, std::move(done));
 }

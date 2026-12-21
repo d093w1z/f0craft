@@ -300,6 +300,76 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         response.status_code = 202
         return {"job_id": job_id, "state": "queued"}
 
+    # A stretch of sound taken apart, for a project: its stems and their notes, not a song. Kept here, not with
+    # the imports; the stems stay until the server starts again.
+    stem_jobs: dict[str, dict] = {}
+    stems_dir = files / "stems"
+    shutil.rmtree(stems_dir, ignore_errors=True)
+
+    def run_stems(job_id: str, path: Path) -> None:
+        from core.analysis import pipeline
+
+        job, out = stem_jobs[job_id], stems_dir / job_id
+        names = list(pipeline.STAGES)
+        a, b = pipeline.STAGES["separating"], pipeline.STAGES["chords"]
+
+        def report(stage: str, f: float) -> None:
+            if job_id in cancelled:
+                raise Cancelled
+            if stage in pipeline.STAGES and stage not in ("done", "chords"):
+                s, e = pipeline.STAGES[stage], pipeline.STAGES[names[names.index(stage) + 1]]
+                job.update(stage=stage, progress=round((s + (e - s) * f - a) / (b - a), 3))
+
+        try:
+            if job_id in cancelled:
+                raise Cancelled
+            if not pipeline.ML_PYTHON.exists():
+                raise RuntimeError("Separating needs the model environment, which isn't installed.")
+            job["state"] = "running"
+            out.mkdir(parents=True, exist_ok=True)
+            tracks = pipeline.stem_note_tracks(path, out, report)
+            job.update(state="done", progress=1.0, tracks=tracks, stems=sorted(p.stem for p in out.glob("*.wav")))
+        except Cancelled:
+            job["state"] = "cancelled"
+            shutil.rmtree(out, ignore_errors=True)
+        except Exception as e:
+            job.update(state="failed", error=str(e)[:2000] if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}"[:2000])
+            shutil.rmtree(out, ignore_errors=True)
+        finally:
+            cancelled.discard(job_id)
+            path.unlink(missing_ok=True)
+
+    @app.post("/api/v1/stems", status_code=202)
+    def separate(file: UploadFile = File(...)):
+        """A stretch of sound to take apart: a job; GET /jobs/{id}/tracks and /jobs/{id}/stems/{name} once done."""
+        ext = Path(file.filename or "").suffix.lower()
+        if ext not in AUDIO:
+            raise HTTPException(415, f"unsupported file type {ext or '(none)'}: use audio")
+        stored = files / f"{uuid.uuid4().hex}{ext}"
+        with stored.open("wb") as out:
+            shutil.copyfileobj(file.file, out)
+        job_id = str(uuid.uuid4())
+        stem_jobs[job_id] = {"job_id": job_id, "filename": file.filename or stored.name, "state": "queued", "stage": None, "progress": 0.0}
+        jobs.submit(run_stems, job_id, stored)
+        return {"job_id": job_id, "state": "queued"}
+
+    def stem_job(job_id: str) -> dict:
+        job = stem_jobs.get(job_id)
+        if not job or job["state"] != "done":
+            raise HTTPException(404 if not job else 409, "job not found" if not job else f"the job is {job['state']}")
+        return job
+
+    @app.get("/api/v1/jobs/{job_id}/tracks")
+    def stem_tracks(job_id: str):
+        job = stem_job(job_id)
+        return {"tracks": job["tracks"], "stems": job["stems"]}
+
+    @app.get("/api/v1/jobs/{job_id}/stems/{name}")
+    def stem_audio(job_id: str, name: str):
+        if name not in stem_job(job_id)["stems"]:  # only names it made: no path tricks
+            raise HTTPException(404, "no such stem")
+        return FileResponse(stems_dir / job_id / f"{name}.wav", media_type="audio/wav")
+
     @app.get("/api/v1/jobs")
     def active_jobs(c=Depends(conn)):
         """Imports still being analysed, oldest first: the UI shows them after a reload."""
@@ -308,6 +378,11 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
 
     @app.post("/api/v1/jobs/{job_id}/cancel", status_code=202)
     def cancel_job(job_id: str, c=Depends(conn)):
+        if job := stem_jobs.get(job_id):
+            if job["state"] not in ("queued", "running"):
+                raise HTTPException(409, f"the job is {job['state']}")
+            cancelled.add(job_id)
+            return {"job_id": job_id, "state": "cancelling"}
         row = c.execute("SELECT state FROM import_jobs WHERE job_id=?", (job_id,)).fetchone()
         if not row:
             raise HTTPException(404, "job not found")
@@ -318,6 +393,8 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
 
     @app.get("/api/v1/jobs/{job_id}")
     def get_job(job_id: str, c=Depends(conn)):
+        if job := stem_jobs.get(job_id):
+            return {k: v for k, v in job.items() if k not in ("tracks", "stems")}
         row = c.execute("SELECT * FROM import_jobs WHERE job_id=?", (job_id,)).fetchone()
         if not row:
             raise HTTPException(404, "job not found")

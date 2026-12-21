@@ -23,7 +23,7 @@ public:
 
     void get(const std::string& path, Done done) { ask("GET", path, nullptr, std::move(done)); }
     void ask(const std::string& method, const std::string& path, nlohmann::json body, Done done);
-    void upload(const juce::File& f, const std::string& song_id, Done done);
+    void upload(const juce::File& f, const std::string& song_id, Done done, const std::string& to = "/songs/import");
 
     static std::filesystem::path data();  // the folder the library is in
     static bool elsewhere();              // the library is on a server of the user's
