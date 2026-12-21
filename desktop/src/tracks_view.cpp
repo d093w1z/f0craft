@@ -334,69 +334,11 @@ struct TracksView::Live : juce::Component {
     }
 };
 
-// --- a part's notes, below the lanes; read only for now ---
-
-struct TracksView::Roll : juce::Component {
-    explicit Roll(TracksView& x) : v(x), close("Close", [this] { v.open(nullptr); }) {
-        setBufferedToImage(true), setOpaque(true), addAndMakeVisible(close);
-        setTitle("Notes of the part"), setDescription("Read only");
-    }
-    TracksView& v;
-    Button close;
-    void resized() override { close.setBounds(10, getHeight() - 36, close.wanted_width(), 26); }
-    void paint(juce::Graphics& g) override {
-        const int w = getWidth(), h = getHeight(), keys = 34;
-        g.fillAll(colour(Token::lane));
-        if (!v.opened || !v.edit()) return;
-        const auto& notes = v.opened->getSequence().getNotes();
-        int lo = 60, hi = 72;
-        if (!notes.isEmpty()) {
-            lo = 127, hi = 0;
-            for (auto* n : notes) lo = std::min(lo, n->getNoteNumber()), hi = std::max(hi, n->getNoteNumber());
-        }
-        lo -= 2, hi += 2;
-        const float top = 2, row = std::max(2.0f, (float(h) - top) / float(hi - lo + 1));
-        const auto Y = [&](int p) { return top + float(hi - p) * row; };
-        const auto& L = v.lanes;
-        const double t0 = L.line.T(kHead), t1 = L.line.T(w);
-        const auto* track = v.opened->getTrack();
-        const auto col = track ? colour_of(*track) : colour(Token::text);
-        {
-            juce::Graphics::ScopedSaveState save(g);
-            g.reduceClipRegion(kHead, 0, w - kHead, h);
-            for (int p = lo; p <= hi; ++p) if (black_key(p)) g.setColour(colour(Token::row_black)), g.fillRect(float(kHead), Y(p), float(w - kHead), row);
-            draw_grid(g, L.line, w, 0, float(h));
-            const auto& ts = v.edit()->tempoSequence;
-            const auto start = v.opened->getContentStartBeat();
-            g.setColour(col);
-            for (auto* n : notes) {
-                const double a = ts.toTime(start + te::BeatDuration::fromBeats(n->getStartBeat().inBeats())).inSeconds();
-                const double b = ts.toTime(start + te::BeatDuration::fromBeats(n->getStartBeat().inBeats() + n->getLengthBeats().inBeats())).inSeconds();
-                if (a > t1 || b < t0) continue;
-                const float x = L.line.X(a), ww = std::max(3.0f, L.line.X(b) - x - 1);
-                g.fillRoundedRectangle(x, Y(n->getNoteNumber()) + .5f, ww, std::max(1.0f, row - 1), std::min(2.0f, ww / 2));
-            }
-        }
-        g.setColour(colour(Token::raised)), g.fillRect(0, 0, kHead, h);
-        for (int p = lo; p <= hi; ++p) {
-            const bool black = black_key(p);
-            g.setColour(colour(black ? Token::key_black : Token::key_white)), g.fillRect(float(kHead - keys), Y(p), float(keys), row - (black ? 0 : 1));
-        }
-        g.setColour(col), g.fillRect(0, 0, 5, h);
-        g.setColour(colour(Token::text)), g.setFont(font(1, true));
-        g.drawText(v.opened->getName(), juce::Rectangle<int>(14, 8, kHead - keys - 20, 20), juce::Justification::centredLeft, true);
-        g.setColour(colour(Token::muted)), g.setFont(font(11 / kRem));
-        g.drawText("Read only", juce::Rectangle<int>(14, 28, kHead - keys - 20, 16), juce::Justification::centredLeft, true);
-        g.setColour(colour(Token::border)), g.fillRect(0, 0, w, 1), g.fillRect(kHead - 1, 0, 1, h);
-    }
-    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override { v.wheel(e, w); }
-};
-
 // --- the whole ---
 
-TracksView::TracksView(Model& x) : m(x), still(std::make_unique<Still>(*this)), live(std::make_unique<Live>(*this)), roll(std::make_unique<Roll>(*this)) {
+TracksView::TracksView(Model& x) : m(x), still(std::make_unique<Still>(*this)), live(std::make_unique<Live>(*this)) {
     follow_back = std::make_unique<Button>("Follow is off: back to the playhead", [this] { follow_on(true); });
-    addAndMakeVisible(*still), addChildComponent(*roll), addAndMakeVisible(header_box), addAndMakeVisible(*live), addAndMakeVisible(bar_x), addAndMakeVisible(bar_y), addChildComponent(*follow_back);
+    addAndMakeVisible(*still), addAndMakeVisible(header_box), addAndMakeVisible(*live), addAndMakeVisible(bar_x), addAndMakeVisible(bar_y), addChildComponent(*follow_back);
     for (auto* b : {&bar_x, &bar_y}) b->addListener(this), b->setAutoHide(false);
 }
 TracksView::~TracksView() { use(nullptr); }
@@ -406,7 +348,8 @@ void TracksView::changed(int) {
 }
 void TracksView::use(const Project* p) {
     if (shown) shown->edit->state.removeListener(this);
-    headers.clear(), lanes.tracks.clear(), lanes.picked.clear(), thumbs.clear(), opened = nullptr, roll->setVisible(false);
+    headers.clear(), lanes.tracks.clear(), lanes.picked.clear(), thumbs.clear();
+    if (opened) open(nullptr);
     shown = p, fresh = true, lanes.line.scroll_x = lanes.scroll_y = 0, loop_drawn = {-1, -1};
     if (p) p->edit->state.addListener(this);
     refresh(), resized();
@@ -417,7 +360,7 @@ void TracksView::valueTreePropertyChanged(juce::ValueTree& t, const juce::Identi
 void TracksView::refresh() {
     const auto now = shown ? Lanes::of(*shown) : std::vector<te::AudioTrack*>{};
     if (shown) lanes.tempo_of(*shown->edit);
-    if (opened && !opened->state.getParent().isValid()) opened = nullptr, roll->setVisible(false), resized();
+    if (opened && !opened->state.getParent().isValid()) open(nullptr);
     std::erase_if(lanes.picked, [](const te::Clip::Ptr& c) { return !c->state.getParent().isValid(); });
     if (now != lanes.tracks) {
         lanes.tracks = now, headers.clear();
@@ -535,7 +478,7 @@ void TracksView::import_dialog() {
         if (!names.isEmpty()) bring(names, std::nullopt);
     });
 }
-void TracksView::again() { still->repaint(), roll->repaint(); }
+void TracksView::again() { still->repaint(); }
 
 void TracksView::frame() {
     if (!shown || !isShowing()) return;
@@ -559,15 +502,13 @@ double TracksView::end() const {
 void TracksView::resized() {
     auto r = getLocalBounds();
     if (r.isEmpty()) return;
-    roll->setVisible(opened != nullptr);
-    if (opened) roll->setBounds(r.removeFromBottom(std::clamp(r.getHeight() * 2 / 5, 120, 360)));
     const bool need_x = kHead + end() * lanes.line.pps > r.getWidth(), need_y = kRuler + lanes.height() > r.getHeight() - (need_x ? 10 : 0);
     bar_x.setVisible(need_x), bar_y.setVisible(need_y);
     still->setBounds(r.withTrimmedBottom(need_x ? 10 : 0).withTrimmedRight(need_y ? 10 : 0));
     const auto s = still->getBounds();
     bar_x.setBounds(s.getX() + kHead, s.getBottom(), s.getWidth() - kHead, 10), bar_y.setBounds(s.getRight(), s.getY(), 10, s.getHeight());
     header_box.setBounds(s.getX(), s.getY() + kRuler, kHead, std::max(0, s.getHeight() - kRuler));
-    live->setBounds(opened ? s.getUnion(roll->getBounds()).withWidth(s.getWidth()) : s);
+    live->setBounds(s);
     follow_back->setBounds(s.getRight() - follow_back->wanted_width() - 14, s.getBottom() - 40, follow_back->wanted_width(), 26);
     if (fresh && shown && view_w() > kHead + 8) fresh = false, lanes.line.pps = Timeline::clamp_pps((view_w() - kHead - 8) / end());
     scroll_to(lanes.line.scroll_x, lanes.scroll_y, false);
@@ -603,7 +544,7 @@ void TracksView::wheel(const juce::MouseEvent& e, const juce::MouseWheelDetails&
 void TracksView::follow_on(bool on) { follow = on, follow_back->setVisible(!on); }
 void TracksView::open(te::MidiClip* c) {
     opened = c;
-    resized(), roll->repaint();
+    if (on_open) on_open();
 }
 
 }  // namespace f0craft::desk

@@ -371,7 +371,9 @@ struct Drill : juce::Component {
 
 StudioView::StudioView(Model& x) : arrangement(x), tracks(x), m(x), transport(std::make_unique<Transport>(x)), drill(std::make_unique<Drill>(x)) {
     for (auto* c : std::initializer_list<juce::Component*>{transport.get(), &banner, drill.get(), &songs_scroll, &arrangement, &tracks, &page_scroll, &tabs, &dock_scroll}) addAndMakeVisible(c);
-    head = &songs.make<Row>(8, false);
+    tracks.on_open = [this] { arrangement.use_clip(tracks.open_clip()), resized(); };
+    arrangement.on_close = [this] { tracks.open(nullptr); };
+    head =&songs.make<Row>(8, false);
     find = &songs.make<Field>("Find a song", "", std::function<void(const std::string&)>{}, "Find a song");
     find->onTextChange = [this] { m.find = find->value(), make_songs(), songs_scroll.fit(); };
     list = &songs.make<Column>(1), facts = &songs.make<Column>(12);
@@ -420,8 +422,8 @@ void StudioView::resized() {
 
     browser_w = m.browser_open ? 250 : 44;
     songs_scroll.setBounds(r.removeFromLeft(browser_w).withTrimmedRight(1)), songs_scroll.fit();
-    const bool arranging = !imp && m.own() && m.project(), studying = !arranging && !imp && m.song() && m.part;
-    arrangement.setVisible(studying), tracks.setVisible(arranging), page_scroll.setVisible(!studying && !arranging);
+    const bool arranging = !imp && m.own() && m.project(), on_clip = arranging && tracks.open_clip(), studying = on_clip || (!arranging && !imp && m.song() && m.part);
+    arrangement.setVisible(studying), tracks.setVisible(arranging && !on_clip), page_scroll.setVisible(!studying && !arranging);
     arrangement.setBounds(r), tracks.setBounds(r);
     const int pw = std::min(560, r.getWidth() * 9 / 10), ph = std::min(page.height_for(pw), r.getHeight() - 48);
     page_scroll.setBounds(imp ? r.withTrimmedTop(48).withSizeKeepingCentre(pw + 10, r.getHeight() - 48) : r.withSizeKeepingCentre(pw + 10, std::max(40, ph + 4))), page_scroll.fit();

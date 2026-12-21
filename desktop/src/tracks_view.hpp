@@ -97,17 +97,19 @@ public:
     bool isInterestedInFileDrag(const juce::StringArray&) override { return shown != nullptr; }
     void filesDropped(const juce::StringArray& files, int x, int y) override { bring(files, juce::Point<int>(x, y)); }
 
+    // A MIDI clip to edit in the piano roll; null closes it.
+    void open(te::MidiClip* c);
+    te::MidiClip* open_clip() const { return opened.get(); }
+    std::function<void()> on_open;
     double paint_ms = 0, worst_ms = 0;  // of the still picture
     int paints = 0;
 
 private:
     struct Still;
     struct Live;
-    struct Roll;
     struct Header;
     friend struct Still;
     friend struct Live;
-    friend struct Roll;
     friend struct Header;
 
     void use(const Project* p);
@@ -121,7 +123,6 @@ private:
     void wheel(const juce::MouseEvent& e, const juce::MouseWheelDetails& w);
     void scroll_to(double x, double y, bool by_hand);
     void follow_on(bool on);
-    void open(te::MidiClip* c);  // its notes below; null closes them
     int view_w() const;
     int lanes_h() const;  // of what shows the lanes, the ruler too
     double end() const;
@@ -141,7 +142,6 @@ private:
     std::pair<double, double> loop_drawn{-1, -1};
     std::unique_ptr<Still> still;
     std::unique_ptr<Live> live;
-    std::unique_ptr<Roll> roll;
     juce::Component header_box;
     std::vector<std::unique_ptr<Header>> headers;
     juce::ScrollBar bar_x{false}, bar_y{true};

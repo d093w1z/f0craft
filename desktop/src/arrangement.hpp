@@ -4,6 +4,7 @@
 
 #include "kit.hpp"
 #include "model.hpp"
+#include "sheet.hpp"
 #include "timeline.hpp"
 
 namespace f0craft::desk {
@@ -25,13 +26,14 @@ public:
     void act(juce::CommandID);
     void resized() override;
     void paint(juce::Graphics& g) override;
+    // The roll on a MIDI clip of the open project instead of the library's part; null: back to the part.
+    void use_clip(te::MidiClip* c);
+    std::function<void()> on_close;  // back to the tracks
 
     double paint_ms = 0, worst_ms = 0;  // of the roll, for --check
     int paints = 0;
 
 private:
-    struct Draft { Notes notes; std::vector<umds::Chord> chords; std::vector<umds::Section> sections; };
-    struct Step { std::shared_ptr<const Draft> d; std::string what; };  // the draft before a change, and what the change was
     enum Kind { none, note, chord, section };
     struct Roll;
     struct Live;
@@ -40,7 +42,7 @@ private:
 
     // --- the draft and its history ---
     void use_part();
-    void change(Draft next, const std::string& what, std::shared_ptr<const Draft> before = nullptr);
+    void change(Draft next, const std::string& what);
     void back(int k);
     void forward(int k);
     void edited();  // the draft or the selection changed
@@ -51,8 +53,8 @@ private:
     void save();
     void keep_draft();
     juce::File kept_file() const;
-    bool locked() const { return m.drill || !m.edit; }
-    bool dirty() const { return !undo.empty() && !m.drill; }
+    bool locked() const { return !clip && (m.drill || !m.edit); }
+    bool dirty() const { return !clip && sheet && sheet->can_undo() && !m.drill; }
 
     // --- geometry ---
     void measure();
@@ -87,9 +89,11 @@ private:
 
     Model& m;
     std::shared_ptr<const Part> part;
-    std::shared_ptr<const Draft> draft;
-    Notes sure;  // the draft without the hidden notes
-    std::vector<Step> undo, redo;
+    te::MidiClip::Ptr clip;
+    std::unique_ptr<Sheet> sheet;
+    std::shared_ptr<const Draft> draft;  // the sheet's, or a drag's on its way
+    Notes sure;   // the draft without the hidden notes
+    Notes faint;  // the notes of the clip's track out of the clip
     Kind sel_kind = none;
     std::string sel_id, status;
     std::vector<std::string> picked;

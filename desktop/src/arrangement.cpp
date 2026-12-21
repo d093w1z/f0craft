@@ -209,7 +209,7 @@ struct Arrangement::Roll : juce::Component {
         const auto lead = std::find_if(drag.origs.begin(), drag.origs.end(), [&](const auto& o) { return o->note_id == drag.id; });
         if (now && lead != drag.origs.end() && (now->start_sec != (*lead)->start_sec || now->pitch_midi != (*lead)->pitch_midi || now->duration_sec != (*lead)->duration_sec)) {
             auto next = *a.draft;
-            a.change(std::move(next), drag.what, drag.before);
+            a.change(std::move(next), drag.what);
         } else {  // a plain click: the notes as they were, unmoved copies dropped, one note selected
             a.draft = drag.before, a.choose({drag.clicked}), a.edited();
         }
@@ -299,13 +299,15 @@ struct Arrangement::Roll : juce::Component {
             if (s) c.push_back({"Loop “" + s->label + "”", "", [this, s] { a.m.set_loop({s->start_sec, s->end_sec}); }, m.playing});
             if (m.loop.to > 0) c.push_back({"Clear the loop", "", [this] { a.m.set_loop({}); }, m.playing});
             c.push_back({});
+        }
+        if (!m.drill && !a.clip) {  // of the library's part
             if (s) c.push_back({"Export “" + s->label + "” as MIDI", "", [this, s] { a.m.export_midi("The stretch", a.m.track_id, s->start_sec, s->end_sec); }, a.dirty()});
             c.push_back({m.loop.to > 0 ? std::string("Export the loop as MIDI") + (a.dirty() ? " (save first)" : "") : "Export as MIDI: drag on the ruler first", "",
                          [this] { a.m.export_midi("The stretch", a.m.track_id, a.m.loop.from, a.m.loop.to); }, m.loop.to <= 0 || a.dirty()});
             c.push_back({});
         }
         c.push_back({"Fit the whole song", "Z", [this] { a.fit(); }});
-        if (!m.drill) c.push_back({a.locked() ? "Edit this part" : "Back to practising", "E", [this] { a.m.set_edit(!a.m.edit); }, m.playing});
+        if (!m.drill && !a.clip) c.push_back({a.locked() ? "Edit this part" : "Back to practising", "E", [this] { a.m.set_edit(!a.m.edit); }, m.playing});
         open_menu(c);
     }
     void twice(const std::set<std::string>& ids, const std::string& what) {  // right behind themselves, on the grid
@@ -357,6 +359,14 @@ struct Arrangement::Roll : juce::Component {
             }
             grid(g, float(a.top_h), float(h));
             std::unordered_map<int, std::string> names;
+            g.setColour(note_colour.withMultipliedAlpha(.15f));
+            for (const auto& np : a.faint) {  // the track's other clips
+                const auto& n = *np;
+                if (n.start_sec > t1) break;
+                if (!seen(n.start_sec, n.start_sec + n.duration_sec)) continue;
+                const float ww = std::max(4.0f, float(n.duration_sec * a.pps) - 1);
+                g.fillRoundedRectangle(a.X(n.start_sec), a.Y(n.pitch_midi) + 1, ww, R - 2, std::min(3.0f, ww / 2));
+            }
             for (const auto& np : a.locked() ? a.sure : a.draft->notes) {
                 const auto& n = *np;
                 if (n.start_sec > t1 && !drag.on) break;
@@ -625,14 +635,14 @@ std::string sign(const Part& p) {  // what the part is, as saved
 }  // namespace
 
 void Arrangement::use_part() {
-    if (part == m.part) return;
+    if (!clip && part == m.part) return;
     keep_draft();
-    const bool other = !part || !m.part || part->id != m.part->id || draft_song != m.song_id;
-    part = m.part, draft_song = m.song_id, undo.clear(), redo.clear(), picked.clear(), sel_kind = none, sel_id.clear();
+    const bool other = clip || !part || !m.part || part->id != m.part->id || draft_song != m.song_id;
+    clip = nullptr, faint.clear();
+    part = m.part, draft_song = m.song_id, picked.clear(), sel_kind = none, sel_id.clear();
     if (other) trail = {}, status.clear(), fresh = true;
-    if (!part) return draft = nullptr, sure.clear(), resized();
-    auto d = std::make_shared<Draft>(Draft{part->notes, part->chords, part->sections});
-    draft = d, draft_file = kept_file();
+    if (!part) return sheet = nullptr, draft = nullptr, sure.clear(), resized();
+    sheet = part_sheet(Draft{part->notes, part->chords, part->sections}), draft_file = kept_file();
     if (!m.drill && draft_file.existsAsFile()) {  // edits made before and not saved
         const auto j = json::parse(draft_file.loadFileAsString().toStdString(), nullptr, false);
         if (text(j, "base") == sign(*part)) {
@@ -640,10 +650,11 @@ void Arrangement::use_part() {
                 Draft kept;
                 for (const auto& n : j["notes"]) kept.notes.push_back(std::make_shared<umds::Note>(n.get<umds::Note>()));
                 kept.chords = j["chords"].get<std::vector<umds::Chord>>(), kept.sections = j["sections"].get<std::vector<umds::Section>>();
-                undo.push_back({draft, kKept}), draft = std::make_shared<Draft>(std::move(kept));
+                sheet->change(std::move(kept), kKept);
             } catch (const std::exception&) {}  // of another version: the part as it is saved
         }
     }
+    draft = sheet->now();
     least_top = 0, can_hide = false;
     for (const auto& n : part->notes) if (!mine(n->source)) least_top = std::max(least_top, n->confidence), can_hide |= n->confidence < .99;
     can_hide &= !m.drill;
@@ -653,9 +664,26 @@ void Arrangement::use_part() {
         scroll_to(0, 0, false), keep_rows(0);
     }
 }
+void Arrangement::use_clip(te::MidiClip* c) {
+    if (c == clip.get()) return;
+    if (!c) return use_part();
+    keep_draft();
+    const auto* p = m.project();
+    clip = c, sheet = clip_sheet(*c, p ? p->bpm : 120), draft_file = juce::File(), draft_song.clear();
+    auto about = std::make_shared<Part>();  // what the roll says of its part
+    const auto said = [&](const char* k) { return c->state[juce::Identifier(k)].toString().toStdString(); };
+    about->id = c->getName().toStdString(), about->instrument = c->getTrack() ? c->getTrack()->getName().toStdString() : about->id;
+    about->role = said("f0_role"), about->provenance = said("f0_provenance"), about->algorithm = said("f0_algorithm");
+    draft = sheet->now(), about->notes = draft->notes, part = about;
+    picked.clear(), sel_kind = none, sel_id.clear(), trail = {}, status.clear(), fresh = true;
+    least_top = 0, can_hide = false;
+    for (const auto& n : draft->notes) if (!mine(n->source)) least_top = std::max(least_top, n->confidence), can_hide |= n->confidence < .99;
+    edited();
+    resized(), scroll_to(0, 0, false), keep_rows(0);
+}
 void Arrangement::keep_draft() {
     if (!draft || m.drill || !part || part->role == "drill" || draft_file == juce::File()) return;
-    if (undo.empty()) { draft_file.deleteFile(); return; }
+    if (!sheet->can_undo()) { draft_file.deleteFile(); return; }
     json notes = json::array();
     for (const auto& n : draft->notes) notes.push_back(*n);
     draft_file.getParentDirectory().createDirectory();
@@ -663,25 +691,18 @@ void Arrangement::keep_draft() {
 }
 
 void Arrangement::edited() {
+    if (clip) faint = sheet->others();
     sure = surer(draft->notes, m.hide);
     make_toolbar(), make_inspector(), resized(), roll_again();
     juce::Timer::callAfterDelay(400, [self = SafePointer<Arrangement>(this), n = ++keeping] { if (self && self->keeping == n) self->keep_draft(); });  // after a pause, not on every step
 }
-void Arrangement::change(Draft next, const std::string& what, std::shared_ptr<const Draft> before) {
-    std::stable_sort(next.notes.begin(), next.notes.end(), [](const auto& a, const auto& b) { return a->start_sec < b->start_sec; });
-    undo.push_back({before ? before : draft, what});
-    if (undo.size() > 100) undo.erase(undo.begin());
-    redo.clear(), status.clear(), draft = std::make_shared<Draft>(std::move(next));
+void Arrangement::change(Draft next, const std::string& what) {
+    sheet->change(std::move(next), what);
+    status.clear(), draft = sheet->now();
     edited();
 }
-void Arrangement::back(int k) {
-    for (; k > 0 && !undo.empty(); --k) { auto s = undo.back(); undo.pop_back(), redo.push_back({draft, s.what}), draft = s.d; }
-    edited();
-}
-void Arrangement::forward(int k) {
-    for (; k > 0 && !redo.empty(); --k) { auto s = redo.back(); redo.pop_back(), undo.push_back({draft, s.what}), draft = s.d; }
-    edited();
-}
+void Arrangement::back(int k) { sheet->back(k), draft = sheet->now(), edited(); }
+void Arrangement::forward(int k) { sheet->forward(k), draft = sheet->now(), edited(); }
 void Arrangement::edit_notes(const std::set<std::string>& ids, const std::string& what, const std::function<void(umds::Note&)>& how) {
     auto next = *draft;
     for (auto& p : next.notes) {
@@ -714,15 +735,16 @@ void Arrangement::save() {
     status = "Saving…", make_inspector();
     m.save_part(draft->notes, draft->chords, draft->sections, [self = SafePointer<Arrangement>(this)](const Api::Answer& a) {
         if (!self) return;
-        if (a.ok()) self->undo.clear(), self->redo.clear(), self->status = "Saved. This part is now marked as checked by you.", self->draft_file.deleteFile();
+        if (a.ok()) self->sheet = part_sheet(*self->draft), self->status = "Saved. This part is now marked as checked by you.", self->draft_file.deleteFile();
         else self->status = "Not saved: " + a.error, self->m.toast(self->status);
         self->make_toolbar(), self->make_inspector();
     });
 }
 
 void Arrangement::changed(int what) {
-    if (part != m.part) use_part();
+    if (!clip && part != m.part) use_part();
     if (!draft) return;
+    if (clip && !roll->drag.on && sheet->now() != draft) draft = sheet->now(), edited();  // the project's undo, or the clip moved
     if (what & (Model::kPart | Model::kTransport)) {
         if (locked() && (sel_kind != none || !picked.empty())) picked.clear(), sel_kind = none, sel_id.clear();
         sure = surer(draft->notes, m.hide), make_toolbar(), make_inspector(), resized(), roll_again();
@@ -749,7 +771,7 @@ void Arrangement::measure() {
     for (const auto& n : locked() ? sure : draft->notes) lo = std::min(lo, n->pitch_midi), hi = std::max(hi, n->pitch_midi);
     if (lo > hi) lo = 60, hi = 72;
     lo -= 3, hi = std::max(lo + 18, hi + 3);
-    lanes = !m.drill, wave_h = !m.drill && !m.peaks.peaks.empty() ? kWave : 0;
+    lanes = !m.drill && !clip, wave_h = !m.drill && !m.peaks.peaks.empty() ? kWave : 0;
     sec_top = kRuler + wave_h, chord_top = sec_top + (lanes ? kSections : 0), top_h = chord_top + (lanes ? kChords : 0);
     tab_h = m.kind == "harmonica" ? 30 : m.kind == "guitar" ? 74 : 0;
     row = std::clamp((view_h() - top_h - tab_h) / (hi - lo + 1), 14, 24);  // bigger when there is room, to be read from an instrument
@@ -883,7 +905,7 @@ std::vector<Command> Arrangement::commands() {
     if (!draft) return {};
     std::vector<Command> c = {
         {follow ? "Stop following the playhead" : "Follow the playhead", "", [this] { follow_on(!follow); }},
-        {"Discard changes", "", [this] { discard(); }, locked() || undo.empty()},
+        {"Discard changes", "", [this] { discard(); }, locked() || clip || !sheet->can_undo()},
     };
     for (const char* s : kSnaps) c.push_back({std::string("Snap: ") + s, "", [this, s] { snap_name = s, set_snap(), make_toolbar(), resized(); }, locked() || snap_name == s});
     return c;
@@ -892,16 +914,19 @@ bool Arrangement::can(juce::CommandID id) const {
     if (!draft) return false;
     switch (id) {
         case cmd::fit: case cmd::zoom_in: case cmd::zoom_out: case cmd::clear: return true;
-        case cmd::undo: case cmd::save: return !locked() && !undo.empty();
-        case cmd::redo: return !locked() && !redo.empty();
+        case cmd::undo: return !locked() && sheet->can_undo();
+        case cmd::save: return !locked() && !clip && sheet->can_undo();
+        case cmd::redo: return !locked() && sheet->can_redo();
         case cmd::select_all: return !locked();
         case cmd::remove: return !locked() && sel_kind != none;
         default: return false;
     }
 }
 std::string Arrangement::name(juce::CommandID id) const {
-    if (id == cmd::undo) return "Undo" + (undo.empty() ? "" : ": " + undo.back().what);
-    if (id == cmd::redo) return "Redo" + (redo.empty() ? "" : ": " + redo.back().what);
+    if (id == cmd::undo || id == cmd::redo) {
+        const auto s = !sheet ? std::vector<std::string>{} : id == cmd::undo ? sheet->undo_steps() : sheet->redo_steps();
+        return (id == cmd::undo ? "Undo" : "Redo") + (s.empty() ? "" : ": " + s[0]);
+    }
     if (id == cmd::save) return "Save changes";
     return {};
 }
@@ -920,7 +945,7 @@ void Arrangement::act(juce::CommandID id) {
         default: return;
     }
 }
-void Arrangement::discard() { draft = std::make_shared<Draft>(Draft{part->notes, part->chords, part->sections}), undo.clear(), redo.clear(), picked.clear(), sel_kind = none, sel_id.clear(), edited(); }
+void Arrangement::discard() { sheet = part_sheet(Draft{part->notes, part->chords, part->sections}), draft = sheet->now(), picked.clear(), sel_kind = none, sel_id.clear(), edited(); }
 
 // --- the tools above ---
 void Arrangement::make_toolbar() {
@@ -930,7 +955,11 @@ void Arrangement::make_toolbar() {
         auto& t = toolbar;
         const bool still = locked(), checked = part->provenance == "human_verified";
         if (m.drill) t.make<Button>("‹ Back to the song", [this] { m.practise({}); }).enabled(!m.playing);
-        else {
+        else if (clip) {
+            t.make<Button>("‹ Back to tracks", [this] { if (on_close) on_close(); });
+            t.make<Swatch>(part_colour(part_swatch(part->instrument, part->id)));
+            t.make<Text>(part->id);
+        } else {
             auto pick_part = std::make_unique<Row>(8, false);
             pick_part->make<Text>("Part", Token::muted);
             pick_part->make<Swatch>(part_colour(part_swatch(part->instrument, part->id)));
@@ -980,11 +1009,12 @@ void Arrangement::make_toolbar() {
                 .tip(m.kind == "harmonica" ? "Holes on the notes instead of their names: − is draw, each ' a half-step bend" : "String:fret on the notes instead of their names");
         if (!still) {
             std::vector<std::unique_ptr<Button>> h;
-            h.push_back(std::make_unique<Button>("Undo", [this] { back(1); })), h.back()->enabled(!undo.empty()).tip(with_keys("Undo", cmd::undo));
-            h.push_back(std::make_unique<Button>("Redo", [this] { forward(1); })), h.back()->enabled(!redo.empty()).tip(with_keys("Redo", cmd::redo));
+            const bool undo = sheet->can_undo();
+            h.push_back(std::make_unique<Button>("Undo", [this] { back(1); })), h.back()->enabled(undo).tip(with_keys("Undo", cmd::undo));
+            h.push_back(std::make_unique<Button>("Redo", [this] { forward(1); })), h.back()->enabled(sheet->can_redo()).tip(with_keys("Redo", cmd::redo));
             t.add(group(std::move(h)));
-            t.make<Button>(!undo.empty() ? "Save changes" : checked ? "Checked" : "Mark as checked", [this] { save(); }, Button::primary_small).enabled(!undo.empty() || !checked)
-                .tip(!undo.empty() ? with_keys("Not saved yet, but kept on this computer", cmd::save) : checked ? "You have checked or corrected this part" : "Say that the notes are right as they are");
+            if (!clip) t.make<Button>(undo ? "Save changes" : checked ? "Checked" : "Mark as checked", [this] { save(); }, Button::primary_small).enabled(undo || !checked)
+                .tip(undo ? with_keys("Not saved yet, but kept on this computer", cmd::save) : checked ? "You have checked or corrected this part" : "Say that the notes are right as they are");
         }
     });
 }
@@ -1074,13 +1104,13 @@ void Arrangement::make_inspector() {
             auto& keys = c.make<Column>(6);
             for (const char* s : {"[Space] play or stop", "Drag the ruler to loop a stretch", "Double-click a lane to add", "[←] [→] [↑] [↓] nudge, [Shift] for an octave", "[Del] remove, [Ctrl] + [Z] undo", "[Shift] click or drag a box to select, [Alt] drag to copy", "[Z] fit the song, [Ctrl] wheel zoom"})
                 keys.add(keyed(s));
-            if (!undo.empty() || !redo.empty()) {
+            if (const auto us = sheet->undo_steps(), rs = sheet->redo_steps(); !us.empty() || !rs.empty()) {  // the nearest first
                 c.make<Rule>(), c.make<Text>("History", Token::text, 1.08f, true);
                 auto& h = c.make<Column>(2);
                 const auto step = [&](const std::string& what, bool on, bool undone, std::function<void()> f) { auto& b = h.make<Button>(what, std::move(f), Button::plain); b.left = b.grow = true, b.ink = undone ? Token::muted : Token::text, b.keys = on ? "now" : ""; };
-                step("As saved", undo.empty(), false, [this] { back(int(undo.size())); });
-                for (std::size_t i = undo.size() > 12 ? undo.size() - 12 : 0; i < undo.size(); ++i) step(undo[i].what, i + 1 == undo.size(), false, [this, k = int(undo.size() - 1 - i)] { back(k); });
-                for (std::size_t i = 0; i < std::min<std::size_t>(8, redo.size()); ++i) step(redo[redo.size() - 1 - i].what, false, true, [this, k = int(i) + 1] { forward(k); });
+                step(clip ? "As opened" : "As saved", us.empty(), false, [this, k = int(us.size())] { back(k); });
+                for (int i = std::min(12, int(us.size())) - 1; i >= 0; --i) step(us[std::size_t(i)], i == 0, false, [this, i] { back(i); });
+                for (int i = 0; i < std::min(8, int(rs.size())); ++i) step(rs[std::size_t(i)], false, true, [this, i] { forward(i + 1); });
             }
         }
         if (sel_kind != none) c.make<Button>("Remove", [this] { remove_selected(); }, Button::danger);
