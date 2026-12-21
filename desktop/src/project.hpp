@@ -76,6 +76,8 @@ public:
     void set_arm(te::AudioTrack& t, bool on);
     void set_volume(te::AudioTrack& t, float db);
     void set_pan(te::AudioTrack& t, float pan);  // -1 left, 1 right
+    void set_master_volume(float db);
+    void set_master_pan(float pan);
     // Clips. Each call is one undo step; from drag_begin to drag_end all are one. Times in the edit's
     // seconds, to the millisecond.
     void drag_begin(const juce::String& what);

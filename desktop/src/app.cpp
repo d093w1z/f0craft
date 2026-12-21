@@ -198,7 +198,7 @@ struct Main : juce::Component, juce::KeyListener {
         play_for = args.after("--play").getDoubleValue(), tracks_for = args.after("--tracks").getIntValue();
         if (args.has("--edit")) m.edit = true;
         if (args.has("--project")) m.project_from_song(args.after("--song").toStdString());
-        if (const auto d = args.after("--dock"); d.isNotEmpty()) m.dock = d == "coach" ? Model::coach : d == "progress" ? Model::progress_tab : Model::takes;
+        if (const auto d = args.after("--dock"); d.isNotEmpty()) m.dock = d == "coach" ? Model::coach : d == "progress" ? Model::progress_tab : d == "mixer" ? Model::mixer : Model::takes;
         auto v = args.after("--view");
         if (v.isEmpty()) v = m.prefs->getValue("view", "studio");
         show(v == "live" ? live : v == "setup" ? setup : studio);
@@ -334,6 +334,7 @@ struct Main : juce::Component, juce::KeyListener {
             case cmd::redo: return m.own() ? !m.playing && p && p->can_redo() : view == studio && studio_view.arrangement.can(id);
             case cmd::import: return view == studio && m.own();
             case cmd::export_song: return view == studio && m.own() && !m.playing;
+            case cmd::mixer: return view == studio && m.own();
             case cmd::play: case cmd::edit: return view == studio;
             case cmd::loop: return view == studio && !m.playing;
             case cmd::select_all: case cmd::remove: case cmd::clear: case cmd::split: case cmd::duplicate: case cmd::copy: case cmd::cut: case cmd::paste:
@@ -353,6 +354,10 @@ struct Main : juce::Component, juce::KeyListener {
             case cmd::redo: return m.own() ? m.redo_project() : studio_view.arrangement.act(id);
             case cmd::import: return studio_view.tracks.import_dialog();
             case cmd::export_song: return studio_view.tracks.export_dialog();
+            case cmd::mixer:
+                if (m.dock == Model::mixer && m.dock_open) m.dock_open = false;
+                else m.dock = Model::mixer, m.dock_open = true;
+                return m.changed(Model::kDock);
             case cmd::play: return m.toggle();
             case cmd::loop: return m.repeat = !m.repeat, m.changed(Model::kTransport);
             case cmd::edit: return m.set_edit(!m.edit);

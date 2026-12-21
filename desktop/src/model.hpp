@@ -149,7 +149,7 @@ public:
     std::optional<json> drill;  // loaded in the Studio in place of the part
     json progress;
     double difficulty = 2;
-    enum Dock { takes, coach, progress_tab } dock = takes;
+    enum Dock { takes, coach, progress_tab, mixer } dock = takes;
     bool dock_open = true, browser_open = true;
     const json* row() const;  // the take selected
     const Marks* marks() const { return marks_.empty() ? nullptr : &marks_; }

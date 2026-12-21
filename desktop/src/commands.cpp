@@ -49,6 +49,7 @@ const std::vector<Action>& actions() {
         {cmd::snap, "Snap to the grid", {K('n')}},
         {cmd::rename, "Rename", {K(K::F2Key)}},
         {cmd::export_song, "Export", {K('e', ctrl | shift, 0)}},
+        {cmd::mixer, "Show the mixer", {K(K::F9Key)}},
     };
     return all;
 }
@@ -59,7 +60,7 @@ std::string menu_of(juce::CommandID id) {
         case cmd::undo: case cmd::redo: case cmd::select_all: case cmd::remove: case cmd::clear: case cmd::split: case cmd::duplicate: case cmd::copy: case cmd::cut:
         case cmd::paste: case cmd::quantize: case cmd::legato: case cmd::nudge: case cmd::octave: case cmd::rename: return "Edit";
         case cmd::add_track: case cmd::duplicate_track: case cmd::remove_track: case cmd::mute: case cmd::solo: case cmd::record_arm: return "Track";
-        case cmd::fit: case cmd::zoom_in: case cmd::zoom_out: case cmd::follow: case cmd::snap: return "View";
+        case cmd::fit: case cmd::zoom_in: case cmd::zoom_out: case cmd::follow: case cmd::snap: case cmd::mixer: return "View";
         case cmd::play: case cmd::loop: case cmd::edit: case cmd::live: case cmd::studio: case cmd::setup: return "Go";
         default: return "";
     }

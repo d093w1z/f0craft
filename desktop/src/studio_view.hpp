@@ -3,6 +3,7 @@
 #pragma once
 
 #include "arrangement.hpp"
+#include "mixer_view.hpp"
 #include "tracks_view.hpp"
 
 namespace f0craft::desk {
@@ -71,6 +72,8 @@ private:
     Scroll dock_scroll{dock};
     Sides* sides = nullptr;
     Column *coach = nullptr, *progress = nullptr;
+    MixerView* mixer = nullptr;
+    Project* mixer_shown = nullptr;
     bool dropping = false, table = false;
     int browser_w = 250;
 };

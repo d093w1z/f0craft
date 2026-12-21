@@ -378,7 +378,7 @@ StudioView::StudioView(Model& x) : arrangement(x), tracks(x), m(x), transport(st
     find->onTextChange = [this] { m.find = find->value(), make_songs(), songs_scroll.fit(); };
     list = &songs.make<Column>(1), facts = &songs.make<Column>(12);
     sides = &dock.make<Sides>(), sides->left = &sides->make<Column>(2), sides->right = &sides->make<Column>(12);
-    coach = &dock.make<Column>(12), progress = &dock.make<Column>(10);
+    coach = &dock.make<Column>(12), progress = &dock.make<Column>(10), mixer = &dock.make<MixerView>();
     changed(Model::kAll);
 }
 StudioView::~StudioView() = default;
@@ -387,7 +387,7 @@ const Import* StudioView::shown_import() const { for (const auto& i : m.imports)
 void StudioView::changed(int what) {
     using M = Model;
     arrangement.changed(what), tracks.changed(what);
-    if (what & (M::kTransport | M::kPart | M::kShell | M::kSongs)) transport->make(), make_banner();
+    if (auto* p = m.own() ? const_cast<Project*>(m.project()) : nullptr; p != mixer_shown) mixer_shown = p, mixer->use(p);    if (what & (M::kTransport | M::kPart | M::kShell | M::kSongs)) transport->make(), make_banner();
     if (what & (M::kSongs | M::kPart | M::kTransport)) make_songs();
     if (what & (M::kSongs | M::kPart | M::kTransport)) make_facts();
     if (what & (M::kSongs | M::kPart)) make_page();
@@ -396,6 +396,7 @@ void StudioView::changed(int what) {
 }
 void StudioView::frame() {
     transport->frame(), drill->frame(), arrangement.frame(), tracks.frame();
+    if (mixer->isShowing()) mixer->frame();
     if (const auto* i = shown_import(); i && isShowing() && i->error.empty()) {
         const auto now = std::to_string(int((juce::Time::getCurrentTime() - i->started).inSeconds())) + std::to_string(i->progress());
         if (now != page_shown) page_shown = now, make_page(), page_scroll.fit();
@@ -413,7 +414,7 @@ void StudioView::resized() {
 
     const auto* imp = shown_import();
     tabs.setVisible(!imp), dock_scroll.setVisible(!imp && m.dock_open);
-    sides->setVisible(m.dock == Model::takes), coach->setVisible(m.dock == Model::coach), progress->setVisible(m.dock == Model::progress_tab);
+    sides->setVisible(m.dock == Model::takes), coach->setVisible(m.dock == Model::coach), progress->setVisible(m.dock == Model::progress_tab), mixer->setVisible(m.dock == Model::mixer);
     if (dock_scroll.isVisible()) {
         const int most = getHeight() * (m.dock == Model::takes ? 30 : 50) / 100;
         dock_scroll.setBounds(r.removeFromBottom(std::min(most, dock.height_for(r.getWidth())))), dock_scroll.fit();
@@ -632,6 +633,7 @@ void StudioView::make_tabs() {
     tabs.refill([&] {
         const auto tab = [&](Model::Dock d, const std::string& name) { auto& b = tabs.make<Button>(name, [this, d] { m.dock = d, m.dock_open = true, m.changed(Model::kDock); }, Button::tab); b.lit(m.dock == d), b.id = std::to_string(d); };
         tab(Model::takes, "Takes" + (m.history.empty() ? "" : " (" + std::to_string(m.history.size()) + ")")), tab(Model::coach, "Coach"), tab(Model::progress_tab, "Progress");
+        if (m.own()) tab(Model::mixer, "Mixer");
         tabs.make<Space>();
         tabs.make<Button>(m.dock_open ? "Hide" : "Show", [this] { m.dock_open = !m.dock_open, m.changed(Model::kDock); }).id = "dock";
     });

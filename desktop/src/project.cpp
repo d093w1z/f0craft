@@ -177,6 +177,8 @@ void Project::ready() {
         keys->state.setProperty(kIs, "keys", nullptr);
         instrument(*keys, -6);
     }
+    if (!edit->getMasterPluginList().findFirstPluginOfType<te::LevelMeterPlugin>())  // the master's meter
+        edit->getMasterPluginList().insertPlugin(te::LevelMeterPlugin::create(), -1);
     edit->getUndoManager().clearUndoHistory();
     edit->getTransport().ensureContextAllocated();
     listen_to_keys();
@@ -361,6 +363,12 @@ void Project::set_volume(te::AudioTrack& t, float db) {
 }
 void Project::set_pan(te::AudioTrack& t, float pan) {
     if (auto* p = t.getVolumePlugin()) one_step(*edit, changed_volume_), p->setPan(pan);
+}
+void Project::set_master_volume(float db) {
+    if (auto p = edit->getMasterVolumePlugin()) one_step(*edit, changed_volume_), p->setVolumeDb(db);
+}
+void Project::set_master_pan(float pan) {
+    if (auto p = edit->getMasterVolumePlugin()) one_step(*edit, changed_volume_), p->setPan(pan);
 }
 
 // --- clips ---

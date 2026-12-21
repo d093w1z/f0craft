@@ -59,7 +59,7 @@ set_source_files_properties(${juce_SOURCE_DIR}/modules/juce_audio_devices/juce_a
 add_subdirectory(../engine-rt ${CMAKE_BINARY_DIR}/engine-rt EXCLUDE_FROM_ALL)
 juce_add_binary_data(f0craft_files SOURCES fonts/AtkinsonHyperlegible-Regular.ttf fonts/AtkinsonHyperlegible-Bold.ttf ../ui/public/demo.mid)
 add_executable(f0craft-desktop src/app.cpp src/live_view.cpp src/studio_view.cpp src/arrangement.cpp src/model.cpp src/kit.cpp src/theme.cpp src/music.cpp
-  src/engine.cpp src/ears.cpp src/sound_card.cpp src/api.cpp src/timeline.cpp src/tracks_view.cpp)
+  src/engine.cpp src/ears.cpp src/sound_card.cpp src/api.cpp src/timeline.cpp src/tracks_view.cpp src/mixer_view.cpp)
 target_link_libraries(f0craft-desktop PRIVATE f0craft_desk f0craft_session f0craft_files)
 target_compile_definitions(f0craft-desktop PRIVATE F0CRAFT_VERSION="${PROJECT_VERSION}" F0CRAFT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
   JUCE_APPLICATION_NAME_STRING="F0Craft" JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
@@ -151,3 +151,7 @@ add_executable(render_test tests/render_test.cpp)
 target_link_libraries(render_test PRIVATE f0craft_desk)
 target_compile_options(render_test PRIVATE -UNDEBUG)
 add_test(NAME render_test COMMAND render_test)
+add_executable(mixer_test tests/mixer_test.cpp)
+target_link_libraries(mixer_test PRIVATE f0craft_desk)
+target_compile_options(mixer_test PRIVATE -UNDEBUG)
+add_test(NAME mixer_test COMMAND mixer_test)
