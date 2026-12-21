@@ -10,7 +10,7 @@
 namespace f0craft::desk {
 
 namespace cmd {
-enum : juce::CommandID { palette = 1, new_project, save, undo, redo, import, live, studio, setup, play, loop, edit, fit, zoom_in, zoom_out, select_all, remove, clear, split, duplicate, copy, cut, paste, quantize, legato };
+enum : juce::CommandID { palette = 1, new_project, save, undo, redo, import, live, studio, setup, play, loop, edit, fit, zoom_in, zoom_out, select_all, remove, clear, split, duplicate, copy, cut, paste, quantize, legato, open, save_as, record_arm, add_track, duplicate_track, remove_track, mute, solo, nudge, octave, follow, snap, rename, export_song };
 }
 
 struct Action {
@@ -46,6 +46,8 @@ struct Actions : juce::ApplicationCommandTarget {
 
     static Actions* the;  // the window's
 };
+
+std::string menu_of(juce::CommandID);  // the menu an action is in: File, Edit, Track, View, Go
 
 std::string key_text(const juce::KeyPress&);
 std::string keys_of(juce::CommandID);                       // the window's, or the default

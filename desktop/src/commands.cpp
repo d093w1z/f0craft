@@ -35,8 +35,34 @@ const std::vector<Action>& actions() {
         {cmd::paste, "Paste at the playhead", {K('v', ctrl, 0)}},
         {cmd::quantize, "Quantize", {K('q')}},
         {cmd::legato, "Make legato", {K('g')}},
+        {cmd::open, "Open a project", {K('o', ctrl, 0)}},
+        {cmd::save_as, "Save as", {K('s', ctrl | shift, 0)}},
+        {cmd::record_arm, "Arm for recording", {K('r')}},
+        {cmd::add_track, "Add a track", {K('t', ctrl, 0)}},
+        {cmd::duplicate_track, "Duplicate the track", {K('d', ctrl | shift, 0)}},
+        {cmd::remove_track, "Remove the track", {K(K::deleteKey, ctrl | shift, 0)}},
+        {cmd::mute, "Mute the track", {K('m')}},
+        {cmd::solo, "Solo the track", {K('o')}},
+        {cmd::nudge, "Nudge the selection later", {K(K::rightKey, alt, 0)}},
+        {cmd::octave, "Move the selection an octave up", {K(K::upKey, alt, 0)}},
+        {cmd::follow, "Follow the playhead", {K('w')}},
+        {cmd::snap, "Snap to the grid", {K('n')}},
+        {cmd::rename, "Rename", {K(K::F2Key)}},
+        {cmd::export_song, "Export audio", {K('e', ctrl, 0)}},
     };
     return all;
+}
+
+std::string menu_of(juce::CommandID id) {
+    switch (id) {
+        case cmd::new_project: case cmd::open: case cmd::save: case cmd::save_as: case cmd::import: case cmd::export_song: return "File";
+        case cmd::undo: case cmd::redo: case cmd::select_all: case cmd::remove: case cmd::clear: case cmd::split: case cmd::duplicate: case cmd::copy: case cmd::cut:
+        case cmd::paste: case cmd::quantize: case cmd::legato: case cmd::nudge: case cmd::octave: case cmd::rename: return "Edit";
+        case cmd::add_track: case cmd::duplicate_track: case cmd::remove_track: case cmd::mute: case cmd::solo: case cmd::record_arm: return "Track";
+        case cmd::fit: case cmd::zoom_in: case cmd::zoom_out: case cmd::follow: case cmd::snap: return "View";
+        case cmd::play: case cmd::loop: case cmd::edit: case cmd::live: case cmd::studio: case cmd::setup: return "Go";
+        default: return "";
+    }
 }
 
 Actions* Actions::the = nullptr;
