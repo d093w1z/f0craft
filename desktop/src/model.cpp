@@ -1,6 +1,7 @@
 #include "model.hpp"
 
 #include "BinaryData.h"
+#include "plugins.hpp"
 #include "recorder.hpp"
 
 #include <algorithm>
@@ -80,6 +81,7 @@ Model::Model(const Options& o) : elsewhere_(Api::elsewhere()), library_(o.librar
     const std::weak_ptr<int> alive = alive_;
     const auto later = [this, alive](auto f) { juce::MessageManager::callAsync([alive, f] { if (!alive.expired()) f(); }); };
     te_ = std::make_unique<te::Engine>(std::make_unique<te::PropertyStorage>(o.silent ? "f0craft-desktop-test" : "f0craft-desktop"), nullptr, std::make_unique<Behaviour>());
+    plugins::use(*te_);
     engine_ = std::make_unique<Engine>(Engine::Options{
         .sound = te_.get(), .silent = o.silent, .takes = (Api::data() / "takes-waiting-desktop").string(),
         .input = prefs->getValue("audioInput").toStdString(), .output = prefs->getValue("audioOutput").toStdString(),
@@ -106,8 +108,16 @@ Model::Model(const Options& o) : elsewhere_(Api::elsewhere()), library_(o.librar
     startTimer(1000);
 }
 Model::~Model() {
+    if (scan_.joinable()) plugins::stop(*te_), scan_.join();
     if (recorder_) keep_recording({});
     stopTimer(), cancelPendingUpdate(), prefs->saveIfNeeded();
+}
+
+void Model::scan_plugins() {
+    if (scanning_) return;
+    if (scan_.joinable()) scan_.join();
+    scanning_ = true;
+    scan_ = std::thread([this] { plugins::scan(*te_), scanning_ = false; });
 }
 
 void Model::connected() {

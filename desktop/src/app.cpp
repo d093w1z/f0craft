@@ -457,7 +457,10 @@ struct Window : juce::DocumentWindow {
 struct App : juce::JUCEApplication {
     const juce::String getApplicationName() override { return "F0Craft"; }
     const juce::String getApplicationVersion() override { return F0CRAFT_VERSION; }
-    void initialise(const juce::String&) override { window = std::make_unique<Window>(Args{getCommandLineParameterArray()}); }
+    void initialise(const juce::String& line) override {
+        if (tracktion::PluginManager::startChildProcessPluginScan(line)) return;  // started by a plugin scan: only that (plugins.hpp)
+        window = std::make_unique<Window>(Args{getCommandLineParameterArray()});
+    }
     void shutdown() override { window = nullptr; }
     std::unique_ptr<Window> window;
 };

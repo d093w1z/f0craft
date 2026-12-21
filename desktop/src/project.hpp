@@ -27,6 +27,8 @@ struct Behaviour : te::EngineBehaviour {
     bool autoInitialiseDeviceManager() override { return false; }            // the window opens the devices, the tests none
     int getNumberOfCPUsToUseForAudio() override { return 1; }                // a song and its parts need no more
     bool areClipSlotsEnabled() override { return false; }
+    bool canScanPluginsOutOfProcess() override { return true; }  // plugins.hpp
+    std::optional<std::chrono::milliseconds> getPluginScanTimeout() override { return std::chrono::seconds(30); }
 };
 
 class Project : juce::ChangeListener, juce::Timer {
@@ -101,6 +103,8 @@ public:
     static constexpr int kEffects = 5;
     static const char* effect_name(Effect e);
     te::Plugin* add_effect(te::AudioTrack* t, Effect e);
+    // A plugin of another maker (plugins.hpp), as one more effect. One that is missing later keeps its place and settings.
+    te::Plugin* add_plugin(te::AudioTrack* t, const juce::PluginDescription& d);
     std::vector<te::Plugin*> effects_of(te::AudioTrack* t);  // in order
     void remove_effect(te::Plugin& p);
     void move_effect(te::AudioTrack* t, te::Plugin& p, int to);  // to place `to` among the effects, from 0

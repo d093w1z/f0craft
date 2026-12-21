@@ -21,6 +21,7 @@ public:
     struct Strip;
     std::vector<std::unique_ptr<Strip>> strips;  // the master last
     int meter_paints = 0;
+    void open_window(te::Plugin::Ptr p);  // the plugin's own, if it has one
 
 private:
     void refresh();
@@ -35,6 +36,7 @@ private:
     juce::Viewport scroll_;
     juce::Component row_;
     bool dirty_ = false;
+    std::vector<std::unique_ptr<juce::DocumentWindow>> windows_;
 };
 
 }  // namespace f0craft::desk

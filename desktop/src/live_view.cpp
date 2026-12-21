@@ -1,5 +1,7 @@
 #include "live_view.hpp"
 
+#include "plugins.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -301,6 +303,7 @@ void SetupView::frame() {
             + std::to_string(t.limited) + std::to_string(t.muted) + std::to_string(t.dropped_audio) + std::to_string(t.dropped_midi);
         for (const auto* l : {&t.inputs, &t.outputs_found}) for (const auto& d : *l) s += d.name + std::to_string(d.ports.size());
     } else s += m.trouble();
+    s += std::to_string(m.scanning_plugins()) + std::to_string(m.tracktion().getPluginManager().knownPluginList.getNumTypes()) + plugins::blocked(m.tracktion()).joinIntoString(";").toStdString();
     if (s != shown) shown = s, refill();
 }
 
@@ -365,6 +368,19 @@ void SetupView::refill() {
             }
             named(c, "Listening for", says({{std::string(profile(m.kind).label) + (m.kind == "harmonica" ? " in " + m.key : "") + ", from " + (profile(m.kind).midi ? "MIDI" : "the microphone")}}));
             hint(c, "The instrument above sets how the engine listens.");
+        }
+        {
+            auto& c = column("Plugins");
+            const int n = m.tracktion().getPluginManager().knownPluginList.getNumTypes();
+            named(c, "Found", says({{std::to_string(n) + " VST3 and LV2"}}));
+            c.make<Button>(m.scanning_plugins() ? "Scanning…" : "Scan for plugins", [this] { m.scan_plugins(); }, Button::primary).enabled(!m.scanning_plugins());
+            hint(c, "Each plugin is opened in a process of its own. One that crashes or takes over 30 s is blocked, and later scans pass it over.");
+            const auto blocked = plugins::blocked(m.tracktion());
+            if (!blocked.isEmpty()) {
+                c.make<Text>("Blocked", Token::text, 1, true);
+                for (const auto& f : blocked) c.make<Text>(f.toStdString(), Token::muted);
+                c.make<Button>("Clear the block list", [this] { plugins::unblock(m.tracktion()); });
+            }
         }
         {
             auto& c = column("Preferences");

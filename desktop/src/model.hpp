@@ -188,6 +188,9 @@ public:
     std::vector<Command> commands();
     std::function<void()> choose_file;  // asks for a file to import
     std::function<void()> choose_project;  // asks for a project's folder to open
+    te::Engine& tracktion() { return *te_; }
+    void scan_plugins();  // on a thread of its own (plugins.hpp)
+    bool scanning_plugins() const { return scanning_; }
 
 private:
     void timerCallback() override;
@@ -224,6 +227,8 @@ private:
     std::filesystem::path library_;
     Api api_;
     std::unique_ptr<te::Engine> te_;
+    std::thread scan_;
+    std::atomic<bool> scanning_{false};
     std::unique_ptr<Project> project_;
     te::BandlimitedWaveLookupTables::Ptr waves_;  // the synths' tables, made once off this thread; no project before
     const void* made_from_ = nullptr;  // the doc or the drill's part the project was made of

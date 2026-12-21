@@ -40,11 +40,11 @@ file(CREATE_LINK ${RUBBERBAND_INCLUDE}/rubberband ${CMAKE_BINARY_DIR}/include/ru
 
 set(RT ${CMAKE_CURRENT_SOURCE_DIR}/../engine-rt/src)
 # Everything but the window; JUCE's modules are compiled once, here.
-add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp src/separate.cpp src/scores.cpp src/music.cpp src/recorder.cpp ${RT}/dsp/pitch_tracker.cpp)
+add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp src/separate.cpp src/scores.cpp src/music.cpp src/recorder.cpp src/plugins.cpp ${RT}/dsp/pitch_tracker.cpp)
 target_include_directories(f0craft_desk PUBLIC src ${RT} ${CMAKE_BINARY_DIR}/include
   $<TARGET_PROPERTY:tracktion::tracktion_engine,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_definitions(f0craft_desk PUBLIC
-  JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_JACK=1 JUCE_PLUGINHOST_VST3=0 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_STRICT_REFCOUNTEDPOINTER=1
+  JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_JACK=1 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_LV2=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_STRICT_REFCOUNTEDPOINTER=1
   JUCE_REPORT_APP_USAGE=0 JUCE_DISPLAY_SPLASH_SCREEN=0
   TRACKTION_ENABLE_TIMESTRETCH_RUBBERBAND=1
   INTERFACE $<TARGET_PROPERTY:f0craft_desk,COMPILE_DEFINITIONS>)
@@ -175,3 +175,13 @@ add_executable(soak_test tests/soak_test.cpp src/ears.cpp src/sound_card.cpp)
 target_link_libraries(soak_test PRIVATE f0craft_desk f0craft_session)
 target_compile_options(soak_test PRIVATE -UNDEBUG)
 add_test(NAME soak_test COMMAND soak_test)
+# A VST3 that crashes when it is loaded, for plugins_test.
+add_library(crash_plugin MODULE tests/crash_plugin.cpp)
+set_target_properties(crash_plugin PROPERTIES PREFIX "" OUTPUT_NAME crash
+  LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test-plugins/crash.vst3/Contents/x86_64-linux)
+add_executable(plugins_test tests/plugins_test.cpp)
+target_link_libraries(plugins_test PRIVATE f0craft_desk)
+target_compile_definitions(plugins_test PRIVATE F0CRAFT_TEST_PLUGINS="${CMAKE_CURRENT_BINARY_DIR}/test-plugins")
+target_compile_options(plugins_test PRIVATE -UNDEBUG)
+add_dependencies(plugins_test crash_plugin)
+add_test(NAME plugins_test COMMAND plugins_test)

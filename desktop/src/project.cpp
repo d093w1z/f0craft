@@ -245,7 +245,8 @@ void Project::set_sound(te::AudioTrack& t, Sound s) {
     f.oscParams[1]->levelValue.setValue(x.level2, um), f.oscParams[1]->tuneValue.setValue(x.tune2, um), f.oscParams[1]->fineTuneValue.setValue(x.fine2, um);
     f.ampAttackValue.setValue(x.a, um), f.ampDecayValue.setValue(x.d, um), f.ampSustainValue.setValue(x.s, um), f.ampReleaseValue.setValue(x.r, um);
     f.filterTypeValue.setValue(x.cutoff >= 135 ? 0 : 1, um), f.filterFreqValue.setValue(x.cutoff, um);
-    f.masterLevelValue.setValue(-6, um);
+    // What the synth plays is its parameters': they don't follow a value set beneath them by themselves.
+    for (auto* a : f.getAutomatableParameters()) a->updateFromAttachedValue();
     t.state.setProperty(kSound, kNames[int(s)], um);
 }
 juce::String Project::set_samples(te::AudioTrack& t, const juce::File& folder) {
@@ -495,7 +496,19 @@ const char* Project::effect_name(Effect e) {
 static te::PluginList& list_of(te::Edit& e, te::AudioTrack* t) { return t ? t->pluginList : e.getMasterPluginList(); }
 static bool is_effect(te::Plugin* x) {
     return dynamic_cast<te::EqualiserPlugin*>(x) || dynamic_cast<te::CompressorPlugin*>(x) || dynamic_cast<te::ReverbPlugin*>(x) ||
-           dynamic_cast<te::DelayPlugin*>(x) || dynamic_cast<te::ChorusPlugin*>(x);
+           dynamic_cast<te::DelayPlugin*>(x) || dynamic_cast<te::ChorusPlugin*>(x) || dynamic_cast<te::ExternalPlugin*>(x);
+}
+// Before the volume, as one undo step.
+static te::Plugin* insert_effect(te::Edit& edit, te::AudioTrack* t, te::Plugin::Ptr p) {
+    auto& list = list_of(edit, t);
+    int at = 0, n = 0;
+    for (auto* x : list) {
+        if (dynamic_cast<te::VolumeAndPanPlugin*>(x)) at = n;
+        ++n;
+    }
+    if (!p) return nullptr;
+    list.insertPlugin(p, at, nullptr);
+    return p.get();
 }
 std::vector<te::Plugin*> Project::effects_of(te::AudioTrack* t) {
     std::vector<te::Plugin*> v;
@@ -506,17 +519,12 @@ std::vector<te::Plugin*> Project::effects_of(te::AudioTrack* t) {
 te::Plugin* Project::add_effect(te::AudioTrack* t, Effect e) {
     static const char* types[] = {te::EqualiserPlugin::xmlTypeName, te::CompressorPlugin::xmlTypeName, te::ReverbPlugin::xmlTypeName,
                                   te::DelayPlugin::xmlTypeName, te::ChorusPlugin::xmlTypeName};
-    auto& list = list_of(*edit, t);
-    int at = 0, n = 0;
-    for (auto* x : list) {
-        if (dynamic_cast<te::VolumeAndPanPlugin*>(x)) at = n;
-        ++n;
-    }
     edit->getUndoManager().beginNewTransaction("Add effect");
-    auto p = edit->getPluginCache().createNewPlugin(types[int(e)], {});
-    if (!p) return nullptr;
-    list.insertPlugin(p, at, nullptr);
-    return p.get();
+    return insert_effect(*edit, t, edit->getPluginCache().createNewPlugin(types[int(e)], {}));
+}
+te::Plugin* Project::add_plugin(te::AudioTrack* t, const juce::PluginDescription& d) {
+    edit->getUndoManager().beginNewTransaction("Add plugin");
+    return insert_effect(*edit, t, edit->getPluginCache().createNewPlugin(te::ExternalPlugin::xmlTypeName, d));
 }
 void Project::remove_effect(te::Plugin& p) {
     edit->getUndoManager().beginNewTransaction("Remove effect");

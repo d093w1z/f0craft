@@ -1,6 +1,7 @@
 #include "mixer_view.hpp"
 
 #include "model.hpp"
+#include "plugins.hpp"
 #include "tracks_view.hpp"
 
 #include <cmath>
@@ -38,6 +39,55 @@ std::vector<te::Plugin*> effects(te::PluginList& l) {
         if (!dynamic_cast<te::VolumeAndPanPlugin*>(x) && !dynamic_cast<te::LevelMeterPlugin*>(x)) v.push_back(x);
     return v;
 }
+bool missing(te::Plugin& p) { auto* x = dynamic_cast<te::ExternalPlugin*>(&p); return x && x->isMissing(); }
+
+// The plugins found, with a search over name and maker.
+struct Chooser : juce::Component {
+    Chooser(juce::Array<juce::PluginDescription> all, std::function<void(const juce::PluginDescription&)> pick)
+        : all_(std::move(all)), pick_(std::move(pick)), search("Search", "", {}, "Search plugins"), scroll(list) {
+        search.onTextChange = [this] { fill(); };
+        addAndMakeVisible(search), addAndMakeVisible(scroll);
+        setSize(320, 380), fill();
+    }
+    void fill() {
+        const auto q = search.getText().trim();
+        list.refill([&] {
+            for (const auto& d : all_) {
+                if (q.isNotEmpty() && !d.name.containsIgnoreCase(q) && !d.manufacturerName.containsIgnoreCase(q)) continue;
+                list.make<ListRow>(std::vector<Run>{{d.name.toStdString(), Token::text, true},
+                                                    {(d.manufacturerName + " · " + d.pluginFormatName + (d.isInstrument ? " · instrument" : "")).toStdString(), Token::muted}},
+                                   false, [this, d] {
+                                       auto f = pick_;
+                                       if (auto* box = findParentComponentOfClass<juce::CallOutBox>()) box->dismiss();
+                                       f(d);
+                                   });
+            }
+        });
+        scroll.fit();
+    }
+    void resized() override {
+        auto r = getLocalBounds().reduced(4);
+        search.setBounds(r.removeFromTop(26)), r.removeFromTop(4), scroll.setBounds(r);
+    }
+    juce::Array<juce::PluginDescription> all_;
+    std::function<void(const juce::PluginDescription&)> pick_;
+    Field search;
+    Column list{2};
+    Scroll scroll;
+};
+
+// A plugin's own window; it closes before the plugin can go.
+struct PluginWindow : juce::DocumentWindow {
+    PluginWindow(te::Plugin::Ptr p, juce::AudioProcessorEditor* e, std::function<void()> closed)
+        : juce::DocumentWindow(p->getName(), colour(Token::raised), closeButton), plugin(p), on_close(std::move(closed)) {
+        setUsingNativeTitleBar(true), setContentOwned(e, true), setResizable(e->isResizable(), false);
+        centreWithSize(getWidth(), getHeight()), setVisible(true);
+    }
+    ~PluginWindow() override { clearContentComponent(); }
+    void closeButtonPressed() override { on_close(); }
+    te::Plugin::Ptr plugin;
+    std::function<void()> on_close;
+};
 }  // namespace
 
 struct MixerView::Strip : juce::Component {
@@ -65,9 +115,10 @@ struct MixerView::Strip : juce::Component {
         for (auto* e : effects(list)) {
             if (int(slots.size()) >= kSlots) break;
             te::Plugin::Ptr keep(e);
-            auto& b = *slots.emplace_back(std::make_unique<Button>(e->getName().toStdString(), [this, keep] { effect_menu(keep); }, Button::plain));
-            b.left = true, b.tip(e->getName().toStdString() + ": settings, bypass, order");
-            if (!e->isEnabled()) b.ink = Token::muted;
+            const auto name = e->getName().toStdString() + (missing(*e) ? " (missing)" : "");
+            auto& b = *slots.emplace_back(std::make_unique<Button>(name, [this, keep] { effect_menu(keep); }, Button::plain));
+            b.left = true, b.tip(name + ": settings, bypass, order");
+            if (!e->isEnabled() || missing(*e)) b.ink = Token::muted;
         }
         if (int(slots.size()) < kSlots) slots.emplace_back(std::make_unique<Button>("Add effect…", [this] { add_menu(); }, Button::plain))->left = true;
         while (int(slots.size()) < kSlots) slots.emplace_back(std::make_unique<Button>("", [] {}, Button::plain))->enabled(false);
@@ -116,6 +167,12 @@ struct MixerView::Strip : juce::Component {
             const auto e = Project::Effect(i);
             menu.push_back({Project::effect_name(e), "", [this, e] { p.add_effect(t, e); }});
         }
+        menu.push_back({});
+        auto found = plugins::found(p.engine);
+        menu.push_back({found.isEmpty() ? "Plugins: scan in Setup" : "Plugin…", "", [this, found] {
+            juce::CallOutBox::launchAsynchronously(std::make_unique<Chooser>(found, [&pr = p, keep = te::AudioTrack::Ptr(t)](const juce::PluginDescription& d) { pr.add_plugin(keep.get(), d); }),
+                                                   getScreenBounds(), nullptr);
+        }, found.isEmpty()});
         open_menu(menu);
     }
     void effect_menu(te::Plugin::Ptr e) {
@@ -153,6 +210,7 @@ struct MixerView::Strip : juce::Component {
         std::vector<std::unique_ptr<Value>> values;
     };
     void settings(te::Plugin::Ptr e) {
+        if (auto* x = dynamic_cast<te::ExternalPlugin*>(e.get()); x && x->getAudioPluginInstance() && x->getAudioPluginInstance()->hasEditor()) return v.open_window(e);
         juce::CallOutBox::launchAsynchronously(std::make_unique<Panel>(p, e), getScreenBounds(), nullptr);
     }
     std::vector<std::unique_ptr<Button>> slots;
@@ -221,6 +279,7 @@ MixerView::~MixerView() { use(nullptr); }
 
 void MixerView::use(Project* p) {
     state_.removeListener(this);  // its project may be gone already
+    windows_.clear();
     strips.clear(), tracks_.clear(), p_ = p, state_ = p ? p->edit->state : juce::ValueTree();
     state_.addListener(this);
     refresh();
@@ -242,6 +301,19 @@ void MixerView::refresh() {
     for (auto* t : now) row_.addAndMakeVisible(*strips.emplace_back(std::make_unique<Strip>(*this, *p_, t)));
     addAndMakeVisible(*strips.emplace_back(std::make_unique<Strip>(*this, *p_, nullptr)));
     resized(), repaint();
+}
+void MixerView::open_window(te::Plugin::Ptr p) {
+    for (auto& w : windows_)
+        if (static_cast<PluginWindow&>(*w).plugin == p) return w->toFront(true);
+    auto* x = dynamic_cast<te::ExternalPlugin*>(p.get());
+    auto* editor = x && x->getAudioPluginInstance() ? x->getAudioPluginInstance()->createEditorAndMakeActive() : nullptr;
+    if (!editor) return;
+    auto* at = windows_.emplace_back(std::make_unique<PluginWindow>(p, editor, nullptr)).get();
+    static_cast<PluginWindow*>(at)->on_close = [this, at, alive = juce::Component::SafePointer<MixerView>(this)] {
+        juce::MessageManager::callAsync([this, at, alive] {
+            if (alive) std::erase_if(windows_, [at](const auto& w) { return w.get() == at; });
+        });
+    };
 }
 void MixerView::frame() {
     if (dirty_) refresh();
