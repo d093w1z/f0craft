@@ -40,7 +40,7 @@ file(CREATE_LINK ${RUBBERBAND_INCLUDE}/rubberband ${CMAKE_BINARY_DIR}/include/ru
 
 set(RT ${CMAKE_CURRENT_SOURCE_DIR}/../engine-rt/src)
 # Everything but the window; JUCE's modules are compiled once, here.
-add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp ${RT}/dsp/pitch_tracker.cpp)
+add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp ${RT}/dsp/pitch_tracker.cpp)
 target_include_directories(f0craft_desk PUBLIC src ${RT} ${CMAKE_BINARY_DIR}/include
   $<TARGET_PROPERTY:tracktion::tracktion_engine,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_definitions(f0craft_desk PUBLIC
@@ -138,3 +138,7 @@ add_executable(thirty_test tests/thirty_test.cpp)
 target_link_libraries(thirty_test PRIVATE f0craft_desk)
 target_compile_options(thirty_test PRIVATE -UNDEBUG)
 add_test(NAME thirty_test COMMAND thirty_test)
+add_executable(render_test tests/render_test.cpp)
+target_link_libraries(render_test PRIVATE f0craft_desk)
+target_compile_options(render_test PRIVATE -UNDEBUG)
+add_test(NAME render_test COMMAND render_test)

@@ -48,7 +48,7 @@ const std::vector<Action>& actions() {
         {cmd::follow, "Follow the playhead", {K('w')}},
         {cmd::snap, "Snap to the grid", {K('n')}},
         {cmd::rename, "Rename", {K(K::F2Key)}},
-        {cmd::export_song, "Export audio", {K('e', ctrl, 0)}},
+        {cmd::export_song, "Export", {K('e', ctrl | shift, 0)}},
     };
     return all;
 }

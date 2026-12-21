@@ -3,6 +3,7 @@
 // notes below, read only for now.
 #pragma once
 
+#include "export.hpp"
 #include "kit.hpp"
 #include "project.hpp"
 #include "timeline.hpp"
@@ -91,6 +92,8 @@ public:
     // Audio and MIDI files into the project: at a point of this view (dropped), or at the playhead (none).
     void bring(const juce::StringArray& files, std::optional<juce::Point<int>> at);
     void import_dialog();  // Ctrl I
+    // Which tracks, which stretch, which format, how many files; then where, then a progress bar. Ctrl Shift E
+    void export_dialog();
     // Of the actions with keys, those on clips: select all, remove, clear, split, duplicate.
     bool can(juce::CommandID id) const;
     void act(juce::CommandID id);
@@ -147,6 +150,12 @@ private:
     juce::ScrollBar bar_x{false}, bar_y{true};
     std::unique_ptr<Button> follow_back;
     std::unique_ptr<juce::FileChooser> chooser;
+    void export_to(ExportJob job);
+    std::unique_ptr<juce::AlertWindow> export_window;
+    juce::Component export_box;  // a tick for each track
+    std::vector<std::unique_ptr<juce::ToggleButton>> export_picks;
+    std::unique_ptr<Exporting> exporting;
+    double export_progress = 0;
 };
 
 }  // namespace f0craft::desk

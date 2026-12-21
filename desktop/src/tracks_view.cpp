@@ -348,6 +348,7 @@ void TracksView::changed(int) {
 }
 void TracksView::use(const Project* p) {
     if (shown) shown->edit->state.removeListener(this);
+    if (p != shown) exporting.reset(), export_window.reset();  // an export of a project that goes is cancelled
     headers.clear(), lanes.tracks.clear(), lanes.picked.clear(), thumbs.clear();
     if (opened) open(nullptr);
     shown = p, fresh = true, lanes.line.scroll_x = lanes.scroll_y = 0, loop_drawn = {-1, -1};
@@ -488,9 +489,89 @@ void TracksView::import_dialog() {
         if (!names.isEmpty()) bring(names, std::nullopt);
     });
 }
+void TracksView::export_dialog() {
+    auto* p = proj();
+    if (!p || exporting) return;
+    const auto tracks = Lanes::of(*p);
+    auto& tr = p->edit->getTransport();
+    const auto loop = tr.getLoopRange();
+    double sel_from = 1e18, sel_to = 0;
+    for (auto* c : lanes.selected()) {
+        const auto r = c->getPosition().time;
+        sel_from = std::min(sel_from, r.getStart().inSeconds()), sel_to = std::max(sel_to, r.getEnd().inSeconds());
+    }
+    export_window = std::make_unique<juce::AlertWindow>("Export", "", juce::MessageBoxIconType::NoIcon, this);
+    export_picks.clear();
+    export_box.removeAllChildren();
+    int y = 0;
+    for (auto* t : tracks) {
+        auto& b = *export_picks.emplace_back(std::make_unique<juce::ToggleButton>(t->getName()));
+        b.setToggleState(true, juce::dontSendNotification);
+        b.setBounds(0, y, 320, 26), y += 26;
+        export_box.addAndMakeVisible(b);
+    }
+    export_box.setSize(320, std::max(26, y));
+    export_window->addTextBlock("Tracks");
+    export_window->addCustomComponent(&export_box);
+    export_window->addComboBox("range", {"All of it", "The loop", "The selected clips"}, "Stretch");
+    auto* range = export_window->getComboBoxComponent("range");
+    range->setItemEnabled(2, tr.looping.get() && loop.getLength().inSeconds() > 0);
+    range->setItemEnabled(3, sel_to > sel_from);
+    export_window->addComboBox("format", {"WAV", "FLAC", "MIDI"}, "Format");
+    export_window->addComboBox("files", {"One file", "One file per track"}, "Files");
+    export_window->addButton("Export", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    export_window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    export_window->enterModalState(true, juce::ModalCallbackFunction::create([this, tracks, loop, sel_from, sel_to](int choice) {
+        auto* p = proj();
+        auto* w = export_window.get();
+        if (!w || choice != 1 || !p || Lanes::of(*p) != tracks) return;
+        ExportJob job;
+        for (std::size_t i = 0; i < tracks.size(); ++i)
+            if (export_picks[i]->getToggleState()) job.tracks.push_back(tracks[i]);
+        const int range = w->getComboBoxComponent("range")->getSelectedItemIndex();
+        job.from = range == 1 ? loop.getStart().inSeconds() : range == 2 ? sel_from : 0;
+        job.to = range == 1 ? loop.getEnd().inSeconds() : range == 2 ? sel_to : p->edit->getLength().inSeconds();
+        job.format = ExportJob::Format(w->getComboBoxComponent("format")->getSelectedItemIndex());
+        job.per_track = w->getComboBoxComponent("files")->getSelectedItemIndex() == 1;
+        if (job.tracks.empty() || job.to <= job.from) return m.toast("Nothing to export");
+        const auto ext = juce::String(ExportJob::extension(job.format));
+        const auto start = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+        if (job.per_track)
+            chooser = std::make_unique<juce::FileChooser>("Export into a folder", start);
+        else
+            chooser = std::make_unique<juce::FileChooser>("Export as", start.getChildFile((p->folder() == juce::File() ? juce::String("Export") : p->folder().getFileName()) + ext), "*" + ext);
+        const int flags = juce::FileBrowserComponent::saveMode | (job.per_track ? juce::FileBrowserComponent::canSelectDirectories : juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting);
+        chooser->launchAsync(flags, [this, job, ext](const juce::FileChooser& c) mutable {
+            auto f = c.getResult();
+            if (f == juce::File()) return;
+            job.dest = job.per_track ? f : f.withFileExtension(ext);
+            if (job.per_track && !f.isDirectory() && !f.createDirectory()) return m.toast("Could not make " + f.getFullPathName().toStdString());
+            export_to(std::move(job));
+        });
+    }), false);
+}
+
+void TracksView::export_to(ExportJob job) {
+    auto* p = proj();
+    if (!p || exporting) return;
+    export_progress = 0;
+    export_window = std::make_unique<juce::AlertWindow>("Exporting", "", juce::MessageBoxIconType::NoIcon, this);
+    export_window->addProgressBarComponent(export_progress);
+    export_window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    export_window->enterModalState(true, juce::ModalCallbackFunction::create([this](int) { if (exporting) exporting->cancel(); }), false);
+    exporting = std::make_unique<Exporting>(*p, std::move(job), [this](juce::String error, juce::Array<juce::File> files) {
+        export_window.reset();
+        juce::MessageManager::callAsync([self = juce::Component::SafePointer<TracksView>(this)] { if (self) self->exporting.reset(); });
+        if (error == "Cancelled") return;
+        if (error.isNotEmpty()) return m.toast("Could not export: " + error.toStdString());
+        m.toast(files.size() == 1 ? "Exported " + files[0].getFullPathName().toStdString() : "Exported " + std::to_string(files.size()) + " files to " + files[0].getParentDirectory().getFullPathName().toStdString());
+    });
+}
+
 void TracksView::again() { still->repaint(); }
 
 void TracksView::frame() {
+    if (exporting && export_window && export_progress != exporting->progress()) export_progress = exporting->progress(), export_window->repaint();
     if (!shown || !isShowing()) return;
     if (std::exchange(dirty, false)) refresh();
     auto& tr = shown->edit->getTransport();
