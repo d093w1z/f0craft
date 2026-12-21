@@ -9,13 +9,15 @@
 namespace f0craft::desk {
 
 struct ExportJob {
-    enum Format { wav, flac, midi };
+    enum Format { wav, flac, midi, musicxml, harmonica_tab, guitar_tab };
     std::vector<te::AudioTrack*> tracks;
     double from = 0, to = 0;  // edit seconds
     Format format = wav;
     bool per_track = false;
+    double hide = 0;        // for a score: notes less sure than this are left out
+    std::string key = "C";  // of the harmonica, for its tab
     juce::File dest;  // one file: that file; one per track: a folder, each file named after its track
-    static const char* extension(Format f) { return f == wav ? ".wav" : f == flac ? ".flac" : ".mid"; }
+    static const char* extension(Format f) { return f == wav ? ".wav" : f == flac ? ".flac" : f == midi ? ".mid" : f == musicxml ? ".musicxml" : ".txt"; }
 };
 
 // Starts on the message thread, runs on others. `done` comes on the message thread, with the files written or

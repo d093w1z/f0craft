@@ -1,5 +1,7 @@
 #include "export.hpp"
 
+#include "scores.hpp"
+
 namespace f0craft::desk {
 
 Exporting::Exporting(Project& p, ExportJob job, Done done) : p_(p), job_(std::move(job)), done_(std::move(done)) {
@@ -79,12 +81,46 @@ static juce::MidiFile midi_of(const te::Edit& e, const std::vector<te::AudioTrac
     return mf;
 }
 
+// The notes of the tracks in the stretch, as a score from its start.
+static std::string score_in(const te::Edit& e, const std::vector<te::AudioTrack*>& tracks, const ExportJob& job) {
+    const auto& tempo = e.tempoSequence;
+    const auto from = te::TimePosition::fromSeconds(job.from);
+    ScoreOptions o;
+    o.kind = job.format == ExportJob::musicxml ? ScoreOptions::musicxml : job.format == ExportJob::guitar_tab ? ScoreOptions::guitar_tab : ScoreOptions::harmonica_tab;
+    o.bpm = tempo.getBpmAt(from);
+    o.numerator = tempo.getTimeSigAt(from).numerator, o.denominator = tempo.getTimeSigAt(from).denominator;
+    o.hide = job.hide, o.key = job.key;
+    if (tracks.size() == 1) o.title = tracks[0]->getName().toStdString();
+    std::vector<umds::Note> notes;
+    for (auto* t : tracks)
+        for (auto* c : t->getClips()) {
+            auto* mc = dynamic_cast<te::MidiClip*>(c);
+            if (!mc) continue;
+            const auto clip = mc->getPosition().time;
+            for (auto* n : mc->getSequence().getNotes()) {
+                const auto r = n->getEditTimeRange(*mc);
+                const auto start = r.getStart().inSeconds();
+                if (start < clip.getStart().inSeconds() || start >= clip.getEnd().inSeconds() || start < job.from || start >= job.to) continue;
+                auto x = note_of(*n, 0, o.bpm);
+                x.start_sec = start - job.from;
+                x.duration_sec = std::min({r.getEnd().inSeconds(), clip.getEnd().inSeconds(), job.to}) - start;
+                notes.push_back(std::move(x));
+            }
+        }
+    return score_of(notes, o).text;
+}
+
 void Exporting::next() {
     if (cancelled_) return piece_done({});
     const auto& piece = pieces_[at_];
     tmp_ = std::make_unique<juce::TemporaryFile>(piece.file);
     piece_progress_ = 0;
     const auto alive = std::weak_ptr(alive_);
+    if (job_.format >= ExportJob::musicxml) {
+        const bool ok = tmp_->getFile().replaceWithText(score_in(*p_.edit, piece.tracks, job_), false, false, "\n");
+        piece_progress_ = 1;
+        return piece_done(ok ? juce::String() : "Could not write " + piece.file.getFullPathName());
+    }
     if (job_.format == ExportJob::midi) {
         writer_ = std::thread([this, alive, mf = midi_of(*p_.edit, piece.tracks, job_.from, job_.to), file = tmp_->getFile()] {
             bool ok = false;

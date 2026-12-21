@@ -513,11 +513,19 @@ void TracksView::export_dialog() {
     export_box.setSize(320, std::max(26, y));
     export_window->addTextBlock("Tracks");
     export_window->addCustomComponent(&export_box);
+    if (m.hide > 0) {
+        int below = 0;
+        for (auto* t : tracks)
+            for (auto* c : t->getClips())
+                if (auto* mc = dynamic_cast<te::MidiClip*>(c))
+                    for (auto* n : mc->getSequence().getNotes()) below += note_of(*n, 0, p->bpm).confidence < m.hide;
+        if (below) export_window->addTextBlock("MusicXML and tab leave out " + juce::String(below) + (below == 1 ? " note" : " notes") + " below the hidden limit.");
+    }
     export_window->addComboBox("range", {"All of it", "The loop", "The selected clips"}, "Stretch");
     auto* range = export_window->getComboBoxComponent("range");
     range->setItemEnabled(2, tr.looping.get() && loop.getLength().inSeconds() > 0);
     range->setItemEnabled(3, sel_to > sel_from);
-    export_window->addComboBox("format", {"WAV", "FLAC", "MIDI"}, "Format");
+    export_window->addComboBox("format", {"WAV", "FLAC", "MIDI", "MusicXML", "Tab, harmonica", "Tab, guitar"}, "Format");
     export_window->addComboBox("files", {"One file", "One file per track"}, "Files");
     export_window->addButton("Export", 1, juce::KeyPress(juce::KeyPress::returnKey));
     export_window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
@@ -532,6 +540,7 @@ void TracksView::export_dialog() {
         job.from = range == 1 ? loop.getStart().inSeconds() : range == 2 ? sel_from : 0;
         job.to = range == 1 ? loop.getEnd().inSeconds() : range == 2 ? sel_to : p->edit->getLength().inSeconds();
         job.format = ExportJob::Format(w->getComboBoxComponent("format")->getSelectedItemIndex());
+        job.hide = m.hide, job.key = m.key.empty() ? "C" : m.key;
         job.per_track = w->getComboBoxComponent("files")->getSelectedItemIndex() == 1;
         if (job.tracks.empty() || job.to <= job.from) return m.toast("Nothing to export");
         const auto ext = juce::String(ExportJob::extension(job.format));
