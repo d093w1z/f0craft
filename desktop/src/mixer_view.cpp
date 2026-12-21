@@ -32,13 +32,6 @@ juce::Colour colour_of(const te::Track& t) {
     return c.getAlpha() > 0 ? c : part_colour(part_swatch(t.getName().toLowerCase().toStdString(), t.itemID.toString().toStdString()));
 }
 te::PluginList& plugins_of(Project& p, te::AudioTrack* t) { return t ? t->pluginList : p.edit->getMasterPluginList(); }
-// The effects: what is in the list but the volume and the meter.
-std::vector<te::Plugin*> effects(te::PluginList& l) {
-    std::vector<te::Plugin*> v;
-    for (auto* x : l)
-        if (!dynamic_cast<te::VolumeAndPanPlugin*>(x) && !dynamic_cast<te::LevelMeterPlugin*>(x)) v.push_back(x);
-    return v;
-}
 bool missing(te::Plugin& p) { auto* x = dynamic_cast<te::ExternalPlugin*>(&p); return x && x->isMissing(); }
 
 // The plugins found, with a search over name and maker.
@@ -112,7 +105,7 @@ struct MixerView::Strip : juce::Component {
             addAndMakeVisible(sound), addAndMakeVisible(tone), addAndMakeVisible(release);
             has_sound = true;
         }
-        for (auto* e : effects(list)) {
+        for (auto* e : p.effects_of(t)) {
             if (int(slots.size()) >= kSlots) break;
             te::Plugin::Ptr keep(e);
             const auto name = e->getName().toStdString() + (missing(*e) ? " (missing)" : "");
@@ -129,7 +122,7 @@ struct MixerView::Strip : juce::Component {
     ~Strip() override { if (meter) meter->measurer.removeClient(client); }
     static juce::String names(Project& p, te::AudioTrack* t) {
         juce::String s;
-        for (auto* e : effects(plugins_of(p, t))) s << e->itemID.toString() << e->getName() << int(e->isEnabled()) << ";";
+        for (auto* e : p.effects_of(t)) s << e->itemID.toString() << e->getName() << int(e->isEnabled()) << ";";
         if (t) s << p.sound_of(*t);
         return s;
     }

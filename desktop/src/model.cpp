@@ -173,7 +173,7 @@ void Model::frame() {
     monitor();
     if (on != playing) {
         playing = on;
-        if (playing) dock_after_ = dock_open, dock_open = false, message.clear();  // the roll gets the room of the lower panel
+        if (playing) message.clear(), dock_after_ = !own_ && dock_open, dock_open = own_ && dock_open;  // a song's roll gets the lower panel's room; a project keeps its mixer
         else if (dock_after_) dock_open = true;
         if (!playing && project_ && starting_.is_null()) project_->stop();  // the jam came to its end
         changed(kAll);
