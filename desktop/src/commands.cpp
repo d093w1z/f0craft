@@ -28,6 +28,8 @@ const std::vector<Action>& actions() {
         {cmd::select_all, "Select all notes", {K('a', ctrl, 0)}},
         {cmd::remove, "Remove the selection", {K(K::deleteKey), K(K::backspaceKey)}},
         {cmd::clear, "Clear the selection", {K(K::escapeKey)}},
+        {cmd::split, "Split at the playhead", {K('s')}},
+        {cmd::duplicate, "Duplicate", {K('d', ctrl, 0)}},
     };
     return all;
 }

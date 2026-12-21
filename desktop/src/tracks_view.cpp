@@ -1,5 +1,6 @@
 #include "tracks_view.hpp"
 
+#include "commands.hpp"
 #include "model.hpp"
 
 #include <algorithm>
@@ -82,7 +83,7 @@ struct TracksView::Header : juce::Component {
 struct TracksView::Still : juce::Component {
     explicit Still(TracksView& x) : v(x) {
         setBufferedToImage(true), setOpaque(true), setRepaintsOnMouseActivity(false);
-        setTitle("Tracks"), setDescription("Every track on one timeline. Ctrl and the wheel zoom; double-click a part to see its notes.");
+        setTitle("Tracks"), setDescription("Every track on one timeline. Drag a clip to move it, an edge to trim it, the lower right corner to loop it; Alt to copy or leave the grid. Ctrl and the wheel zoom; double-click a part to see its notes.");
     }
     TracksView& v;
 
@@ -126,6 +127,10 @@ struct TracksView::Still : juce::Component {
                 draw_loop(g, L.line, r.getStart().inSeconds(), r.getEnd().inSeconds(), float(kRuler), float(h));
             }
         }
+        if (drag.kind == box && drag.moved) {
+            const auto r = juce::Rectangle<float>(drag.from, drag.to);
+            g.setColour(colour(Token::text).withAlpha(.08f)), g.fillRect(r), g.setColour(colour(Token::text).withAlpha(.5f)), g.drawRect(r, 1);
+        }
         g.setColour(colour(Token::raised)), g.fillRect(0, 0, kHead, h);
         g.setColour(colour(Token::text)), g.setFont(font(1, true)), g.drawText("Bar", juce::Rectangle<int>(10, 0, kHead - 14, kRuler), juce::Justification::centredLeft, false);
         g.setColour(colour(Token::border)), g.fillRect(0, kRuler - 1, w, 1), g.fillRect(kHead - 1, 0, 1, h);
@@ -138,7 +143,18 @@ struct TracksView::Still : juce::Component {
         const float x0 = L.line.X(s), x1 = L.line.X(e);
         const juce::Rectangle<float> box(x0 + 1, top + 2, std::max(2.0f, x1 - x0 - 2), kLane - 5);
         g.setColour(col.withAlpha(.22f)), g.fillRoundedRectangle(box, 4);
-        g.setColour(col), g.drawRoundedRectangle(box, 4, 1);
+        if (L.has(&c)) g.setColour(colour(Token::text)), g.drawRoundedRectangle(box, 4, 2);
+        else g.setColour(col), g.drawRoundedRectangle(box, 4, 1);
+        if (c.isLooping()) {  // where it starts again
+            const double len = c.getLoopLength().inSeconds();
+            g.setColour(col);
+            for (double at = s + len; len > .01 && at < e - .001; at += len) g.fillRect(L.line.X(at) - .5f, box.getY(), 1.0f, box.getHeight());
+        }
+        if (auto* a = dynamic_cast<te::AudioClipBase*>(&c)) {
+            g.setColour(colour(Token::text).withAlpha(.6f));
+            if (const double fi = a->getFadeIn().inSeconds(); fi > 0) g.drawLine(x0 + 1, box.getBottom(), L.line.X(s + fi), box.getY(), 1);
+            if (const double fo = a->getFadeOut().inSeconds(); fo > 0) g.drawLine(L.line.X(e - fo), box.getY(), x1 - 1, box.getBottom(), 1);
+        }
         const float from = std::max(box.getX(), float(kHead)), to = std::min(box.getRight(), float(getWidth()));
         if (to - from > 30) {
             g.setColour(colour(Token::text)), g.setFont(font(11 / kRem, true));
@@ -175,7 +191,125 @@ struct TracksView::Still : juce::Component {
             g.setColour(col), g.fillRectList(bars);
         }
     }
-    void mouseDown(const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) v.menu(nullptr); }
+    // --- clips: select, move, trim, loop, fade ---
+    enum Kind { none, move, start, end, loop, fade_in, fade_out, box };
+    struct Orig { te::Clip::Ptr c; double s; int lane; };
+    struct {
+        Kind kind = none;
+        bool moved = false, copy = false;
+        juce::Point<float> from, to;
+        te::Clip::Ptr lead;
+        std::vector<Orig> origs;
+        std::vector<te::Clip::Ptr> base;
+        int lanes = 0;
+        juce::String why;
+    } drag;
+
+    int lane_of(const te::Clip& c) const {
+        const auto& t = v.lanes.tracks;
+        return int(std::find(t.begin(), t.end(), c.getTrack()) - t.begin());
+    }
+    Kind zone(te::Clip& c, juce::Point<float> p) const {
+        const auto& L = v.lanes;
+        const auto r = c.getPosition().time;
+        const double s = r.getStart().inSeconds(), e = r.getEnd().inSeconds();
+        const float x0 = L.line.X(s), x1 = L.line.X(e), top = float(L.top(std::size_t(lane_of(c))));
+        if (auto* a = dynamic_cast<te::AudioClipBase*>(&c); a && p.y < top + 14) {
+            if (std::abs(p.x - L.line.X(s + a->getFadeIn().inSeconds())) <= 6 && p.x < (x0 + x1) / 2) return fade_in;
+            if (std::abs(p.x - L.line.X(e - a->getFadeOut().inSeconds())) <= 6) return fade_out;
+        }
+        const float edge = std::min(6.0f, (x1 - x0) / 4);
+        if (p.x <= x0 + edge) return start;
+        if (p.x >= x1 - edge) return p.y > top + kLane / 2.0f ? loop : end;
+        return move;
+    }
+    void mouseMove(const juce::MouseEvent& e) override {
+        using C = juce::MouseCursor;
+        auto* c = e.position.y < kRuler ? nullptr : v.lanes.clip_at(e.position);
+        const auto k = c ? zone(*c, e.position) : none;
+        setMouseCursor(k == start || k == end ? C::LeftRightResizeCursor : k == loop ? C::RightEdgeResizeCursor : k == fade_in || k == fade_out ? C::UpDownLeftRightResizeCursor : C::NormalCursor);
+    }
+    void mouseDown(const juce::MouseEvent& e) override {
+        auto& L = v.lanes;
+        const auto p = e.position;
+        auto* c = p.y < kRuler ? nullptr : L.clip_at(p);
+        drag = {};
+        if (e.mods.isPopupMenu()) {
+            if (!c) return v.menu(nullptr);
+            if (!L.has(c)) L.click(c, false), repaint();
+            return v.clip_menu(L.snap(L.line.T(p.x), e.mods.isAltDown()));
+        }
+        if (p.x < kHead || p.y < kRuler || !v.proj()) return;
+        drag.from = drag.to = p;
+        if (!c) { drag.kind = box, drag.base = e.mods.isShiftDown() ? L.picked : std::vector<te::Clip::Ptr>{}; return; }
+        if (e.mods.isShiftDown()) return L.click(c, true), repaint();
+        L.click(c, false), repaint();
+        drag.kind = zone(*c, p), drag.lead = c, drag.copy = drag.kind == move && e.mods.isAltDown();
+        for (auto* x : drag.kind == move ? L.selected() : std::vector<te::Clip*>{c}) drag.origs.push_back({x, x->getPosition().getStart().inSeconds(), lane_of(*x)});
+    }
+    void mouseDrag(const juce::MouseEvent& e) override {
+        auto* p = v.proj();
+        auto& L = v.lanes;
+        if (!p || drag.kind == none) return;
+        const auto q = e.position;
+        if (drag.kind == box) return drag.moved = true, drag.to = q, L.box(juce::Rectangle<float>(drag.from, drag.to), drag.base), repaint();
+        if (!drag.moved) {
+            if (q.getDistanceFrom(drag.from) < 4) return;
+            drag.moved = true;
+            static const char* const names[]{"", "Move clip", "Trim clip", "Trim clip", "Loop clip", "Fade", "Fade", ""};
+            p->drag_begin(drag.copy ? (drag.origs.size() > 1 ? "Copy clips" : "Copy clip") : drag.kind == move && drag.origs.size() > 1 ? "Move clips" : names[drag.kind]);
+            if (drag.copy) {  // move copies, leave the clips
+                std::vector<te::Clip*> from;
+                for (const auto& o : drag.origs) from.push_back(o.c.get());
+                if (const auto made = p->duplicate(from, 0.0); made.size() == from.size()) {
+                    L.picked.clear();
+                    for (std::size_t k = 0; k < made.size(); ++k) {
+                        if (drag.origs[k].c == drag.lead) drag.lead = made[k];
+                        drag.origs[k].c = made[k], L.picked.push_back(made[k]);
+                    }
+                }
+            }
+        }
+        const bool free = e.mods.isAltDown() && !drag.copy;
+        auto& c = *drag.lead;
+        const double t = L.snap(L.line.T(q.x), free), s = c.getPosition().getStart().inSeconds(), en = c.getPosition().getEnd().inSeconds();
+        auto* a = dynamic_cast<te::AudioClipBase*>(&c);
+        switch (drag.kind) {
+            case start: p->trim_start(c, t); break;
+            case end: p->trim_end(c, t); break;
+            case loop: p->loop_to(c, t); break;
+            case fade_in: if (a) p->set_fades(*a, t - s, a->getFadeOut().inSeconds()); break;
+            case fade_out: if (a) p->set_fades(*a, a->getFadeIn().inSeconds(), en - t); break;
+            case move: {
+                const auto lead = std::find_if(drag.origs.begin(), drag.origs.end(), [&](const Orig& o) { return o.c == drag.lead; });
+                if (lead == drag.origs.end()) break;
+                const double shift = L.snap(lead->s + double(q.x - drag.from.x) / L.line.pps, free) - lead->s;
+                int lo = int(L.tracks.size()), hi = 0;
+                for (const auto& o : drag.origs) lo = std::min(lo, o.lane), hi = std::max(hi, o.lane);
+                const int i = L.index_at(q.y);
+                int dl = std::clamp(i >= 0 ? i - lead->lane : drag.lanes, -lo, int(L.tracks.size()) - 1 - hi);
+                for (const auto& o : drag.origs)
+                    if (dl != 0) if (const auto why = Project::refusal(*o.c, *L.tracks[std::size_t(o.lane + dl)]); why.isNotEmpty()) { drag.why = why, dl = drag.lanes; break; }
+                drag.lanes = dl;
+                for (const auto& o : drag.origs) p->move_clip(*o.c, std::max(0.0, o.s + shift), L.tracks[std::size_t(o.lane + dl)]);
+                break;
+            }
+            default: break;
+        }
+    }
+    void mouseUp(const juce::MouseEvent& e) override {
+        auto& L = v.lanes;
+        const auto k = std::exchange(drag.kind, none);
+        if (k == none) return;
+        if (k == box) { if (!drag.moved) L.picked = drag.base; return repaint(); }
+        if (drag.moved) {
+            v.proj()->drag_end();
+            if (drag.why.isNotEmpty()) v.m.toast(drag.why.toStdString());
+        } else if (!e.mods.isShiftDown()) {  // a plain click: that clip alone
+            L.picked = {drag.lead};
+        }
+        repaint();
+    }
     void mouseDoubleClick(const juce::MouseEvent& e) override {
         if (auto* c = dynamic_cast<te::MidiClip*>(v.lanes.clip_at(e.position))) v.open(c);
     }
@@ -272,7 +406,7 @@ void TracksView::changed(int) {
 }
 void TracksView::use(const Project* p) {
     if (shown) shown->edit->state.removeListener(this);
-    headers.clear(), lanes.tracks.clear(), thumbs.clear(), opened = nullptr, roll->setVisible(false);
+    headers.clear(), lanes.tracks.clear(), lanes.picked.clear(), thumbs.clear(), opened = nullptr, roll->setVisible(false);
     shown = p, fresh = true, lanes.line.scroll_x = lanes.scroll_y = 0, loop_drawn = {-1, -1};
     if (p) p->edit->state.addListener(this);
     refresh(), resized();
@@ -284,6 +418,7 @@ void TracksView::refresh() {
     const auto now = shown ? Lanes::of(*shown) : std::vector<te::AudioTrack*>{};
     if (shown) lanes.tempo_of(*shown->edit);
     if (opened && !opened->state.getParent().isValid()) opened = nullptr, roll->setVisible(false), resized();
+    std::erase_if(lanes.picked, [](const te::Clip::Ptr& c) { return !c->state.getParent().isValid(); });
     if (now != lanes.tracks) {
         lanes.tracks = now, headers.clear();
         for (auto* t : now) header_box.addAndMakeVisible(*headers.emplace_back(std::make_unique<Header>(*this, *t)));
@@ -317,6 +452,51 @@ void TracksView::menu(te::AudioTrack* t) {
         for (const auto& [name, rgba] : cols) c.push_back({std::string("Colour: ") + name, "", [p, t, rgba] { p->set_track_colour(*t, juce::Colour(rgba)); }});
     }
     open_menu(c);
+}
+void TracksView::clip_menu(double at) {
+    const auto item = [this](juce::CommandID id) {
+        std::string n = Actions::the ? Actions::the->name_of(id) : "";
+        for (const auto& a : actions()) if (n.empty() && a.id == id) n = a.name;
+        return Command{n, keys_of(id), [this, id] { act(id); }, !can(id)};
+    };
+    const auto sel = lanes.selected();
+    const bool here = std::any_of(sel.begin(), sel.end(), [at](te::Clip* c) { return c->getPosition().time.reduced(te::TimeDuration::fromSeconds(.001)).contains(te::TimePosition::fromSeconds(at)); });
+    std::vector<Command> c{item(cmd::split), {"Split here", "", [this, at] { if (auto* p = proj()) p->split(lanes.selected(), at); }, !here},
+                           item(cmd::duplicate), item(cmd::remove), {}, item(cmd::select_all)};
+    std::vector<te::AudioClipBase*> faded;
+    for (auto* x : sel) if (auto* a = dynamic_cast<te::AudioClipBase*>(x); a && (a->getFadeIn() > te::TimeDuration() || a->getFadeOut() > te::TimeDuration())) faded.push_back(a);
+    if (!faded.empty()) c.push_back({"No fades", "", [this, faded] { if (auto* p = proj()) for (auto* a : faded) p->set_fades(*a, 0, 0); }});
+    open_menu(c);
+}
+bool TracksView::can(juce::CommandID id) const {
+    if (!shown) return false;
+    const auto sel = lanes.selected();
+    switch (id) {
+        case cmd::select_all: return std::any_of(lanes.tracks.begin(), lanes.tracks.end(), [](te::AudioTrack* t) { return t->getClips().size() > 0; });
+        case cmd::clear: case cmd::remove: case cmd::duplicate: return !sel.empty();
+        case cmd::split: {
+            const auto t = te::TimePosition::fromSeconds(playhead());
+            return std::any_of(sel.begin(), sel.end(), [t](te::Clip* c) { return c->getPosition().time.reduced(te::TimeDuration::fromSeconds(.001)).contains(t); });
+        }
+        default: return false;
+    }
+}
+void TracksView::act(juce::CommandID id) {
+    auto* p = proj();
+    if (!p || !can(id)) return;
+    switch (id) {
+        case cmd::select_all: lanes.all(); break;
+        case cmd::clear: lanes.picked.clear(); break;
+        case cmd::remove: p->remove_clips(lanes.selected()), lanes.picked.clear(); break;
+        case cmd::split: p->split(lanes.selected(), playhead()); break;
+        case cmd::duplicate: {
+            const auto made = p->duplicate(lanes.selected());
+            lanes.picked.assign(made.begin(), made.end());
+            break;
+        }
+        default: return;
+    }
+    still->repaint();
 }
 void TracksView::bring(const juce::StringArray& names, std::optional<juce::Point<int>> at) {
     auto* p = proj();

@@ -74,6 +74,26 @@ public:
     void set_arm(te::AudioTrack& t, bool on);
     void set_volume(te::AudioTrack& t, float db);
     void set_pan(te::AudioTrack& t, float pan);  // -1 left, 1 right
+    // Clips. Each call is one undo step; from drag_begin to drag_end all are one. Times in the edit's
+    // seconds, to the millisecond.
+    void drag_begin(const juce::String& what);
+    void drag_end() { dragging_ = false; }
+    // Why `c` cannot go onto `t`; empty if it can.
+    static juce::String refusal(const te::Clip& c, const te::AudioTrack& t);
+    // To start at `at`, onto `to` if one is given. Refused: nothing done, and the reason.
+    juce::String move_clip(te::Clip& c, double at, te::AudioTrack* to = nullptr);
+    // Its start or end to `at`; what it plays stays where it was, and it holds no more than its sound.
+    void trim_start(te::Clip& c, double at);
+    void trim_end(te::Clip& c, double at);
+    // What it holds now, again and again up to `end`.
+    void loop_to(te::Clip& c, double end);
+    void set_fades(te::AudioClipBase& c, double in, double out);
+    // The right halves, of those `at` falls in.
+    std::vector<te::Clip*> split(const std::vector<te::Clip*>& clips, double at);
+    // Copies `by` seconds later; by default right after the last of them.
+    std::vector<te::Clip*> duplicate(const std::vector<te::Clip*>& clips, std::optional<double> by = {});
+    void remove_clips(const std::vector<te::Clip*>& clips);
+
     // Whether the keyboard makes sound, and how loud (dB). The keys still reach whoever listens.
     void hear_keys(bool on, float db);
     void undo() { edit->getUndoManager().undo(); }
@@ -120,6 +140,8 @@ private:
     void listen_to_keys();
     void instrument(te::AudioTrack& t, float db);
     void ready();
+    void step(const juce::String& what) { if (!dragging_) edit->getUndoManager().beginNewTransaction(what); }
+    bool dragging_ = false;
     double length_ = 0, rate_ = 1, changed_at_ = 0, changed_ms_ = -1e9, loop_from_ = 0, loop_to_ = 0, changed_volume_ = -1e9;
 };
 

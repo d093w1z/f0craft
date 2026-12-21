@@ -320,6 +320,7 @@ struct Main : juce::Component, juce::KeyListener {
             case cmd::save: return m.own() ? "Save the project" : a.name(id);
             case cmd::undo: return m.own() ? (p && p->can_undo() ? "Undo: " + p->undo_steps()[0].toStdString() : "Undo") : a.name(id);
             case cmd::redo: return m.own() ? (p && p->can_redo() ? "Redo: " + p->redo_steps()[0].toStdString() : "Redo") : a.name(id);
+            case cmd::select_all: return m.own() ? "Select all clips" : "";
             default: return {};
         }
     }
@@ -334,6 +335,9 @@ struct Main : juce::Component, juce::KeyListener {
             case cmd::import: return view == studio && m.own();
             case cmd::play: case cmd::edit: return view == studio;
             case cmd::loop: return view == studio && !m.playing;
+            case cmd::select_all: case cmd::remove: case cmd::clear: case cmd::split: case cmd::duplicate:
+                if (m.own()) return view == studio && studio_view.tracks.can(id);
+                [[fallthrough]];
             default: return view == studio && studio_view.arrangement.can(id);
         }
     }
@@ -350,6 +354,9 @@ struct Main : juce::Component, juce::KeyListener {
             case cmd::play: return m.toggle();
             case cmd::loop: return m.repeat = !m.repeat, m.changed(Model::kTransport);
             case cmd::edit: return m.set_edit(!m.edit);
+            case cmd::select_all: case cmd::remove: case cmd::clear: case cmd::split: case cmd::duplicate:
+                if (m.own()) return studio_view.tracks.act(id);
+                [[fallthrough]];
             default: return studio_view.arrangement.act(id);
         }
     }

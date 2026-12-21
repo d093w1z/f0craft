@@ -346,6 +346,88 @@ void Project::set_pan(te::AudioTrack& t, float pan) {
     if (auto* p = t.getVolumePlugin()) one_step(*edit, changed_volume_), p->setPan(pan);
 }
 
+// --- clips ---
+
+static double to_ms(double t) { return std::max(0.0, std::round(t * 1000) / 1000); }
+static te::TimePosition at_(double t) { return te::TimePosition::fromSeconds(t); }
+
+void Project::drag_begin(const juce::String& what) { dragging_ = false, step(what), dragging_ = true; }
+juce::String Project::refusal(const te::Clip& c, const te::AudioTrack& t) {
+    if (!dynamic_cast<const te::MidiClip*>(&c)) return {};
+    for (auto* p : t.pluginList) if (p->isSynth()) return {};
+    return "A MIDI clip needs a track with an instrument; " + t.getName() + " plays audio";
+}
+juce::String Project::move_clip(te::Clip& c, double at, te::AudioTrack* to) {
+    if (to && to != c.getTrack()) if (auto why = refusal(c, *to); why.isNotEmpty()) return why;
+    step("Move clip");
+    if (to && to != c.getTrack()) c.moveTo(*to);
+    c.setStart(at_(to_ms(at)), false, true);
+    return {};
+}
+void Project::trim_start(te::Clip& c, double at) {
+    const auto p = c.getPosition();
+    const double s = p.getStart().inSeconds(), lo = c.isLooping() ? 0 : s - p.getOffset().inSeconds();
+    step("Trim clip");
+    c.setStart(at_(std::clamp(to_ms(at), to_ms(lo), p.getEnd().inSeconds() - .001)), true, false);
+}
+void Project::trim_end(te::Clip& c, double at) {
+    const auto p = c.getPosition();
+    const double s = p.getStart().inSeconds();
+    double hi = 1e9;
+    if (auto* a = dynamic_cast<te::AudioClipBase*>(&c); a && !c.isLooping())
+        hi = s - p.getOffset().inSeconds() + a->getSourceLength().inSeconds() / std::max(1e-6, a->getSpeedRatio());
+    step("Trim clip");
+    c.setEnd(at_(std::clamp(to_ms(at), s + .001, std::max(s + .001, hi))), true);
+}
+void Project::loop_to(te::Clip& c, double end) {
+    step("Loop clip");
+    if (!c.isLooping()) {
+        const auto p = c.getPosition();
+        c.setLoopRange({te::toPosition(p.getOffset()), p.getLength()});
+        c.setOffset({});
+    }
+    const double s = c.getPosition().getStart().inSeconds();
+    c.setEnd(at_(std::max(s + .001, to_ms(end))), true);
+}
+void Project::set_fades(te::AudioClipBase& c, double in, double out) {
+    const double len = c.getPosition().getLength().inSeconds();
+    in = std::clamp(to_ms(in), 0.0, len), out = std::clamp(to_ms(out), 0.0, len - in);
+    step("Fade");
+    c.setFadeIn(te::TimeDuration::fromSeconds(in)), c.setFadeOut(te::TimeDuration::fromSeconds(out));
+}
+std::vector<te::Clip*> Project::split(const std::vector<te::Clip*>& clips, double at) {
+    std::vector<te::Clip*> made;
+    step("Split");
+    for (auto* c : clips)
+        if (auto* t = c->getClipTrack(); t && c->getPosition().time.reduced(te::TimeDuration::fromSeconds(.001)).contains(at_(to_ms(at))))
+            if (auto* n = t->splitClip(*c, at_(to_ms(at)))) made.push_back(n);
+    return made;
+}
+std::vector<te::Clip*> Project::duplicate(const std::vector<te::Clip*>& clips, std::optional<double> by) {
+    std::vector<te::Clip*> made;
+    if (clips.empty()) return made;
+    if (!by) {
+        double lo = 1e18, hi = 0;
+        for (auto* c : clips) lo = std::min(lo, c->getPosition().getStart().inSeconds()), hi = std::max(hi, c->getPosition().getEnd().inSeconds());
+        by = hi - lo;
+    }
+    step(clips.size() > 1 ? "Duplicate clips" : "Duplicate clip");
+    for (auto* c : clips)
+        if (auto n = te::duplicateClip(*c)) {
+            n->setStart(at_(to_ms(c->getPosition().getStart().inSeconds() + *by)), false, true);
+            made.push_back(n.get());
+        }
+    return made;
+}
+void Project::remove_clips(const std::vector<te::Clip*>& clips) {
+    if (clips.empty()) return;
+    step(clips.size() > 1 ? "Remove clips" : "Remove clip");
+    for (auto* c : clips) {
+        std::erase_if(parts, [&](const Part& p) { return p.clip.get() == c; });
+        c->removeFromParent();
+    }
+}
+
 void Project::changeListenerCallback(juce::ChangeBroadcaster*) {
     waves_ = te::BandlimitedWaveLookupTables::getLookupTables(engine.getDeviceManager().getSampleRate());
     listen_to_keys();

@@ -36,6 +36,38 @@ struct Lanes {
             if (const auto r = clips[k]->getPosition().time; s >= r.getStart().inSeconds() && s < r.getEnd().inSeconds()) return clips[k];
         return nullptr;
     }
+    // The clips selected.
+    std::vector<te::Clip::Ptr> picked;
+    bool has(const te::Clip* c) const { return std::any_of(picked.begin(), picked.end(), [c](const auto& p) { return p.get() == c; }); }
+    std::vector<te::Clip*> selected() const {
+        std::vector<te::Clip*> v;
+        for (const auto& p : picked) if (p->state.getParent().isValid()) v.push_back(p.get());
+        return v;
+    }
+    // A click: that clip alone, or with Shift added or taken out. One already selected keeps the rest, to drag them.
+    void click(te::Clip* c, bool shift) {
+        if (shift) { if (!c) return; if (has(c)) std::erase_if(picked, [c](const auto& p) { return p.get() == c; }); else picked.push_back(c); return; }
+        if (!c || !has(c)) picked.clear();
+        if (c && !has(c)) picked.push_back(c);
+    }
+    // `base` and the clips the box crosses.
+    void box(juce::Rectangle<float> r, std::vector<te::Clip::Ptr> base) {
+        picked = std::move(base);
+        for (std::size_t i = 0; i < tracks.size(); ++i) {
+            if (float(top(i) + kLane) < r.getY() || float(top(i)) > r.getBottom()) continue;
+            for (auto* c : tracks[i]->getClips())
+                if (const auto t = c->getPosition().time; line.X(t.getEnd().inSeconds()) >= r.getX() && line.X(t.getStart().inSeconds()) <= r.getRight() && !has(c)) picked.push_back(c);
+        }
+    }
+    void all() {
+        picked.clear();
+        for (auto* t : tracks) for (auto* c : t->getClips()) picked.push_back(c);
+    }
+    // As the roll snaps: to a beat, an 1/8 or a 1/16 as the zoom allows; `free` (Alt) to the millisecond.
+    double snap(double t, bool free) const {
+        const double wide = line.beat_len * line.pps;
+        return line.snap(t, wide >= 96 ? 4 : wide >= 48 ? 2 : 1, free);
+    }
     // A project's tracks; the keyboard's own is not one to show.
     static std::vector<te::AudioTrack*> of(const Project& p) {
         std::vector<te::AudioTrack*> v;
@@ -59,6 +91,9 @@ public:
     // Audio and MIDI files into the project: at a point of this view (dropped), or at the playhead (none).
     void bring(const juce::StringArray& files, std::optional<juce::Point<int>> at);
     void import_dialog();  // Ctrl I
+    // Of the actions with keys, those on clips: select all, remove, clear, split, duplicate.
+    bool can(juce::CommandID id) const;
+    void act(juce::CommandID id);
     bool isInterestedInFileDrag(const juce::StringArray&) override { return shown != nullptr; }
     void filesDropped(const juce::StringArray& files, int x, int y) override { bring(files, juce::Point<int>(x, y)); }
 
@@ -78,6 +113,8 @@ private:
     void use(const Project* p);
     Project* proj() const { return const_cast<Project*>(shown); }
     void menu(te::AudioTrack* on);  // right-click on a header, or on the lanes with none
+    void clip_menu(double at);      // right-click on a clip, at that time
+    double playhead() const { return shown ? shown->edit->getTransport().getPosition().inSeconds() : 0; }
     void refresh();  // the edit changed
     void again();    // draw the still pictures again
     void zoom(double f, double px);
