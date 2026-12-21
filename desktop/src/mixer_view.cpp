@@ -8,7 +8,7 @@
 namespace f0craft::desk {
 
 namespace {
-constexpr int kStrip = 100, kSlots = 3;
+constexpr int kStrip = 100, kSlots = 4;
 constexpr float kFloor = -60;
 
 std::string db_text(double d) { return juce::String(d, 1).toStdString() + " dB"; }
@@ -63,12 +63,14 @@ struct MixerView::Strip : juce::Component {
             has_sound = true;
         }
         for (auto* e : effects(list)) {
+            if (int(slots.size()) >= kSlots) break;
             te::Plugin::Ptr keep(e);
-            auto& b = *slots.emplace_back(std::make_unique<Button>(e->getName().toStdString(), [keep] { keep->showWindowExplicitly(); }, Button::plain));
-            b.left = true, b.tip(e->getName().toStdString() + ": its window");
+            auto& b = *slots.emplace_back(std::make_unique<Button>(e->getName().toStdString(), [this, keep] { effect_menu(keep); }, Button::plain));
+            b.left = true, b.tip(e->getName().toStdString() + ": settings, bypass, order");
             if (!e->isEnabled()) b.ink = Token::muted;
         }
-        while (slots.size() < kSlots) slots.emplace_back(std::make_unique<Button>("Empty", [] {}, Button::plain))->enabled(false).left = true;
+        if (int(slots.size()) < kSlots) slots.emplace_back(std::make_unique<Button>("Add effect…", [this] { add_menu(); }, Button::plain))->left = true;
+        while (int(slots.size()) < kSlots) slots.emplace_back(std::make_unique<Button>("", [] {}, Button::plain))->enabled(false);
         for (auto& b : slots) addAndMakeVisible(*b);
         signature = names(p, t);
         update();
@@ -107,6 +109,51 @@ struct MixerView::Strip : juce::Component {
             });
         }});
         open_menu(menu);
+    }
+    void add_menu() {
+        std::vector<Command> menu;
+        for (int i = 0; i < Project::kEffects; ++i) {
+            const auto e = Project::Effect(i);
+            menu.push_back({Project::effect_name(e), "", [this, e] { p.add_effect(t, e); }});
+        }
+        open_menu(menu);
+    }
+    void effect_menu(te::Plugin::Ptr e) {
+        const auto fx = p.effects_of(t);
+        const int at = int(std::find(fx.begin(), fx.end(), e.get()) - fx.begin());
+        std::vector<Command> menu;
+        menu.push_back({"Settings…", "", [this, e] { settings(e); }});
+        menu.push_back({e->isEnabled() ? "Bypass" : "Use", "", [this, e] { p.bypass_effect(*e, e->isEnabled()); }});
+        menu.push_back({"Move earlier", "", [this, e, at] { p.move_effect(t, *e, at - 1); }, at == 0});
+        menu.push_back({"Move later", "", [this, e, at] { p.move_effect(t, *e, at + 1); }, at + 1 >= int(fx.size())});
+        menu.push_back({"Remove", "", [this, e] { p.remove_effect(*e); }});
+        open_menu(menu);
+    }
+    // One panel for any effect: a slider for each of its parameters.
+    struct Panel : juce::Component {
+        Panel(Project& pr, te::Plugin::Ptr pl) : plugin(pl) {
+            for (int i = 0; i < plugin->getNumAutomatableParameters(); ++i) {
+                auto a = plugin->getAutomatableParameter(i);
+                const auto r = a->getValueRange();
+                const double now = a->getCurrentValue(), step = (r.getEnd() - r.getStart()) / 200;
+                auto& v = *values.emplace_back(std::make_unique<Value>(a->getParameterName().toStdString(), Value::Range{r.getStart(), r.getEnd(), step, now}, now,
+                    [a](double d) { return a->valueToString(float(d)).toStdString(); },
+                    [](const std::string& x) { return juce::String(x).getDoubleValue(); },
+                    [&pr, pl, i](double d) { pr.set_effect_param(*pl, i, float(d)); }));
+                v.setTitle(a->getParameterName());
+                addAndMakeVisible(v);
+            }
+            setSize(400, std::max(1, (int(values.size()) + 1) / 2) * 28 + 8);
+        }
+        void resized() override {
+            const int half = std::max(1, (int(values.size()) + 1) / 2);
+            for (int i = 0; i < int(values.size()); ++i) values[std::size_t(i)]->setBounds(4 + (i / half) * 200, 4 + (i % half) * 28, 192, 25);
+        }
+        te::Plugin::Ptr plugin;
+        std::vector<std::unique_ptr<Value>> values;
+    };
+    void settings(te::Plugin::Ptr e) {
+        juce::CallOutBox::launchAsynchronously(std::make_unique<Panel>(p, e), getScreenBounds(), nullptr);
     }
     std::vector<std::unique_ptr<Button>> slots;
     juce::String signature;

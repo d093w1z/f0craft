@@ -93,6 +93,17 @@ public:
     void set_release(te::AudioTrack& t, float sec);
     float tone_of(te::AudioTrack& t), release_of(te::AudioTrack& t);  // -1 if not a synth
     void set_master_pan(float pan);
+
+    // Effects of a strip (a null track: the master): Tracktion's own, in order, before the volume. Each is one undo step.
+    enum class Effect { equaliser, compressor, reverb, delay, chorus };
+    static constexpr int kEffects = 5;
+    static const char* effect_name(Effect e);
+    te::Plugin* add_effect(te::AudioTrack* t, Effect e);
+    std::vector<te::Plugin*> effects_of(te::AudioTrack* t);  // in order
+    void remove_effect(te::Plugin& p);
+    void move_effect(te::AudioTrack* t, te::Plugin& p, int to);  // to place `to` among the effects, from 0
+    void bypass_effect(te::Plugin& p, bool on);
+    void set_effect_param(te::Plugin& p, int index, float value);  // joins changes within a moment
     // Clips. Each call is one undo step; from drag_begin to drag_end all are one. Times in the edit's
     // seconds, to the millisecond.
     void drag_begin(const juce::String& what);

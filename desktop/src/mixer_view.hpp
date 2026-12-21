@@ -13,7 +13,7 @@ public:
     ~MixerView() override;
     void use(Project* p);  // null: none
     void frame();          // with every picture of the screen: the meters, and what changed
-    int height_for(int) override { return 268; }
+    int height_for(int) override { return 320; }
     int wanted_width() override { return 200; }
     void resized() override;
     void paint(juce::Graphics& g) override;

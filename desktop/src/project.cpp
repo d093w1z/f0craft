@@ -482,6 +482,55 @@ void Project::set_pan(te::AudioTrack& t, float pan) {
 void Project::set_master_volume(float db) {
     if (auto p = edit->getMasterVolumePlugin()) one_step(*edit, changed_volume_), p->setVolumeDb(db);
 }
+const char* Project::effect_name(Effect e) {
+    static const char* n[] = {"Equaliser", "Compressor", "Reverb", "Delay", "Chorus"};
+    return n[int(e)];
+}
+static te::PluginList& list_of(te::Edit& e, te::AudioTrack* t) { return t ? t->pluginList : e.getMasterPluginList(); }
+static bool is_effect(te::Plugin* x) {
+    return dynamic_cast<te::EqualiserPlugin*>(x) || dynamic_cast<te::CompressorPlugin*>(x) || dynamic_cast<te::ReverbPlugin*>(x) ||
+           dynamic_cast<te::DelayPlugin*>(x) || dynamic_cast<te::ChorusPlugin*>(x);
+}
+std::vector<te::Plugin*> Project::effects_of(te::AudioTrack* t) {
+    std::vector<te::Plugin*> v;
+    for (auto* x : list_of(*edit, t))
+        if (is_effect(x)) v.push_back(x);
+    return v;
+}
+te::Plugin* Project::add_effect(te::AudioTrack* t, Effect e) {
+    static const char* types[] = {te::EqualiserPlugin::xmlTypeName, te::CompressorPlugin::xmlTypeName, te::ReverbPlugin::xmlTypeName,
+                                  te::DelayPlugin::xmlTypeName, te::ChorusPlugin::xmlTypeName};
+    auto& list = list_of(*edit, t);
+    int at = 0, n = 0;
+    for (auto* x : list) {
+        if (dynamic_cast<te::VolumeAndPanPlugin*>(x)) at = n;
+        ++n;
+    }
+    edit->getUndoManager().beginNewTransaction("Add effect");
+    auto p = edit->getPluginCache().createNewPlugin(types[int(e)], {});
+    if (!p) return nullptr;
+    list.insertPlugin(p, at, nullptr);
+    return p.get();
+}
+void Project::remove_effect(te::Plugin& p) {
+    edit->getUndoManager().beginNewTransaction("Remove effect");
+    p.deleteFromParent();
+}
+void Project::move_effect(te::AudioTrack* t, te::Plugin& p, int to) {
+    const auto fx = effects_of(t);
+    to = std::clamp(to, 0, int(fx.size()) - 1);
+    auto parent = p.state.getParent();
+    if (!parent.isValid() || fx[std::size_t(to)] == &p) return;
+    edit->getUndoManager().beginNewTransaction("Move effect");
+    parent.moveChild(parent.indexOf(p.state), parent.indexOf(fx[std::size_t(to)]->state), &edit->getUndoManager());
+}
+void Project::bypass_effect(te::Plugin& p, bool on) {
+    edit->getUndoManager().beginNewTransaction(on ? "Bypass effect" : "Use effect");
+    p.setEnabled(!on);
+}
+void Project::set_effect_param(te::Plugin& p, int index, float value) {
+    if (auto a = p.getAutomatableParameter(index)) one_step(*edit, changed_volume_), a->setParameter(value, juce::sendNotification);
+}
 void Project::set_master_pan(float pan) {
     if (auto p = edit->getMasterVolumePlugin()) one_step(*edit, changed_volume_), p->setPan(pan);
 }
