@@ -258,4 +258,13 @@ Expected expected_at(const Notes& notes, double at, double ahead) {
     return e;
 }
 
+bool newer_version(const std::string& have, const std::string& latest) {
+    static const std::regex re(R"(v?(\d{1,3})\.(\d{1,3})\.(\d{1,3}))");
+    std::smatch a, b;
+    if (!std::regex_match(have, a, re) || !std::regex_match(latest, b, re)) return false;
+    for (int i = 1; i <= 3; ++i)
+        if (const int x = std::stoi(a[i]), y = std::stoi(b[i]); x != y) return y > x;
+    return false;
+}
+
 }  // namespace f0craft::desk

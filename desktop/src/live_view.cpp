@@ -428,6 +428,10 @@ void SetupView::refill() {
             hear->options({{"1", "On"}, {"0", "Off"}}, m.prefs->getBoolValue("hearKeys", true) ? "1" : "0");
             hear->on_choose = [this](const std::string& v) { m.prefs->setValue("hearKeys", v == "1"), m.apply_keys(); };
             c.add(labelled("Hear my keyboard", std::move(hear)));
+            auto update = std::make_unique<Select>("Look for a new version");
+            update->options({{"1", "Once a day"}, {"0", "Never"}}, m.prefs->getBoolValue("updateCheck", true) ? "1" : "0");
+            update->on_choose = [this](const std::string& v) { m.prefs->setValue("updateCheck", v == "1"); };
+            c.add(labelled("New versions", std::move(update)));
             auto loud = std::make_unique<Value>("Keyboard volume", Value::Range{-30, 0, 1, -6}, m.prefs->getDoubleValue("keysDb", -6), [](double v) { return std::to_string(std::lround(v)) + " dB"; },
                 [](const std::string& s) { return juce::String(s).getDoubleValue(); }, [this](double v) { m.prefs->setValue("keysDb", v), m.apply_keys(); });
             c.add(labelled("Keyboard volume", std::move(loud)));

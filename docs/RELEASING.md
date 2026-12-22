@@ -3,6 +3,9 @@
 A tag such as `v1.2.3` publishes one version of everything (`.github/workflows/release.yml`), after the tests:
 
 - the phone app, as an APK on the repository's **Releases** page, with its checksum;
+- the desktop app for Linux, as an AppImage (`F0Craft-1.2.3-x86_64.AppImage`) with the same checksum file; it is built,
+  tested and started on a clean Debian first, and takes its version from the tag. The app tells its user, once a day
+  at most, that a newer version exists (a request to GitHub's releases, nothing about the user; Setup turns it off);
 - the server, as `ghcr.io/d093w1z/f0craft-server:1.2.3` and `:latest`.
 
 ```sh

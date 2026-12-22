@@ -5,6 +5,18 @@ a microphone or a MIDI keyboard. F0Craft shows your pitch or chords as you play,
 along with at any speed from half to 1.25x, scores your takes and makes exercises from what went
 wrong. Everything runs on your own computer, or on it and a server of yours.
 
+## Desktop app
+
+Studio, Live and Setup in a window of its own. On Linux, download `F0Craft-VERSION-x86_64.AppImage` from the
+[latest release](https://github.com/d093w1z/f0craft/releases/latest), then make it runnable and start it:
+
+    chmod +x F0Craft-*.AppImage
+    ./F0Craft-*.AppImage
+
+Check the download against `SHA256SUMS` on the same page (`sha256sum -c --ignore-missing SHA256SUMS`). Once a day
+the app looks whether a newer version exists and says so; Setup turns that off. To build it yourself, see
+[Building the desktop app](#building-the-desktop-app).
+
 ## Install
 
 You need Linux with PipeWire, and the packages below. F0Craft is developed on Arch.
@@ -29,10 +41,9 @@ Then, in the folder where you want F0Craft:
 The first start downloads and builds for a few minutes. Then the browser opens at
 <http://127.0.0.1:8000>. Press Ctrl+C in the terminal to stop.
 
-## Desktop app
+## Building the desktop app
 
-The same Studio, Live and Setup in a window of its own, without a browser. It's new: the browser version stays.
-Do the steps above first, as the desktop app uses the same library and analysis. Build it once, which can take
+The browser version stays. Do the steps above first, as the desktop app uses the same library and analysis. Build it once, which can take
 a good while and about 2 GB of disk:
 
     sudo pacman -S --needed cmake ninja libxrandr libxinerama libxcursor libxi   # Arch

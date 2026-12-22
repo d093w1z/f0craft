@@ -94,4 +94,7 @@ template <class F> std::string advice(int p, const std::vector<int>& due, F name
 struct Expected { std::vector<int> now, next; };  // the keys to play now, and the ones that come next
 Expected expected_at(const Notes& notes, double at, double ahead = 2);
 
+// Whether version `latest` ("v1.2.3" or "1.2.3") is higher than `have`; false if either is not a version.
+bool newer_version(const std::string& have, const std::string& latest);
+
 }  // namespace f0craft::desk

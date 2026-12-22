@@ -197,6 +197,7 @@ struct Main : juce::Component, juce::KeyListener {
         if (args.has("--check")) checking = true, check = juce::File::getCurrentWorkingDirectory().getChildFile(args.after("--check"));
         play_for = args.after("--play").getDoubleValue(), tracks_for = args.after("--tracks").getIntValue();
         if (args.has("--edit")) m.edit = true;
+        if (!checking && !args.has("--silent")) update_check();
         if (args.has("--project")) m.project_from_song(args.after("--song").toStdString());
         if (const auto d = args.after("--dock"); d.isNotEmpty()) m.dock = d == "coach" ? Model::coach : d == "progress" ? Model::progress_tab : d == "mixer" ? Model::mixer : d == "fit" ? Model::fit : Model::takes;
         auto v = args.after("--view");
@@ -273,6 +274,24 @@ struct Main : juce::Component, juce::KeyListener {
             Button::paintButton(g, over, down);
         }
     };
+
+    // Once a day at most, asks GitHub for the latest version. Nothing is sent but the request itself.
+    void update_check() {
+        if (!m.prefs->getBoolValue("updateCheck", true)) return;
+        const auto now = juce::Time::currentTimeMillis();
+        if (now - m.prefs->getValue("updateChecked", "0").getLargeIntValue() < 24 * 3600 * 1000) return;
+        m.prefs->setValue("updateChecked", juce::String(now));
+        juce::Thread::launch([self = SafePointer<Main>(this)] {
+            const auto in = juce::URL("https://api.github.com/repos/d093w1z/f0craft/releases/latest")
+                                .createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress).withExtraHeaders("User-Agent: F0Craft").withConnectionTimeoutMs(10'000));
+            if (!in) return;
+            const auto tag = juce::JSON::parse(in->readEntireStreamAsString())["tag_name"].toString();
+            if (!newer_version(F0CRAFT_VERSION, tag.toStdString())) return;
+            juce::MessageManager::callAsync([self, tag] {
+                if (self) self->m.toast("Version " + tag.trimCharactersAtStart("v").toStdString() + " is out: github.com/d093w1z/f0craft/releases/latest");
+            });
+        });
+    }
 
     // --- what comes over the window ---
     void open(std::unique_ptr<Over> o) {

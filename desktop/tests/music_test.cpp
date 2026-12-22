@@ -36,6 +36,7 @@ int main() {
     const Notes n = {note(1, 0, 1, .2), note(1, 0, 1, .2, "human_edit"), note(1, 0, 1, .5)};
     assert(surer(n, 0).size() == 3 && surer(n, .5).size() == 2 && surer(n, .6).size() == 1);
 
+    assert(newer_version("0.2.0", "v0.10.0") && newer_version("1.2.3", "v2.0.0") && !newer_version("1.2.3", "v1.2.3") && !newer_version("1.2.3", "v1.2.0") && !newer_version("1.2.3", "nightly"));
     assert(note_name(60) == "C4" && harp_tab(62, "C") == "−1" && harp_tab(61, "C") == "−1'" && guitar_spot(64) == std::pair(1, 0));
     assert(chord_tones("C", "maj") == std::vector<int>({60, 64, 67}) && parse_chord("Am7/G")->root == "A" && !parse_chord("hello"));
 }

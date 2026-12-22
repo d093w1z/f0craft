@@ -4,6 +4,10 @@
 #   cmake -S desktop -B build-desktop -G Ninja && ninja -C build-desktop
 cmake_minimum_required(VERSION 3.24)
 project(f0craft_desktop VERSION 0.2.0 LANGUAGES C CXX)
+set(F0CRAFT_RELEASE "" CACHE STRING "the version of a release, from its tag (1.2.3)")
+if(F0CRAFT_RELEASE)
+  set(PROJECT_VERSION ${F0CRAFT_RELEASE})
+endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)

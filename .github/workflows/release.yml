@@ -43,6 +43,14 @@ jobs:
         run: |
           docker build -t "$IMAGE:$VERSION" -t "$IMAGE:latest" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --label "org.opencontainers.image.version=$VERSION" .
           server/check.sh "$IMAGE:$VERSION"
+      - name: Build and check the desktop app
+        run: |
+          sudo apt-get update && sudo apt-get install -y g++ ninja-build cmake pkg-config xvfb librubberband-dev libaubio-dev libsqlite3-dev \
+            libasound2-dev libjack-jackd2-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libfreetype-dev libfontconfig1-dev
+          cmake -S desktop -B build-desktop -G Ninja "-DF0CRAFT_RELEASE=$VERSION" && ninja -C build-desktop
+          F0CRAFT_UNTIMED=1 ctest --test-dir build-desktop --output-on-failure
+          desktop/package.sh build-desktop "out/F0Craft-$VERSION-x86_64.AppImage"
+          docker run --rm -v "$PWD:/work" debian:trixie-slim /work/desktop/check_package.sh "/work/out/F0Craft-$VERSION-x86_64.AppImage"
       - name: Publish both
         env:
           GH_TOKEN: ${{ github.token }}
