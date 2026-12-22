@@ -190,14 +190,14 @@ public:
     te::Engine& engine;
     std::unique_ptr<te::Edit> edit;
     double bpm = 120;  // of the song at its own speed, where it starts
+    // A part of `t`'s notes, each at beat(its seconds) from the clip's start.
+    static void fill(te::MidiClip& clip, const umds::Track& t, const std::function<double(double)>& beat, juce::UndoManager* um);
 
 private:
     static juce::StringArray steps(juce::StringArray s) { for (auto& x : s) if (x.isEmpty()) x = "Edit"; return s; }
     Project(te::Engine& e, double bpm, std::unique_ptr<te::Edit> loaded = {});
     juce::ValueTree snapshot();                  // the edit as it is now, to write on any thread
     juce::File take_in(const juce::File& audio);  // the copy in audio/
-    // A part of `t`'s notes, each at beat(its seconds) from the clip's start.
-    static void fill(te::MidiClip& clip, const umds::Track& t, const std::function<double(double)>& beat, juce::UndoManager* um);
     void timerCallback() override;               // the autosave
     juce::File folder_;
     std::future<bool> writing_;

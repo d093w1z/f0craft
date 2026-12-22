@@ -795,7 +795,11 @@ void Model::record() {
     if (recorder_) return stop();
     if (!own_ || !project_ || playing) return;
     bool sound = false, keys = false;
-    for (auto* t : project_->tracks()) if (armed(*t)) (keyed(*t) ? keys : sound) = true;
+    for (auto* t : project_->tracks())
+        if (armed(*t)) {
+            (keyed(*t) ? keys : sound) = true;
+            if (keyed(*t) && t->getClips().isEmpty()) sound = true;  // an empty one is written from the microphone
+        }
     if (!sound && !keys) return toast("Arm a track to record on first");
     auto& ears = engine_->ears();
     auto& tr = project_->edit->getTransport();

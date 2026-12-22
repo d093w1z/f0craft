@@ -1,7 +1,8 @@
 // Recording onto the armed tracks: what came in on the microphone and the MIDI keys while the song
 // played, in time with it. Ears hands it each period on the sample clock; a thread of its own writes
 // the sound as it comes, so that a crash keeps what was played. keep() then puts it on the tracks: a
-// take for each pass of a loop, the last one heard.
+// take for each pass of a loop, the last one heard. An armed MIDI track that got no keys is written from
+// the sound.
 #pragma once
 
 #include "project.hpp"
@@ -10,6 +11,10 @@
 #include <atomic>
 
 namespace f0craft::desk {
+
+// The notes in a recorded sound, cut with the whole of it in view (session::pitched_take): seconds from its
+// start, each with its confidence, source, cents and pitch curve.
+umds::Track listen(const float* x, std::size_t n, double rate);
 
 class Recorder : juce::Thread {
 public:

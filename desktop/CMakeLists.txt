@@ -50,7 +50,7 @@ target_compile_definitions(f0craft_desk PUBLIC
   INTERFACE $<TARGET_PROPERTY:f0craft_desk,COMPILE_DEFINITIONS>)
 target_link_libraries(f0craft_desk
   PRIVATE tracktion::tracktion_engine juce::juce_audio_utils juce::juce_recommended_config_flags
-  PUBLIC atomic PkgConfig::RUBBERBAND PkgConfig::SQLITE PkgConfig::AUBIO nlohmann_json::nlohmann_json f0craft_scoring)
+  PUBLIC atomic PkgConfig::RUBBERBAND PkgConfig::SQLITE PkgConfig::AUBIO nlohmann_json::nlohmann_json f0craft_scoring f0craft_session)
 
 # The name other JACK programs and PipeWire show.
 set_source_files_properties(${juce_SOURCE_DIR}/modules/juce_audio_devices/juce_audio_devices.cpp PROPERTIES COMPILE_DEFINITIONS "JUCE_JACK_CLIENT_NAME=\"F0Craft\"")
@@ -161,6 +161,10 @@ target_link_libraries(practise_test PRIVATE f0craft_desk)
 target_compile_definitions(practise_test PRIVATE F0CRAFT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_compile_options(practise_test PRIVATE -UNDEBUG)
 add_test(NAME practise_test COMMAND practise_test)
+add_executable(listen_test tests/listen_test.cpp)
+target_link_libraries(listen_test PRIVATE f0craft_desk)
+target_compile_options(listen_test PRIVATE -UNDEBUG)
+add_test(NAME listen_test COMMAND listen_test)
 add_executable(render_test tests/render_test.cpp)
 target_link_libraries(render_test PRIVATE f0craft_desk)
 target_compile_options(render_test PRIVATE -UNDEBUG)

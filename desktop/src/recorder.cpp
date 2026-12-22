@@ -1,6 +1,25 @@
 #include "recorder.hpp"
 
+#include "dsp/pitch_tracker.hpp"
+#include "session/session_take.hpp"
+
 namespace f0craft::desk {
+
+umds::Track listen(const float* x, std::size_t n, double rate) {
+    dsp::PitchTracker tracker(dsp::pitch_config("melodic", std::uint32_t(rate)));
+    const auto hop = tracker.config().hop_size;
+    std::vector<session::HarpFrame> frames;
+    dsp::PitchFrame fr{};
+    for (std::size_t i = 0; i + hop <= n; i += hop) {
+        if (!tracker.process(x + i, fr)) continue;
+        session::HarpFrame f{};
+        f.sample = fr.sample_index, f.rms_db = fr.rms_db, f.freq_hz = fr.freq_hz, f.midi_float = fr.midi_float, f.confidence = fr.confidence;
+        f.pitched = fr.pitched, f.bands_db = fr.bands_db;
+        if (f.pitched) f.cents = 100.0f * (fr.midi_float - std::round(fr.midi_float));
+        frames.push_back(f);
+    }
+    return session::pitched_take(frames, {.sample_rate = std::uint32_t(rate)}, "melodic", hop);
+}
 
 Recorder::Recorder(Setup s) : juce::Thread("Recorder"), s_(std::move(s)), fifo_(int(s_.rate) * 4) {
     ring_.resize(std::size_t(fifo_.getTotalSize())), heard_.reserve(4096);
@@ -136,6 +155,35 @@ std::vector<te::Clip*> Recorder::keep(Project& p) {
             for (int pitch = 0; pitch < 128; ++pitch)
                 if (open[std::size_t(pitch)].first >= 0) notes.push_back({pitch, open[std::size_t(pitch)].second, open[std::size_t(pitch)].first, first + n});
             const auto early = std::int64_t(0.05 * s_.rate);  // a note a little before a take's start is its first
+            if (notes.empty() && s_.wav != juce::File()) {  // no keys: written from what the microphone heard
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatReader> r(wav.createReaderFor(s_.wav.createInputStream().release(), true));
+                if (!r || r->lengthInSamples <= 0) continue;
+                juce::AudioBuffer<float> b(1, int(r->lengthInSamples));
+                r->read(&b, 0, b.getNumSamples(), 0, true, false);
+                const auto heard = listen(b.getReadPointer(0), std::size_t(b.getNumSamples()), s_.rate);
+                const auto sound0 = p0_ - s_.round_trip;
+                const auto sp2 = spans(sound0, n);
+                for (std::size_t i = 0; i < sp2.size(); ++i) {
+                    const auto at = place(sp2[i].from, sp2[i].pass);
+                    auto c = t->insertMIDIClip("Take " + juce::String(int(i) + 1), {sec(at), sec(at + sp2[i].to - sp2[i].from)}, nullptr);
+                    if (!c) continue;
+                    umds::Track part = heard;
+                    part.track_id = c->itemID.toString().toStdString(), part.role = "melody";
+                    std::erase_if(part.notes, [&](umds::Note& x) {
+                        const std::int64_t u = sound0 + std::llround(x.start_sec * s_.rate);
+                        if (u + early < sp2[i].from || u >= sp2[i].to) return true;
+                        x.start_sec = double(place(std::max(u, sp2[i].from), sp2[i].pass)) / s_.rate;
+                        x.duration_sec = std::min(x.duration_sec, double(sp2[i].to - std::max(u, sp2[i].from)) / s_.rate);
+                        return false;
+                    });
+                    const double b0 = ts.toBeats(sec(at)).inBeats();
+                    Project::fill(*c, part, [&](double s) { return ts.toBeats(te::TimePosition::fromSeconds(s)).inBeats() - b0; }, um);
+                    c->setName("Take " + juce::String(int(i) + 1));
+                    c->setMuted(i + 1 < sp2.size()), made.push_back(c.get());
+                }
+                continue;
+            }
             for (std::size_t i = 0; i < sp.size(); ++i) {
                 const auto at = place(sp[i].from, sp[i].pass);
                 auto c = t->insertMIDIClip("Take " + juce::String(int(i) + 1), {sec(at), sec(at + sp[i].to - sp[i].from)}, nullptr);
