@@ -1,5 +1,6 @@
 #include "live_view.hpp"
 
+#include "helper.hpp"
 #include "plugins.hpp"
 
 #include <algorithm>
@@ -381,6 +382,12 @@ void SetupView::refill() {
                 for (const auto& f : blocked) c.make<Text>(f.toStdString(), Token::muted);
                 c.make<Button>("Clear the block list", [this] { plugins::unblock(m.tracktion()); });
             }
+        }
+        if (std::error_code e; std::filesystem::exists(helper::dir(), e)) {
+            auto& c = column("Analysis");
+            named(c, "Fetched", says({{helper::ready(helper::Part::models) ? "With the models" : helper::ready(helper::Part::small) ? "Without the models" : "Not finished"}}));
+            c.make<Button>("Remove it", [this] { m.remove_helper(), refill(); });
+            hint(c, "The Python part fetched for imports and scoring, in " + helper::dir().string() + ".");
         }
         {
             auto& c = column("Preferences");

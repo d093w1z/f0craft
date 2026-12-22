@@ -1,6 +1,7 @@
 #include "model.hpp"
 
 #include "BinaryData.h"
+#include "helper.hpp"
 #include "plugins.hpp"
 #include "practice.hpp"
 #include "recorder.hpp"
@@ -637,6 +638,8 @@ void Model::export_midi(const std::string& what, const std::string& tracks, doub
 
 void Model::import_file(const juce::File& f, bool as_song) {
     const auto name = f.getFileName().toStdString();
+    const bool recording = !f.hasFileExtension("mid;midi;xml;musicxml;mxl");
+    if (!elsewhere_ && ((!api_up && !Api::can_start()) || (Api::helped() && recording && !helper::ready(helper::Part::models)))) return fetch_helper(recording);
     if (!api_up) return toast(Api::can_start() ? "The library is still starting. Try again in a moment." : "Importing needs the F0Craft server, which isn't on this computer.");
     const bool attach = !as_song && song() && f.hasFileExtension("mid;midi");  // a MIDI file adds parts to the open song
     const auto key = "upload-" + juce::Uuid().toString().toStdString();
@@ -1055,7 +1058,21 @@ void Model::keep_lesson(const std::string& session, json l) {
     }
     lessons[session] = std::move(l), changed(kDock);
 }
+void Model::fetch_helper(bool models) {
+    helper::offer(models, [this, alive = std::weak_ptr(alive_)](bool ok) {
+        if (alive.expired()) return;
+        if (ok) api_.stop();  // one started before the models were there starts again, with them
+        api_.launch();
+        if (ok) toast("Ready. The library is starting; import again in a moment.");
+    });
+}
+void Model::remove_helper() {
+    if (Api::helped()) api_.stop();
+    helper::remove();
+    toast("The analysis part was removed.");
+}
 void Model::write_lesson() {
+    if (!elsewhere_ && ((!api_up && !Api::can_start()) || (Api::helped() && !helper::ready(helper::Part::models)))) return fetch_helper(true);
     const auto id = selected;
     lessons[id] = "writing", changed(kDock);
     api_.ask("POST", "/tutor/lesson", {{"session_id", id}, {"instrument", kind}, {"key", key}, {"difficulty_level", int(difficulty)}}, [this, alive = std::weak_ptr(alive_), id](const Api::Answer& a) {

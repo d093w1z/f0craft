@@ -1,4 +1,5 @@
 #include "api.hpp"
+#include "helper.hpp"
 
 #include <juce_events/juce_events.h>
 
@@ -17,8 +18,24 @@ namespace fs = std::filesystem;
 
 namespace {
 std::string env(const char* name, const std::string& none) { const char* v = std::getenv(name); return v && *v ? v : none; }
-fs::path root() { return env("F0CRAFT_ROOT", F0CRAFT_ROOT); }
+fs::path root() {  // a checkout set up with ./f0craft setup, else what was fetched from inside the app
+    const fs::path own = env("F0CRAFT_ROOT", F0CRAFT_ROOT);
+    std::error_code e;
+    return fs::exists(own / ".venv/bin/python", e) || !helper::ready(helper::Part::small) ? own : helper::dir() / "src";
+}
 }  // namespace
+
+bool Api::helped() { return root() == helper::dir() / "src"; }
+void Api::launch() {
+    if (child_ <= 0 && can_start())
+        if (juce::StreamingSocket s; !s.connect("127.0.0.1", port_, 300)) start();
+}
+void Api::stop() {
+    if (child_ <= 0) return;
+    ::kill(child_, SIGTERM);
+    for (int i = 0; i < 20 && ::waitpid(child_, nullptr, WNOHANG) == 0; ++i) ::usleep(100'000);  // an analysis may hold it up: it goes when it can
+    child_ = 0;
+}
 
 fs::path Api::data() { return env("F0CRAFT_DATA", env("HOME", ".") + "/.local/share/f0craft"); }
 bool Api::elsewhere() { return fs::exists(fs::path(env("F0CRAFT_CONFIG", env("HOME", ".") + "/.config/f0craft")) / "connection.json"); }
@@ -26,14 +43,11 @@ bool Api::can_start() { std::error_code e; return fs::exists(root() / ".venv/bin
 std::string escaped(const std::string& s) { return juce::URL::addEscapeChars(juce::String::fromUTF8(s.c_str()), true).toStdString(); }
 
 Api::Api(bool start_it) : base_("http://127.0.0.1:" + env("F0CRAFT_API_PORT", "8000") + "/api/v1"), port_(std::atoi(env("F0CRAFT_API_PORT", "8000").c_str())) {
-    if (start_it && can_start())
-        if (juce::StreamingSocket s; !s.connect("127.0.0.1", port_, 300)) start();
+    if (start_it) launch();
 }
 Api::~Api() {
     pool_.removeAllJobs(true, 500);
-    if (child_ <= 0) return;
-    ::kill(child_, SIGTERM);
-    for (int i = 0; i < 20 && ::waitpid(child_, nullptr, WNOHANG) == 0; ++i) ::usleep(100'000);  // an analysis may hold it up: it goes when it can
+    stop();
 }
 
 void Api::start() {

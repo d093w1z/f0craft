@@ -40,7 +40,16 @@ file(CREATE_LINK ${RUBBERBAND_INCLUDE}/rubberband ${CMAKE_BINARY_DIR}/include/ru
 
 set(RT ${CMAKE_CURRENT_SOURCE_DIR}/../engine-rt/src)
 # Everything but the window; JUCE's modules are compiled once, here.
-add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp src/listedit.cpp src/separate.cpp src/scores.cpp src/music.cpp src/recorder.cpp src/plugins.cpp src/practice.cpp ${RT}/dsp/pitch_tracker.cpp)
+add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp src/listedit.cpp src/separate.cpp src/scores.cpp src/music.cpp src/recorder.cpp src/plugins.cpp src/practice.cpp src/helper.cpp ${RT}/dsp/pitch_tracker.cpp)
+# What the app fetches when there is no Python part (src/helper.cpp), set for each release: uv's file, and this version's source.
+set(F0CRAFT_UV_URL "" CACHE STRING "uv for the helper: the linux tar.gz of a pinned version")
+set(F0CRAFT_UV_SHA256 "" CACHE STRING "its SHA-256")
+set(F0CRAFT_UV_SIZE 0 CACHE STRING "its size in bytes")
+set(F0CRAFT_SOURCE_URL "" CACHE STRING "this version's source as a tar.gz")
+set(F0CRAFT_SOURCE_SHA256 "" CACHE STRING "its SHA-256")
+set(F0CRAFT_SOURCE_SIZE 0 CACHE STRING "its size in bytes")
+set_source_files_properties(src/helper.cpp PROPERTIES COMPILE_DEFINITIONS
+  "F0CRAFT_UV_URL=\"${F0CRAFT_UV_URL}\";F0CRAFT_UV_SHA256=\"${F0CRAFT_UV_SHA256}\";F0CRAFT_UV_SIZE=${F0CRAFT_UV_SIZE};F0CRAFT_SOURCE_URL=\"${F0CRAFT_SOURCE_URL}\";F0CRAFT_SOURCE_SHA256=\"${F0CRAFT_SOURCE_SHA256}\";F0CRAFT_SOURCE_SIZE=${F0CRAFT_SOURCE_SIZE}")
 target_include_directories(f0craft_desk PUBLIC src ${RT} ${CMAKE_BINARY_DIR}/include
   $<TARGET_PROPERTY:tracktion::tracktion_engine,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_definitions(f0craft_desk PUBLIC
@@ -221,3 +230,7 @@ target_compile_definitions(plugins_test PRIVATE F0CRAFT_TEST_PLUGINS="${CMAKE_CU
 target_compile_options(plugins_test PRIVATE -UNDEBUG)
 add_dependencies(plugins_test crash_plugin)
 add_test(NAME plugins_test COMMAND plugins_test)
+add_executable(helper_test tests/helper_test.cpp)
+target_link_libraries(helper_test PRIVATE f0craft_desk)
+target_compile_options(helper_test PRIVATE -UNDEBUG)
+add_test(NAME helper_test COMMAND helper_test)

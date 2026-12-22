@@ -128,6 +128,8 @@ public:
     std::string open_import;
     void import_file(const juce::File& f, bool as_song = false);
     void import_demo();
+    void fetch_helper(bool models);  // offers the Python part, when this computer has none (helper.hpp)
+    void remove_helper();
     void cancel_import(const std::string& key);
     void close_import(const std::string& key);
 

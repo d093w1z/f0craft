@@ -28,6 +28,9 @@ public:
     static std::filesystem::path data();  // the folder the library is in
     static bool elsewhere();              // the library is on a server of the user's
     static bool can_start();              // there is a server on this computer to start
+    static bool helped();                 // it is the one fetched from inside the app (helper.hpp)
+    void launch();                        // starts it, if it can and nothing answers
+    void stop();                          // the one started here
 
 private:
     Answer fetch(const std::string& method, const juce::URL& url, const std::string& body);
