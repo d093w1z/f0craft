@@ -40,7 +40,7 @@ file(CREATE_LINK ${RUBBERBAND_INCLUDE}/rubberband ${CMAKE_BINARY_DIR}/include/ru
 
 set(RT ${CMAKE_CURRENT_SOURCE_DIR}/../engine-rt/src)
 # Everything but the window; JUCE's modules are compiled once, here.
-add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp src/separate.cpp src/scores.cpp src/music.cpp src/recorder.cpp src/plugins.cpp ${RT}/dsp/pitch_tracker.cpp)
+add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp src/separate.cpp src/scores.cpp src/music.cpp src/recorder.cpp src/plugins.cpp src/practice.cpp ${RT}/dsp/pitch_tracker.cpp)
 target_include_directories(f0craft_desk PUBLIC src ${RT} ${CMAKE_BINARY_DIR}/include
   $<TARGET_PROPERTY:tracktion::tracktion_engine,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_definitions(f0craft_desk PUBLIC
@@ -50,7 +50,7 @@ target_compile_definitions(f0craft_desk PUBLIC
   INTERFACE $<TARGET_PROPERTY:f0craft_desk,COMPILE_DEFINITIONS>)
 target_link_libraries(f0craft_desk
   PRIVATE tracktion::tracktion_engine juce::juce_audio_utils juce::juce_recommended_config_flags
-  PUBLIC atomic PkgConfig::RUBBERBAND PkgConfig::SQLITE PkgConfig::AUBIO nlohmann_json::nlohmann_json)
+  PUBLIC atomic PkgConfig::RUBBERBAND PkgConfig::SQLITE PkgConfig::AUBIO nlohmann_json::nlohmann_json f0craft_scoring)
 
 # The name other JACK programs and PipeWire show.
 set_source_files_properties(${juce_SOURCE_DIR}/modules/juce_audio_devices/juce_audio_devices.cpp PROPERTIES COMPILE_DEFINITIONS "JUCE_JACK_CLIENT_NAME=\"F0Craft\"")
@@ -147,6 +147,11 @@ target_link_libraries(scores_test PRIVATE f0craft_desk)
 target_compile_definitions(scores_test PRIVATE F0CRAFT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_compile_options(scores_test PRIVATE -UNDEBUG)
 add_test(NAME scores_test COMMAND scores_test)
+add_executable(practise_test tests/practise_test.cpp)
+target_link_libraries(practise_test PRIVATE f0craft_desk)
+target_compile_definitions(practise_test PRIVATE F0CRAFT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_compile_options(practise_test PRIVATE -UNDEBUG)
+add_test(NAME practise_test COMMAND practise_test)
 add_executable(render_test tests/render_test.cpp)
 target_link_libraries(render_test PRIVATE f0craft_desk)
 target_compile_options(render_test PRIVATE -UNDEBUG)

@@ -128,6 +128,7 @@ public:
 
     // A MIDI clip to edit in the piano roll; null closes it.
     void open(te::MidiClip* c);
+    void practise(te::AudioTrack& t, te::MidiClip* c);  // its roll, played along with and scored
     te::MidiClip* open_clip() const { return opened.get(); }
     std::function<void()> on_open;
     double paint_ms = 0, worst_ms = 0;  // of the still picture

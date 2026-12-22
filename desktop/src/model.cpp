@@ -2,10 +2,12 @@
 
 #include "BinaryData.h"
 #include "plugins.hpp"
+#include "practice.hpp"
 #include "recorder.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 
 namespace f0craft::desk {
 
@@ -167,7 +169,7 @@ void Model::frame() {
     const auto before = now;
     now = engine_->now(), pressed = engine_->pressed();
     if (!before != !now) changed(kAll);
-    const bool on = (now && now->state != "stopped") || (own_ && project_ && project_->playing());
+    const bool on = (now && now->state != "stopped") || (own_ && practised.empty() && project_ && project_->playing());
     if (recorder_)
         if (const auto why = recorder_->trouble(); why.isNotEmpty() || !on) keep_recording(why.toStdString()), project_->stop();
     monitor();
@@ -453,6 +455,14 @@ void Model::use_part() {
             p->notes.push_back(std::make_shared<umds::Note>(std::move(x)));
         }
         hide = 0;
+    } else if (own_) {
+        const te::AudioTrack* found = nullptr;
+        if (project_) for (auto* x : project_->tracks()) if (x->itemID.toString().toStdString() == practised) found = x;
+        if (!found) return practised.clear(), part = nullptr, expected_.clear(), changed(kAll);
+        const auto t = part_of(*project_, *found);
+        *p = {t.track_id, t.role, t.instrument, t.provenance, t.algorithm.value_or(""), {}, {}, {}};
+        for (const auto& n : t.notes) p->notes.push_back(std::make_shared<umds::Note>(n));
+        hide = prefs->getDoubleValue(juce::String(hide_key()), 0);
     } else {
         const umds::Track *t = nullptr, *lanes = nullptr;
         if (doc)
@@ -488,6 +498,16 @@ void Model::load_peaks() {
     });
 }
 void Model::rename(bool is_song, const std::string& id, const std::string& name, Api::Done done) {
+    if (!is_song && own_ && project_) {  // a take of the project, in its folder
+        for (auto& h : history)
+            if (text(h, "session_id") == id) {
+                h["title"] = name.empty() ? json() : json(name);
+                auto all = h;
+                all["report"] = reports[id];
+                desk::keep_take(project_->folder(), all);
+            }
+        return changed(kDock), done(Api::Answer{.status = 200});
+    }
     api_.ask("PATCH", (is_song ? "/songs/" : "/sessions/") + id, {{"title", name}}, [this, alive = std::weak_ptr(alive_), is_song, done](const Api::Answer& a) {
         if (alive.expired()) return;
         if (a.ok()) { if (is_song) reload_songs(false); else load_history(); }
@@ -495,6 +515,12 @@ void Model::rename(bool is_song, const std::string& id, const std::string& name,
     });
 }
 void Model::remove(bool is_song, const std::string& id, Api::Done done) {
+    if (!is_song && own_ && project_) {
+        project_->folder().getChildFile("takes").getChildFile(juce::File::createLegalFileName(id) + ".json").deleteFile();
+        std::erase_if(history, [&](const json& h) { return text(h, "session_id") == id; });
+        if (selected == id) selected.clear(), marks_.clear();
+        return changed(kDock | kMarks), done(Api::Answer{.status = 200});
+    }
     api_.ask("DELETE", (is_song ? "/songs/" : "/sessions/") + id, nullptr, [this, alive = std::weak_ptr(alive_), is_song, id, done](const Api::Answer& a) {
         if (alive.expired()) return;
         done(a);
@@ -626,8 +652,9 @@ json Model::mix() const {
 }
 
 void Model::play(std::optional<Loop> region) {
-    if (own_ && project_ && blocked().empty()) return project_->play();  // a project just plays: no take, no score
-    if (!song() || !part || !blocked().empty()) return;
+    if (own_ && project_ && blocked().empty() && practised.empty()) return project_->play();  // a project just plays: no take, no score
+    if (own_ && !practised.empty()) use_part();  // as the roll has it now
+    if ((!own_ && !song()) || !part || !blocked().empty()) return;
     const auto r = region.value_or(loop);
     message.clear();
     const auto guide = kind == "harmonica" ? harp_expected(expected_, key) : json::array();
@@ -645,6 +672,18 @@ void Model::play(std::optional<Loop> region) {
                {"tag", {{"kind", "drill"}, {"song_id", song_id}, {"track_id", part->id}, {"title", text(*drill, "title")}}}};
         clicks = tempo;
         project_->loop(0, 0);
+    } else if (own_) {  // a track of the project: the project is the backing
+        if (expected_.empty()) return message = "This track has no notes to play", changed(kShell);
+        const double len = std::max(project_->length(), project_->edit->getLength().inSeconds() * project_->speed()), tempo = project_->bpm;
+        if (const int n = project_->edit->tempoSequence.getTimeSigAt(te::TimePosition()).numerator.get(); n >= 1 && n <= 16) bar = n;
+        jam = {{"duration_sec", len}, {"loop_start_sec", r.from}, {"loop_end_sec", r.to}, {"loop", repeat && r.to > 0}, {"playback_rate", speed}, {"beats_per_bar", bar},
+               {"metronome_enabled", click && tempo > 0}, {"count_in", count_in && tempo > 0}, {"bpm", tempo}, {"expected", guide},
+               {"tag", {{"kind", "project"}, {"song_id", ""}, {"track_id", part->id}, {"mode", own_pace ? "dtw_practice" : "jam_sync"}, {"min_confidence", hide}}}};
+        from = r.from, clicks = count_in ? tempo : 0;
+        project_->loop(repeat && r.to > 0 ? r.from : 0, repeat && r.to > 0 ? r.to : 0);
+        practised_part_ = {.track_id = part->id, .role = part->role, .instrument = part->instrument, .provenance = part->provenance,
+                           .algorithm = part->algorithm.empty() ? std::nullopt : std::optional(part->algorithm)};
+        for (const auto& n : part->notes) practised_part_.notes.push_back(*n);
     } else {
         const bool recorded = !song()->audio_path.empty();
         const auto path = recorded ? song()->audio_path : juce::String(juce::CharPointer_UTF8(backing.c_str())).trim().toStdString();
@@ -664,7 +703,7 @@ void Model::play(std::optional<Loop> region) {
         from = r.from, clicks = count_in ? click_bpm : 0;
         project_->loop(repeat && r.to > 0 ? r.from : 0, repeat && r.to > 0 ? r.to : 0);
     }
-    arrange(true);
+    if (!own_) arrange(true);
     project_->stop();
     project_->set_speed(speed);
     project_->sound_from(clicks > 0 ? from : 0);
@@ -835,12 +874,50 @@ void Model::keep_take(const json& take) {
             : chords ? "No chords were heard. Check the mic level." : "No notes were heard. Check the mic level and that the right instrument is chosen."});
         return saved();
     }
+    json body = {{"take_id", id}, {"song_id", tag["song_id"]}, {"reference_track_id", tag["track_id"]},
+                 {"mode", of_drill || chords ? "jam_sync" : text(tag, "mode").empty() ? "jam_sync" : text(tag, "mode")}, {"instrument", chords ? "chords" : which}, {"user_take", got[which]},
+                 {"loop_start_sec", from}, {"loop_end_sec", jam["loop_end_sec"]}, {"min_confidence", of_drill ? 0 : number(tag, "min_confidence")},
+                 {"start_sec", began}, {"end_sec", end}, {"playback_rate", rate},
+                 {"telemetry", {{"compensation_ms", take["compensation_ms"]}, {"calibrated", take["calibrated"]}, {"passes", take["passes"]}, {"reason", take["reason"]}, {"instrument", inst}}}};
+    if (text(tag, "kind") == "project") return saved(), score_here(id, body);
     waiting.insert(waiting.begin(), {id, label, "scoring", "Scoring…"});
-    store_take(id, {{"take_id", id}, {"song_id", tag["song_id"]}, {"reference_track_id", tag["track_id"]},
-                    {"mode", of_drill || chords ? "jam_sync" : text(tag, "mode").empty() ? "jam_sync" : text(tag, "mode")}, {"instrument", chords ? "chords" : which}, {"user_take", got[which]},
-                    {"loop_start_sec", from}, {"loop_end_sec", jam["loop_end_sec"]}, {"min_confidence", of_drill ? 0 : number(tag, "min_confidence")},
-                    {"start_sec", began}, {"end_sec", end}, {"playback_rate", rate},
-                    {"telemetry", {{"compensation_ms", take["compensation_ms"]}, {"calibrated", take["calibrated"]}, {"passes", take["passes"]}, {"reason", take["reason"]}, {"instrument", inst}}}}, text(tag, "song_id"));
+    store_take(id, std::move(body), text(tag, "song_id"));
+}
+void Model::score_here(const std::string& id, const json& body) {
+    if (!own_ || !project_ || practised_part_.track_id != text(body, "reference_track_id")) return;  // the project went
+    json a;
+    try { a = score_take(practised_part_, body, id); } catch (const std::exception& x) {
+        return waiting.insert(waiting.begin(), {id, "New take", "failed", std::string("Scoring failed: ") + x.what()}), changed(kDock);
+    }
+    if (project_->folder() == juce::File()) save_project();
+    const auto now_t = std::time(nullptr);
+    std::tm utc{};
+    gmtime_r(&now_t, &utc);
+    char at[32];
+    std::strftime(at, sizeof at, "%Y-%m-%dT%H:%M:%S+00:00", &utc);  // as the server writes it
+    const json& s = a["summary"];
+    json row = {{"session_id", id}, {"song_id", ""}, {"reference_track_id", body["reference_track_id"]}, {"mode", body["mode"]}, {"instrument", body["instrument"]},
+                {"playback_rate", body["playback_rate"]}, {"composite_score", s["composite_score"]}, {"note_accuracy", s["note_accuracy"]},
+                {"created_at", std::string(at)}, {"title", nullptr}, {"report", a["report"]}};
+    if (!desk::keep_take(project_->folder(), row)) toast("The take could not be kept in the project's folder");
+    reports[id] = a["report"], row.erase("report");
+    history.insert(history.begin(), std::move(row));
+    selected = id, use_marks(), changed(kDock | kMarks);
+}
+void Model::load_takes() {
+    history.clear();
+    if (own_ && project_)
+        for (auto& r : takes_of(project_->folder())) {
+            const auto id = text(r, "session_id");
+            reports[id] = r["report"], r.erase("report"), history.push_back(std::move(r));
+        }
+    changed(kDock);
+}
+void Model::practise_track(const te::AudioTrack* t) {
+    if (playing) stop();
+    practised = t ? t->itemID.toString().toStdString() : "", track_id = practised;
+    if (!t) part = nullptr, expected_.clear(), marks_.clear(), changed(kAll);
+    else use_part();
 }
 void Model::store_take(const std::string& id, json body, const std::string& of) {
     api_.ask("POST", "/sessions", body, [this, alive = std::weak_ptr(alive_), id, body, of](const Api::Answer& a) {
@@ -945,7 +1022,7 @@ void Model::own_project(std::unique_ptr<Project> p) {
         engine_->ears().follow(nullptr);
         project_ = std::move(p), made_from_ = &own_, sound_.clear();
     }
-    starting_ = nullptr, own_ = true, to_project_.clear(), message.clear();
+    starting_ = nullptr, own_ = true, to_project_.clear(), message.clear(), practised.clear();
     turn_to("");
     apply_keys();
     if (!title.empty() && project_) {  // from a song: kept at once, under its title
@@ -953,11 +1030,12 @@ void Model::own_project(std::unique_ptr<Project> p) {
         for (int n = 2; f.exists(); ++n) f = Project::folder_for(data_dir(), juce::String::fromUTF8(title.c_str()) + " " + juce::String(n));
         if (project_->save_to(f)) remember(f);
     }
+    load_takes();
     changed(kAll);
 }
 void Model::close_project() {
     if (playing) stop();
-    own_ = false, made_from_ = nullptr;
+    own_ = false, made_from_ = nullptr, practised.clear(), history.clear(), selected.clear();
     if (project_) project_->stop();
     engine_->ears().follow(nullptr);
     project_.reset(), make_project();

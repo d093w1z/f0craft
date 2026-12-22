@@ -18,6 +18,7 @@ struct Options {
     std::optional<std::pair<double, double>> loop;
     std::optional<double> end_sec;     // when the jam stopped, in continuous song time
     std::optional<double> tolerance_ms;
+    double start_sec = 0;              // where it began, if inside the region: notes before it aren't expected
 };
 
 nlohmann::json score(const umds::Track& ref, const umds::Track& take, const Options& opt);

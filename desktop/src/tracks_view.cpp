@@ -473,6 +473,10 @@ void TracksView::menu(te::AudioTrack* t) {
         c.push_back({"Move up", "", [p, t, i] { p->move_track(*t, i - 1); }, i == 0});
         c.push_back({"Move down", "", [p, t, i] { p->move_track(*t, i + 1); }, i + 1 >= int(lanes.tracks.size())});
         c.push_back({});
+        te::MidiClip* midi = nullptr;
+        for (auto* x : t->getClips()) if (!midi) midi = dynamic_cast<te::MidiClip*>(x);
+        c.push_back({"Practise this track", "", [this, t, midi] { practise(*t, midi); }, !midi || m.playing});
+        c.push_back({});
         c.push_back({t->isMuted(false) ? "Unmute" : "Mute", "", [p, t] { p->set_mute(*t, !t->isMuted(false)); }});
         c.push_back({t->isSolo(false) ? "Unsolo" : "Solo", "", [p, t] { p->set_solo(*t, !t->isSolo(false)); }});
         c.push_back({bool(t->state[kArm]) ? "Disarm" : "Arm for recording", "", [p, t] { p->set_arm(*t, !bool(t->state[kArm])); }});
@@ -516,6 +520,9 @@ void TracksView::clip_menu(double at) {
         }});
     }
     c.push_back({});
+    if (sel.size() == 1)
+        if (auto* mc = dynamic_cast<te::MidiClip*>(sel[0]))
+            if (auto* t = dynamic_cast<te::AudioTrack*>(mc->getTrack())) c.push_back({"Practise this track", "", [this, t, mc] { practise(*t, mc); }, m.playing});
     c.push_back({"Separate into parts", "", [this] { separate(Separating::parts); }, !sound});
     c.push_back({"Turn into MIDI", "", [this] { separate(Separating::midi); }, !sound});
     if (separating)
@@ -811,7 +818,12 @@ void TracksView::wheel(const juce::MouseEvent& e, const juce::MouseWheelDetails&
     else scroll_to(l.scroll_x - w.deltaX * step, lanes.scroll_y - w.deltaY * step, true);
 }
 void TracksView::follow_on(bool on) { follow = on, follow_back->setVisible(!on); }
+void TracksView::practise(te::AudioTrack& t, te::MidiClip* c) {
+    open(c);
+    m.practise_track(&t);
+}
 void TracksView::open(te::MidiClip* c) {
+    if (!m.practised.empty() && (!c || !c->getTrack() || c->getTrack()->itemID.toString().toStdString() != m.practised)) m.practise_track(nullptr);  // the roll of another
     opened = c;
     if (on_open) on_open();
 }

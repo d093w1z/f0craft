@@ -708,6 +708,7 @@ void StudioView::make_coach() {
     c.refill([&] {
         const auto* row = m.row();
         const auto& p = profile(m.kind);
+        if (m.own()) return c.make<Text>("The coach is for songs of the library. Takes of a project are scored, without drills.", Token::muted), void();
         if (!row) return c.make<Text>("Choose a take of the song, and the coach writes drills for the notes you missed, checked against your " + lower(p.label) + " before you see them.", Token::muted), void();
         const auto report = m.reports.find(m.selected);
         if (m.kind == "chords" || (report != m.reports.end() && text(report->second, "instrument") == "chords")) return c.make<Text>("The coach writes single-note drills. Choose a take played with a single-note instrument.", Token::muted), void();

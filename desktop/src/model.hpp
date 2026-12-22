@@ -185,6 +185,9 @@ public:
     void rename_project(const juce::File& folder, const std::string& name);
     void remove_project(const juce::File& folder);  // to the bin
     void project_from_song(const std::string& id);
+    // A MIDI track of the open project, played along with and scored as a part of a song; null: no more.
+    void practise_track(const te::AudioTrack* t);
+    std::string practised;  // the track's id, while it is practised
     std::vector<Command> commands();
     std::function<void()> choose_file;  // asks for a file to import
     std::function<void()> choose_project;  // asks for a project's folder to open
@@ -206,6 +209,9 @@ private:
     void load_progress();
     void keep_take(const json& take);
     void store_take(const std::string& id, json body, const std::string& song);
+    void score_here(const std::string& id, const json& body);  // a take of a project's track, into its folder
+    void load_takes();                                          // the project's
+    umds::Track practised_part_;                                // as it was when the take began
     void keep_lesson(const std::string& session, json lesson);
     void poll_imports();
     void sync_calibration();

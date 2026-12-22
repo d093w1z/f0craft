@@ -262,8 +262,9 @@ json score(const Track& ref, const Track& take, const Options& o) {
     for (const auto& n : played) take_end = std::max(take_end, n.start_sec + n.duration_sec);
     take_end = o.end_sec.value_or(take_end + tol / 1000);
     Options timeline = o;
-    if (self_paced) timeline.loop.reset(), take_end = kInf;
-    const auto due = expand(ref, timeline, take_end);
+    if (self_paced) timeline.loop.reset(), take_end = kInf, timeline.start_sec = 0;
+    auto due = expand(ref, timeline, take_end);
+    due.erase(std::remove_if(due.begin(), due.end(), [&](const Note& n) { return n.start_sec < timeline.start_sec; }), due.end());
 
     std::optional<double> tempo_ratio;
     Pairs pairs;
