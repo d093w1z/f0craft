@@ -39,6 +39,7 @@ struct Spot { int hole; bool draw; int bend; };  // bend: 0 or -1 to -3
 std::optional<Spot> harp_spot(int midi, const std::string& key);
 std::string harp_tab(const Spot& s);
 // How an instrument suits a tune: the whole octaves to move it by, the harmonica key with the fewest bends, the notes it lacks.
+constexpr int kMaxOctave = 5;  // as far as the phone goes, and the rules look
 int best_octave(const std::vector<int>& pitches, const std::string& kind, const std::string& key);
 std::string best_harp(const std::vector<int>& pitches, const std::string& key);
 int unplayable(const std::vector<int>& pitches, const std::string& kind, const std::string& key);

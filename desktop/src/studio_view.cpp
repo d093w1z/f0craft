@@ -772,7 +772,7 @@ void StudioView::make_fit() {
             b.tip(on ? "Stop" : "Hear this part as moved").enabled(on || (!m.playing && m.now));
             r.make<Text>(std::vector<Run>{{Model::part_name(*t), Token::text, id == m.track_id}, {n ? "  " + std::to_string(n) + (n == 1 ? " note" : " notes") + " out of reach" : "  all playable", n ? Token::error : Token::muted}});
             r.make<Space>();
-            stepper(r, o == 0 ? "As written" : (o > 0 ? "Up " : "Down ") + octs(std::abs(o)), o, -2, 2, [this, id](int v) { auto x = m.octaves; x[id] = v; m.set_fit(m.steps, x); });
+            stepper(r, o == 0 ? "As written" : (o > 0 ? "Up " : "Down ") + octs(std::abs(o)), o, -kMaxOctave, kMaxOctave, [this, id](int v) { auto x = m.octaves; x[id] = v; m.set_fit(m.steps, x); });
         }
         auto& song = c.make<Row>(8, false);
         song.make<Text>("The whole song", Token::text, 1, true), song.make<Space>();
@@ -800,7 +800,7 @@ void StudioView::make_fit() {
         const auto best = suggest(m.doc->doc, m.track_id, m.steps, m.kind, m.key);
         std::string what;
         for (const auto* t : m.parts())
-            if (const int o = std::clamp(best.octaves.contains(t->track_id) ? best.octaves.at(t->track_id) : 0, -2, 2); o != octave_of(t->track_id))
+            if (const int o = std::clamp(best.octaves.contains(t->track_id) ? best.octaves.at(t->track_id) : 0, -kMaxOctave, kMaxOctave); o != octave_of(t->track_id))
                 what += (what.empty() ? "" : ", ") + Model::part_name(*t) + (o == 0 ? " as written" : (o > 0 ? " up " : " down ") + octs(std::abs(o)));
         if (best.harp != m.key) what += (what.empty() ? "" : ", ") + std::string("a ") + pretty_chord(best.harp) + " harmonica";
         auto& r = c.make<Row>(8, true);

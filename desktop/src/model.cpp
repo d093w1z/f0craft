@@ -342,7 +342,7 @@ Suggestion suggest(const umds::Document& d, const std::string& track, int steps,
 void Model::use_suggestion() {
     if (!doc) return;
     auto s = suggest(doc->doc, track_id, steps, kind, key);
-    for (auto& [t, o] : s.octaves) o = std::clamp(o, -2, 2);  // as far as the panel goes
+    for (auto& [t, o] : s.octaves) o = std::clamp(o, -kMaxOctave, kMaxOctave);
     if (s.harp != key) set_instrument(kind, s.harp);
     set_fit(steps, s.octaves);
 }
