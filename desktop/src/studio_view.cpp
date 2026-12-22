@@ -373,6 +373,7 @@ StudioView::StudioView(Model& x) : arrangement(x), tracks(x), m(x), transport(st
     for (auto* c : std::initializer_list<juce::Component*>{transport.get(), &banner, drill.get(), &songs_scroll, &arrangement, &tracks, &page_scroll, &tabs, &dock_scroll}) addAndMakeVisible(c);
     tracks.on_open = [this] { arrangement.use_clip(tracks.open_clip()), resized(); };
     arrangement.on_close = [this] { tracks.open(nullptr); };
+    m.open_roll = [this](te::MidiClip* c) { tracks.open(c); };
     head =&songs.make<Row>(8, false);
     find = &songs.make<Field>("Find a song", "", std::function<void(const std::string&)>{}, "Find a song");
     find->onTextChange = [this] { m.find = find->value(), make_songs(), songs_scroll.fit(); };
@@ -478,7 +479,10 @@ void StudioView::make_songs() {
             head->make<Button>(label, [this, projects] { projects_tab = projects, m.changed(Model::kSongs); }, Button::tab).lit(projects_tab == projects);
         };
         tab("Songs", false), tab("Projects", true), head->make<Space>();
-        if (projects_tab) head->make<Button>("+ New project", [this] { m.new_project(); }).enabled(idle).tip("A project of your own, with tracks you add (Ctrl N)");
+        if (projects_tab) {
+            head->make<Button>("+ New project", [this] { m.new_project(); }).enabled(idle).tip("A project of your own, with tracks you add (Ctrl N)");
+            head->make<Button>("New recording", [this] { m.new_recording(); }).enabled(idle).tip("Play, and it is written down: the sound and its notes, with the click at the tempo set on the transport (Ctrl Shift N)");
+        }
         else head->make<Button>("+ Import a song", [this] { m.choose_file(); }).enabled(idle).tip("Import a recording, a MIDI file, a MusicXML score or an .f0c file. Or drop files anywhere in the Studio.");
         head->add(std::move(toggle));
     });

@@ -193,6 +193,10 @@ public:
     std::function<void(const std::string& title, const std::string& initial, std::function<void(std::string)>)> ask_name;
     void leave(std::function<void()> go);  // go, once the open project is saved or let go
     void new_project();
+    // A project with a sound track and a notes track, both armed, the click on at the tempo of the
+    // transport, recording at once. Stop keeps it, saved, and opens the roll of its notes.
+    void new_recording();
+    std::function<void(te::MidiClip*)> open_roll;
     void open_project(const juce::File& folder);
     bool save_project();
     bool save_project_as(const std::string& name);
@@ -258,6 +262,8 @@ private:
     std::unique_ptr<Engine> engine_;
     std::unique_ptr<class Recorder> recorder_;
     void keep_recording(const std::string& why);  // the takes onto the tracks; why it stopped by itself
+    bool fresh_recording_ = false;                // the recording is a New recording's
+    std::uint32_t shown_at_ = 0;                  // when the notes heard so far were last shown
     void monitor();                                // whether the microphone is heard, by the armed tracks
     int pending_ = 0, opening_ = 0, asked_ = 0, speeding_ = 0, ticks_ = 0;
     Notes expected_;

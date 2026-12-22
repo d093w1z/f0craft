@@ -329,7 +329,7 @@ struct Main : juce::Component, juce::KeyListener {
         const auto* p = m.project();
         switch (id) {
             case cmd::palette: case cmd::live: case cmd::studio: case cmd::setup: return true;
-            case cmd::new_project: return !m.playing;
+            case cmd::new_project: case cmd::new_recording: return !m.playing;
             case cmd::save: return m.own() || (view == studio && studio_view.arrangement.can(id));
             case cmd::undo: return m.own() ? !m.playing && p && p->can_undo() : view == studio && studio_view.arrangement.can(id);
             case cmd::redo: return m.own() ? !m.playing && p && p->can_redo() : view == studio && studio_view.arrangement.can(id);
@@ -351,6 +351,7 @@ struct Main : juce::Component, juce::KeyListener {
             case cmd::palette: return palette();
             case cmd::live: case cmd::studio: case cmd::setup: return show(View(id - cmd::live));
             case cmd::new_project: return m.new_project();
+            case cmd::new_recording: return show(studio), m.new_recording();
             case cmd::save: if (m.own()) m.save_project(); else studio_view.arrangement.act(id); return;
             case cmd::undo: return m.own() ? m.undo_project() : studio_view.arrangement.act(id);
             case cmd::redo: return m.own() ? m.redo_project() : studio_view.arrangement.act(id);

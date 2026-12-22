@@ -12,6 +12,7 @@ const std::vector<Action>& actions() {
     static const std::vector<Action> all = {
         {cmd::palette, "Every command, by name", {K('k', ctrl, 0)}},
         {cmd::new_project, "New project", {K('n', ctrl, 0)}},
+        {cmd::new_recording, "New recording", {K('n', ctrl | shift, 0)}},
         {cmd::save, "Save", {K('s', ctrl, 0)}},
         {cmd::undo, "Undo", {K('z', ctrl, 0)}},
         {cmd::redo, "Redo", {K('z', ctrl | shift, 0), K('y', ctrl, 0)}},
@@ -57,7 +58,7 @@ const std::vector<Action>& actions() {
 
 std::string menu_of(juce::CommandID id) {
     switch (id) {
-        case cmd::new_project: case cmd::open: case cmd::save: case cmd::save_as: case cmd::import: case cmd::export_song: return "File";
+        case cmd::new_project: case cmd::new_recording: case cmd::open: case cmd::save: case cmd::save_as: case cmd::import: case cmd::export_song: return "File";
         case cmd::undo: case cmd::redo: case cmd::select_all: case cmd::remove: case cmd::clear: case cmd::split: case cmd::duplicate: case cmd::copy: case cmd::cut:
         case cmd::paste: case cmd::quantize: case cmd::legato: case cmd::nudge: case cmd::octave: case cmd::rename: return "Edit";
         case cmd::add_track: case cmd::duplicate_track: case cmd::remove_track: case cmd::mute: case cmd::solo: case cmd::record_arm: return "Track";

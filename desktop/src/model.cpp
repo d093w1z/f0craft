@@ -172,6 +172,7 @@ void Model::frame() {
     const bool on = (now && now->state != "stopped") || ((own_ && practised.empty()) || !hearing.empty()) && project_ && project_->playing();
     if (recorder_)
         if (const auto why = recorder_->trouble(); why.isNotEmpty() || !on) keep_recording(why.toStdString()), project_->stop();
+    if (const auto t = juce::Time::getMillisecondCounter(); recorder_ && project_ && t - shown_at_ > 500) shown_at_ = t, recorder_->show(*project_);  // the notes heard so far
     monitor();
     if (on != playing) {
         playing = on;
@@ -794,11 +795,11 @@ static bool keyed(te::AudioTrack& t) {
 void Model::record() {
     if (recorder_) return stop();
     if (!own_ || !project_ || playing) return;
-    bool sound = false, keys = false;
+    bool sound = false, keys = false, written = false;
     for (auto* t : project_->tracks())
         if (armed(*t)) {
             (keyed(*t) ? keys : sound) = true;
-            if (keyed(*t) && t->getClips().isEmpty()) sound = true;  // an empty one is written from the microphone
+            if (keyed(*t) && t->getClips().isEmpty()) sound = written = true;  // an empty one is written from the microphone
         }
     if (!sound && !keys) return toast("Arm a track to record on first");
     auto& ears = engine_->ears();
@@ -816,7 +817,7 @@ void Model::record() {
     const auto name = "Recording " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H-%M-%S");
     recorder_ = std::make_unique<Recorder>(Recorder::Setup{.wav = sound ? dir.getChildFile(name + ".wav") : juce::File(), .mid = keys ? dir.getChildFile(name + ".mid") : juce::File(),
                                                            .rate = rate, .round_trip = trip, .out_latency = ears.reported_playback_latency(), .from = from.inSeconds(),
-                                                           .loop_from = looped ? from.inSeconds() : 0, .loop_to = looped ? loop_range.getEnd().inSeconds() : 0});
+                                                           .loop_from = looped ? from.inSeconds() : 0, .loop_to = looped ? loop_range.getEnd().inSeconds() : 0, .notes = written});
     if (recorder_->trouble().isNotEmpty()) return recorder_.reset(), toast("Could not write to " + dir.getFullPathName().toStdString());
     project_->edit->setClickTrackRange(te::TimeRange(start, from));  // the count-in clicks
     ears.tape(recorder_.get());
@@ -828,8 +829,17 @@ void Model::record() {
 void Model::keep_recording(const std::string& why) {
     const auto r = std::move(recorder_);
     engine_->ears().tape(nullptr);
-    if (project_) project_->edit->setClickTrackRange({}), r->keep(*project_);
+    te::MidiClip::Ptr notes;
+    if (project_) project_->edit->setClickTrackRange({});
+    if (project_ && std::exchange(fresh_recording_, false)) {
+        notes = keep_recording_project(*project_, *r);
+        if (project_->folder() != juce::File()) remember(project_->folder());
+        else toast("The recording could not be saved: save the project to keep it");
+    } else if (project_) r->keep(*project_);
     if (!why.empty()) toast(why);
+    if (notes) juce::MessageManager::callAsync([this, notes, raw = project_.get(), alive = std::weak_ptr(alive_)] {
+        if (!alive.expired() && project_.get() == raw && open_roll) open_roll(notes.get());
+    });
     changed(kAll);
 }
 
@@ -1126,6 +1136,18 @@ void Model::new_project() {
         juce::Timer::callAfterDelay(250, [this, raw, alive = std::weak_ptr(alive_)] {
             if (!alive.expired() && project_.get() == raw && project_->folder() == juce::File() && !project_->edit->getUndoManager().canUndo()) project_->edit->resetChangedStatus();
         });
+    });
+}
+void Model::new_recording() {
+    leave([this] {
+        if (!waves_ || playing) return;
+        auto p = recording_project(*te_, click_bpm > 0 ? click_bpm : 120, data_dir());
+        if (p->folder() != juce::File()) remember(p->folder());
+        own_project(std::move(p));
+        if (!project_ || !own_) return;
+        record();
+        fresh_recording_ = recording();
+        changed(kAll);
     });
 }
 void Model::open_project(const juce::File& folder) {
