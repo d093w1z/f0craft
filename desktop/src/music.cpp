@@ -53,6 +53,41 @@ std::optional<std::pair<int, int>> guitar_spot(int midi) {
     const auto it = std::min_element(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
     return it == all.end() ? std::nullopt : std::optional(*it);
 }
+namespace {
+int trouble(int pitch, const std::string& kind, const std::string& key) {
+    if (kind == "harmonica") { const auto s = harp_spot(pitch, key); return s ? (s->bend < 0 ? 5 : 0) : 100; }
+    if (kind == "guitar") { const auto s = guitar_spot(pitch); return s ? (s->second > 12 ? 1 : 0) : 100; }
+    if (kind == "keyboard" || kind == "piano") return pitch >= 21 && pitch <= 108 ? 0 : 100;
+    return 0;
+}
+}  // namespace
+int best_octave(const std::vector<int>& pitches, const std::string& kind, const std::string& key) {
+    int best = 0, cost = -1;
+    for (int o : {0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5}) {
+        int c = 0;
+        for (int p : pitches) c += trouble(p + 12 * o, kind, key);
+        if (cost < 0 || c < cost) best = o, cost = c;
+    }
+    return best;
+}
+int unplayable(const std::vector<int>& pitches, const std::string& kind, const std::string& key) {
+    int n = 0;
+    for (int p : pitches) n += trouble(p, kind, key) == 100;
+    return n;
+}
+std::string best_harp(const std::vector<int>& pitches, const std::string& key) {
+    std::string best = key;
+    int cost = -1;
+    std::vector<std::string> keys{key};
+    for (const auto* k : kHarpKeys) keys.push_back(k);
+    for (const auto& k : keys) {
+        const int o = best_octave(pitches, "harmonica", k);
+        int c = 0;
+        for (int p : pitches) c += trouble(p + 12 * o, "harmonica", k);
+        if (cost < 0 || c < cost) best = k, cost = c;
+    }
+    return best;
+}
 nlohmann::json harp_expected(const Notes& notes, const std::string& key) {
     auto out = nlohmann::json::array();
     for (const auto& n : notes) {
