@@ -198,7 +198,7 @@ struct Main : juce::Component, juce::KeyListener {
         play_for = args.after("--play").getDoubleValue(), tracks_for = args.after("--tracks").getIntValue();
         if (args.has("--edit")) m.edit = true;
         if (args.has("--project")) m.project_from_song(args.after("--song").toStdString());
-        if (const auto d = args.after("--dock"); d.isNotEmpty()) m.dock = d == "coach" ? Model::coach : d == "progress" ? Model::progress_tab : d == "mixer" ? Model::mixer : Model::takes;
+        if (const auto d = args.after("--dock"); d.isNotEmpty()) m.dock = d == "coach" ? Model::coach : d == "progress" ? Model::progress_tab : d == "mixer" ? Model::mixer : d == "fit" ? Model::fit : Model::takes;
         auto v = args.after("--view");
         if (v.isEmpty()) v = m.prefs->getValue("view", "studio");
         show(v == "live" ? live : v == "setup" ? setup : studio);

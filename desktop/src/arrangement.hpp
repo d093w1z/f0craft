@@ -32,6 +32,7 @@ public:
 
     double paint_ms = 0, worst_ms = 0;  // of the roll, for --check
     int paints = 0;
+    bool dirty() const { return !clip && sheet && sheet->can_undo() && !m.drill; }  // edits not saved
 
 private:
     enum Kind { none, note, chord, section };
@@ -59,7 +60,6 @@ private:
     void keep_draft();
     juce::File kept_file() const;
     bool locked() const { return !clip && (m.drill || !m.edit); }
-    bool dirty() const { return !clip && sheet && sheet->can_undo() && !m.drill; }
 
     // --- geometry ---
     void measure();

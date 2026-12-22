@@ -42,6 +42,7 @@ private:
     void make_detail();
     void make_coach();
     void make_progress();
+    void make_fit();
     const Import* shown_import() const;
 
     Model& m;
@@ -71,7 +72,7 @@ private:
     Column dock{12, juce::BorderSize<int>(12, 18, 12, 18)};
     Scroll dock_scroll{dock};
     Sides* sides = nullptr;
-    Column *coach = nullptr, *progress = nullptr;
+    Column *coach = nullptr, *progress = nullptr, *fit = nullptr;
     MixerView* mixer = nullptr;
     Project* mixer_shown = nullptr;
     bool dropping = false, table = false;

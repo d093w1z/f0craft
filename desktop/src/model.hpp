@@ -56,6 +56,12 @@ struct Readout { std::string big, detail, cents, hz, state; bool faded = false; 
 
 struct Command { std::string label, keys; std::function<void()> run; bool off = false; };
 
+// What suits `kind` best, by the phone's rules (bestOctave, bestHarp): each part's octaves with the song moved by
+// `steps`, the harmonica for the part `track`, and for guitar a capo with the key of its chord shapes.
+struct Suggestion { std::map<std::string, int> octaves; std::string harp; std::optional<std::pair<int, std::string>> capo; };
+Suggestion suggest(const umds::Document& d, const std::string& track, int steps, const std::string& kind, const std::string& key);
+std::vector<int> pitches_of(const umds::Track& t, int by);
+
 class Model : juce::Timer, juce::AsyncUpdater {
 public:
     struct Options { bool silent = false; std::string library, song; };
@@ -104,6 +110,14 @@ public:
     std::string find;
     void open_song(const std::string& id);
     void show_part(const std::string& track);
+    // --- the song fitted to the instrument, kept per song: the roll, the tab, the chords, the sound and the score follow ---
+    int steps = 0;                       // half steps the whole song is moved by
+    std::map<std::string, int> octaves;  // whole octaves a part is moved by, by its track
+    int shift(const std::string& track) const;  // a part's half steps in all
+    void set_fit(int steps, std::map<std::string, int> octaves);
+    void use_suggestion();
+    void hear(const std::string& track);  // the part alone as it is moved; again: stop
+    std::string hearing;
     void reload_songs(bool song_too);  // after something was stored
     void rename(bool is_song, const std::string& id, const std::string& name, Api::Done done);
     void remove(bool is_song, const std::string& id, Api::Done done);
@@ -153,7 +167,7 @@ public:
     std::optional<json> drill;  // loaded in the Studio in place of the part
     json progress;
     double difficulty = 2;
-    enum Dock { takes, coach, progress_tab, mixer } dock = takes;
+    enum Dock { takes, coach, progress_tab, mixer, fit } dock = takes;
     bool dock_open = true, browser_open = true;
     const json* row() const;  // the take selected
     const Marks* marks() const { return marks_.empty() ? nullptr : &marks_; }
@@ -203,6 +217,7 @@ private:
     void came_up();
     void use_song(std::shared_ptr<const Song> s, bool fresh);
     void use_part();
+    void load_fit();
     void use_marks();
     void load_history();
     void load_peaks();

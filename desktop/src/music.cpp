@@ -88,11 +88,67 @@ std::string best_harp(const std::vector<int>& pitches, const std::string& key) {
     }
     return best;
 }
-nlohmann::json harp_expected(const Notes& notes, const std::string& key) {
+int bends(const std::vector<int>& pitches, const std::string& key) {
+    int n = 0;
+    for (int p : pitches) if (const auto s = harp_spot(p, key); s && s->bend < 0) ++n;
+    return n;
+}
+namespace {
+constexpr const char* kPitches[] = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};  // the API's
+std::optional<int> pitch_of(const std::string& name) {
+    static constexpr int letters[] = {9, 11, 0, 2, 4, 5, 7};  // A to G
+    if (name.empty() || name[0] < 'A' || name[0] > 'G') return std::nullopt;
+    return letters[name[0] - 'A'] + (name.size() > 1 ? name[1] == '#' ? 1 : name[1] == 'b' ? -1 : 0 : 0);
+}
+std::string moved_pitch(const std::string& name, int by) {
+    const auto p = pitch_of(name);
+    return p ? kPitches[pc(*p + by)] : name;
+}
+}  // namespace
+std::optional<std::pair<int, std::string>> capo_for(const std::string& root, const std::string& mode, int steps) {
+    const auto p = pitch_of(root);
+    if (!p) return std::nullopt;
+    const bool minor = mode.starts_with("min");
+    const std::set<int> open = minor ? std::set<int>{9, 4, 2} : std::set<int>{0, 7, 2, 9, 4};  // Am Em Dm; C G D A E
+    for (int c = 0; c < 12; ++c)
+        if (open.contains(pc(*p + steps - c))) return std::pair(c, std::string(kPitches[pc(*p + steps - c)]) + (minor ? "m" : ""));
+    return std::nullopt;
+}
+std::string moved_chord(const std::string& symbol, int by) {
+    static const std::regex re(R"((^|/)([A-G][#b]?))");
+    std::string out;
+    auto at = symbol.cbegin();
+    for (std::sregex_iterator it(symbol.begin(), symbol.end(), re), end; it != end; ++it) {
+        out.append(at, symbol.cbegin() + it->position(0)), out += (*it)[1].str() + moved_pitch((*it)[2], by);
+        at = symbol.cbegin() + it->position(0) + it->length(0);
+    }
+    return out.append(at, symbol.cend());
+}
+umds::Chord moved(umds::Chord c, int by) {
+    if (!by) return c;
+    if (!c.root.empty()) c.root = moved_pitch(c.root, by);
+    if (c.bass && !c.bass->empty()) c.bass = moved_pitch(*c.bass, by);
+    c.symbol = moved_chord(c.symbol, by);
+    return c;
+}
+umds::Track transposed(umds::Track t, int by) {
+    if (!by) return t;
+    for (auto& n : t.notes)
+        if ((n.pitch_midi += by) < 0 || n.pitch_midi > 127) throw std::range_error("moved that far, the part has notes that don't exist");
+    for (auto& c : t.chords) c = moved(std::move(c), by);
+    return t;
+}
+umds::Note moved(umds::Note n, int by) {
+    if (!by) return n;
+    n.pitch_midi += by;
+    if (n.pitch_contour) for (auto& c : *n.pitch_contour) c.freq_hz *= std::pow(2.0, by / 12.0);
+    return n;
+}
+nlohmann::json harp_expected(const Notes& notes, const std::string& key, bool written) {
     auto out = nlohmann::json::array();
     for (const auto& n : notes) {
         const auto& m = n->instrument_meta;
-        const auto s = m && m->hole.value_or(0) && (m->breath == "blow" || m->breath == "draw") ? std::optional(Spot{*m->hole, m->breath == "draw", int(std::lround(m->bend_semitones.value_or(0)))})
+        const auto s = written && m &&m->hole.value_or(0) && (m->breath == "blow" || m->breath == "draw") ? std::optional(Spot{*m->hole, m->breath == "draw", int(std::lround(m->bend_semitones.value_or(0)))})
                                                                                                : harp_spot(n->pitch_midi, key);
         if (s) out.push_back({{"start_sec", n->start_sec}, {"end_sec", n->start_sec + n->duration_sec}, {"hole", s->hole}, {"breath", s->draw ? "draw" : "blow"}, {"bend", s->bend}});
     }

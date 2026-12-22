@@ -169,14 +169,14 @@ void Model::frame() {
     const auto before = now;
     now = engine_->now(), pressed = engine_->pressed();
     if (!before != !now) changed(kAll);
-    const bool on = (now && now->state != "stopped") || (own_ && practised.empty() && project_ && project_->playing());
+    const bool on = (now && now->state != "stopped") || ((own_ && practised.empty()) || !hearing.empty()) && project_ && project_->playing();
     if (recorder_)
         if (const auto why = recorder_->trouble(); why.isNotEmpty() || !on) keep_recording(why.toStdString()), project_->stop();
     monitor();
     if (on != playing) {
         playing = on;
-        if (playing) message.clear(), dock_after_ = !own_ && dock_open, dock_open = own_ && dock_open;  // a song's roll gets the lower panel's room; a project keeps its mixer
-        else if (dock_after_) dock_open = true;
+        if (playing) message.clear(), dock_after_ = !own_ && dock_open, dock_open = (own_ || !hearing.empty()) && dock_open;  // a song's roll gets the lower panel's room; a project keeps its mixer
+        else if (hearing.clear(); dock_after_) dock_open = true;
         if (!playing && project_ && starting_.is_null()) project_->stop();  // the jam came to its end
         changed(kAll);
     }
@@ -288,9 +288,82 @@ void Model::reload_songs(bool song_too) {
     try { got(desk::songs(library_)); } catch (const std::exception& x) { library_error = x.what(), changed(kSongs); }
 }
 
+static void put_notes(te::MidiClip& clip, const Notes& notes, double bpm) {  // the notes heard, in place of the clip's
+    auto& list = clip.getSequence();
+    for (int i = list.state.getNumChildren(); --i >= 0;)
+        if (list.state.getChild(i).hasType(te::IDs::NOTE)) list.state.removeChild(i, nullptr);
+    for (const auto& n : notes) {
+        auto tree = te::createValueTree(te::IDs::NOTE, te::IDs::p, n->pitch_midi, te::IDs::b, n->start_sec * bpm / 60, te::IDs::l, n->duration_sec * bpm / 60,
+                                        te::IDs::v, n->velocity.value_or(90), te::IDs::c, 0);
+        te::MidiNote note(tree);
+        put_details(note, *n);
+        list.state.addChild(tree, -1, nullptr);
+    }
+}
 void Model::turn_to(const std::string& id) {  // nothing of the song before stays
-    if (id != song_id) doc = nullptr, part = nullptr, drill.reset(), selected.clear(), history.clear(), peaks = {}, progress = nullptr, marks_.clear();
+    const bool other = id != song_id;
+    if (other) doc = nullptr, part = nullptr, drill.reset(), selected.clear(), history.clear(), peaks = {}, progress = nullptr, marks_.clear();
     song_id = id;
+    if (other) load_fit();
+}
+void Model::load_fit() {
+    const auto j = json::parse(prefs->getValue(juce::String("fit." + song_id)).toStdString(), nullptr, false);
+    steps = j.is_object() ? j.value("steps", 0) : 0, octaves.clear();
+    if (j.is_object() && j.contains("octaves") && j["octaves"].is_object())
+        for (const auto& [k, v] : j["octaves"].items()) if (v.is_number_integer()) octaves[k] = v.get<int>();
+}
+int Model::shift(const std::string& track) const {
+    if (drill || own_) return 0;
+    const auto it = octaves.find(track);
+    return steps + 12 * (it == octaves.end() ? 0 : it->second);
+}
+void Model::set_fit(int s, std::map<std::string, int> o) {
+    std::erase_if(o, [](const auto& x) { return x.second == 0; });
+    steps = s, octaves = std::move(o);
+    const auto k = juce::String("fit." + song_id);
+    if (steps == 0 && octaves.empty()) prefs->removeValue(k);
+    else prefs->setValue(k, juce::String(json{{"steps", steps}, {"octaves", octaves}}.dump()));
+    use_part();
+}
+std::vector<int> pitches_of(const umds::Track& t, int by) {
+    std::vector<int> out;
+    for (const auto& n : t.notes) out.push_back(n.pitch_midi + by);
+    return out;
+}
+Suggestion suggest(const umds::Document& d, const std::string& track, int steps, const std::string& kind, const std::string& key) {
+    Suggestion s{{}, key, std::nullopt};
+    if (kind == "harmonica")
+        for (const auto& t : d.tracks) if (t.track_id == track) s.harp = best_harp(pitches_of(t, steps), key);
+    for (const auto& t : d.tracks)
+        if (t.role != "user_take" && !Model::is_drill(t.track_id) && !t.notes.empty()) s.octaves[t.track_id] = best_octave(pitches_of(t, steps), kind, s.harp);
+    if (kind == "guitar" && d.global_analysis.key) s.capo = capo_for(d.global_analysis.key->root, d.global_analysis.key->mode, steps);
+    return s;
+}
+void Model::use_suggestion() {
+    if (!doc) return;
+    auto s = suggest(doc->doc, track_id, steps, kind, key);
+    for (auto& [t, o] : s.octaves) o = std::clamp(o, -2, 2);  // as far as the panel goes
+    if (s.harp != key) set_instrument(kind, s.harp);
+    set_fit(steps, s.octaves);
+}
+void Model::hear(const std::string& track) {
+    if (playing || !hearing.empty()) return hearing.clear(), stop();
+    const umds::Track* t = nullptr;
+    if (doc && !own_ && !drill) for (const auto& x : doc->doc.tracks) if (x.track_id == track) t = &x;
+    if (!t || !now) return;
+    make_project();
+    if (!project_) return;
+    Notes notes;
+    for (const auto& n : t->notes) notes.push_back(std::make_shared<umds::Note>(moved(n, shift(track))));
+    for (auto& p : project_->parts) {
+        const bool it = p.clip->getName().toStdString() == track;
+        p.track->setMute(!it);
+        if (it) put_notes(*p.clip, notes, project_->bpm);
+    }
+    if (project_->recording) project_->recording->setMute(true);
+    project_->stop(), project_->set_speed(speed), project_->sound_from(0);
+    project_->play(loop.from);
+    hearing = track, changed(kAll);
 }
 void Model::open_song(const std::string& id) {
     if (own_) return leave([this, id] { close_project(), open_song(id); });
@@ -405,20 +478,12 @@ void Model::arrange(bool notes) {
         p.track->setMute(!mine);
         if (!mine) continue;
         if (auto* v = p.track->getVolumePlugin()) v->setVolumeDb(-12 + db(m["part"]));
-        if (!notes) continue;
-        auto& list = p.clip->getSequence();  // the notes heard: the part's, but for those hidden
-        for (int i = list.state.getNumChildren(); --i >= 0;)
-            if (list.state.getChild(i).hasType(te::IDs::NOTE)) list.state.removeChild(i, nullptr);
-        for (const auto& n : expected_) {
-            auto tree = te::createValueTree(te::IDs::NOTE, te::IDs::p, n->pitch_midi, te::IDs::b, n->start_sec * project_->bpm / 60, te::IDs::l, n->duration_sec * project_->bpm / 60,
-                                            te::IDs::v, n->velocity.value_or(90), te::IDs::c, 0);
-            te::MidiNote note(tree);
-            put_details(note, *n);
-            list.state.addChild(tree, -1, nullptr);
-        }
+        if (notes) put_notes(*p.clip, expected_, project_->bpm);  // the part's, as moved, but for those hidden
     }
-    if (project_->recording)
+    if (project_->recording) {
+        project_->recording->setMute(false);
         if (auto* v = project_->recording->getVolumePlugin()) v->setVolumeDb(db(m["recording"]));
+    }
 }
 
 void Model::roll(int n, int tries) {
@@ -473,8 +538,9 @@ void Model::use_part() {
         if (!t) return part = nullptr, expected_.clear(), changed(kAll);
         *p = {t->track_id, t->role, t->instrument, t->provenance, t->algorithm.value_or(""), {}, t->chords, t->sections};
         if (lanes && t->chords.empty() && t->sections.empty()) p->chords = lanes->chords, p->sections = lanes->sections;  // studied over the song's own
+        for (auto& c : p->chords) c = moved(std::move(c), steps);  // as it will be played
         p->notes.reserve(t->notes.size());
-        for (const auto& n : t->notes) p->notes.push_back(std::make_shared<umds::Note>(n));
+        for (const auto& n : t->notes) p->notes.push_back(std::make_shared<umds::Note>(moved(n, shift(t->track_id))));
         hide = prefs->getDoubleValue(juce::String(hide_key()), 0);
     }
     std::stable_sort(p->notes.begin(), p->notes.end(), [](const auto& a, const auto& b) { return a->start_sec < b->start_sec; });
@@ -534,13 +600,16 @@ void Model::save_part(const Notes& notes, const std::vector<umds::Chord>& chords
     std::map<std::string, int> pitch;
     for (const auto& n : part->notes) pitch[n->note_id] = n->pitch_midi;
     auto list = json::array();
+    const int by = shift(part->id);  // back to where it is written
     for (const auto& n : notes) {
-        json j = *n;
+        json j = moved(*n, -by);
         const auto it = pitch.find(n->note_id);
         if (it != pitch.end() && it->second == n->pitch_midi) j.erase("pitch_contour");  // not read here: the server keeps its own
         list.push_back(std::move(j));
     }
-    api_.ask("PATCH", "/songs/" + song_id + "/tracks/" + part->id, {{"notes", std::move(list)}, {"chords", chords}, {"sections", sections}}, [this, alive = std::weak_ptr(alive_), done](const Api::Answer& a) {
+    auto written = chords;
+    for (auto& c : written) c = moved(std::move(c), drill || own_ ? 0 : -steps);
+    api_.ask("PATCH", "/songs/" + song_id + "/tracks/" + part->id, {{"notes", std::move(list)}, {"chords", written}, {"sections", sections}},[this, alive = std::weak_ptr(alive_), done](const Api::Answer& a) {
         if (alive.expired()) return;
         done(a);
         if (a.ok()) reload_songs(true);
@@ -657,7 +726,8 @@ void Model::play(std::optional<Loop> region) {
     if ((!own_ && !song()) || !part || !blocked().empty()) return;
     const auto r = region.value_or(loop);
     message.clear();
-    const auto guide = kind == "harmonica" ? harp_expected(expected_, key) : json::array();
+    hearing.clear();
+    const auto guide = kind == "harmonica" ? harp_expected(expected_, key, shift(track_id) == 0) : json::array();
     make_project();
     if (!project_) return;
     // The song plays in Tracktion; the jam has the clicks, the count-in and the take, on Tracktion's clock.
@@ -699,7 +769,7 @@ void Model::play(std::optional<Loop> region) {
         if (const auto& m = doc->doc.global_analysis.time_signature; m && m->numerator >= 1 && m->numerator <= 16) bar = m->numerator;
         jam = {{"duration_sec", len}, {"loop_start_sec", r.from}, {"loop_end_sec", r.to}, {"loop", repeat && r.to > 0}, {"playback_rate", speed}, {"beats_per_bar", bar},
                {"metronome_enabled", click && click_bpm > 0}, {"count_in", count_in && click_bpm > 0}, {"bpm", click_bpm}, {"expected", guide},
-               {"tag", {{"kind", "song"}, {"song_id", song_id}, {"track_id", track_id}, {"mode", own_pace ? "dtw_practice" : "jam_sync"}, {"min_confidence", hide}}}};
+               {"tag", {{"kind", "song"}, {"song_id", song_id}, {"track_id", track_id}, {"mode", own_pace ? "dtw_practice" : "jam_sync"}, {"min_confidence", hide}, {"transpose", shift(track_id)}}}};
         from = r.from, clicks = count_in ? click_bpm : 0;
         project_->loop(repeat && r.to > 0 ? r.from : 0, repeat && r.to > 0 ? r.to : 0);
     }
@@ -877,7 +947,7 @@ void Model::keep_take(const json& take) {
     json body = {{"take_id", id}, {"song_id", tag["song_id"]}, {"reference_track_id", tag["track_id"]},
                  {"mode", of_drill || chords ? "jam_sync" : text(tag, "mode").empty() ? "jam_sync" : text(tag, "mode")}, {"instrument", chords ? "chords" : which}, {"user_take", got[which]},
                  {"loop_start_sec", from}, {"loop_end_sec", jam["loop_end_sec"]}, {"min_confidence", of_drill ? 0 : number(tag, "min_confidence")},
-                 {"start_sec", began}, {"end_sec", end}, {"playback_rate", rate},
+                 {"start_sec", began}, {"end_sec", end}, {"playback_rate", rate}, {"transpose", tag.value("transpose", 0)},
                  {"telemetry", {{"compensation_ms", take["compensation_ms"]}, {"calibrated", take["calibrated"]}, {"passes", take["passes"]}, {"reason", take["reason"]}, {"instrument", inst}}}};
     if (text(tag, "kind") == "project") return saved(), score_here(id, body);
     waiting.insert(waiting.begin(), {id, label, "scoring", "Scoring…"});
@@ -1120,6 +1190,7 @@ std::vector<Command> Model::commands() {
         {"Save the project as…", "", [this] { if (ask_name) ask_name("Save the project as", project_title(), [this](std::string n) { save_project_as(n); }); }, !own_},
         {"Import a song…", "", [this] { choose_file(); }, playing},
         {"Add the demo song", "", [this] { import_demo(); }, playing},
+        {"Fit to my instrument", "", [this] { dock = fit, dock_open = true, changed(kDock); }, own_ || !doc},
         {"Export all parts as MIDI", "", [this] { export_midi("All parts"); }, !has},
         {"Export the loop as MIDI, all parts", "", [this] { export_midi("The loop", "", loop.from, loop.to); }, !has || loop.to <= 0},
         {"Export this part as MIDI", "", [this] { export_midi("This part", track_id); }, !has || track_id.empty()},

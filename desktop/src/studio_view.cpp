@@ -378,7 +378,7 @@ StudioView::StudioView(Model& x) : arrangement(x), tracks(x), m(x), transport(st
     find->onTextChange = [this] { m.find = find->value(), make_songs(), songs_scroll.fit(); };
     list = &songs.make<Column>(1), facts = &songs.make<Column>(12);
     sides = &dock.make<Sides>(), sides->left = &sides->make<Column>(2), sides->right = &sides->make<Column>(12);
-    coach = &dock.make<Column>(12), progress = &dock.make<Column>(10), mixer = &dock.make<MixerView>();
+    coach = &dock.make<Column>(12), progress = &dock.make<Column>(10), mixer = &dock.make<MixerView>(), fit = &dock.make<Column>(10);
     changed(Model::kAll);
 }
 StudioView::~StudioView() = default;
@@ -391,7 +391,7 @@ void StudioView::changed(int what) {
     if (what & (M::kSongs | M::kPart | M::kTransport)) make_songs();
     if (what & (M::kSongs | M::kPart | M::kTransport)) make_facts();
     if (what & (M::kSongs | M::kPart)) make_page();
-    if (what & (M::kDock | M::kPart | M::kTransport | M::kShell)) make_tabs(), make_takes(), make_detail(), make_coach(), make_progress();
+    if (what & (M::kDock | M::kPart | M::kTransport | M::kShell)) make_tabs(), make_takes(), make_detail(), make_coach(), make_progress(), make_fit();
     resized(), repaint();
 }
 void StudioView::frame() {
@@ -414,7 +414,7 @@ void StudioView::resized() {
 
     const auto* imp = shown_import();
     tabs.setVisible(!imp), dock_scroll.setVisible(!imp && m.dock_open);
-    sides->setVisible(m.dock == Model::takes), coach->setVisible(m.dock == Model::coach), progress->setVisible(m.dock == Model::progress_tab), mixer->setVisible(m.dock == Model::mixer);
+    sides->setVisible(m.dock == Model::takes), coach->setVisible(m.dock == Model::coach), progress->setVisible(m.dock == Model::progress_tab), mixer->setVisible(m.dock == Model::mixer), fit->setVisible(m.dock == Model::fit);
     if (dock_scroll.isVisible()) {
         const int most = getHeight() * (m.dock == Model::takes ? 30 : 50) / 100;
         dock_scroll.setBounds(r.removeFromBottom(std::min(most, dock.height_for(r.getWidth())))), dock_scroll.fit();
@@ -634,6 +634,7 @@ void StudioView::make_tabs() {
         const auto tab = [&](Model::Dock d, const std::string& name) { auto& b = tabs.make<Button>(name, [this, d] { m.dock = d, m.dock_open = true, m.changed(Model::kDock); }, Button::tab); b.lit(m.dock == d), b.id = std::to_string(d); };
         tab(Model::takes, "Takes" + (m.history.empty() ? "" : " (" + std::to_string(m.history.size()) + ")")), tab(Model::coach, "Coach"), tab(Model::progress_tab, "Progress");
         if (m.own()) tab(Model::mixer, "Mixer");
+        else tab(Model::fit, "Fit to my instrument");
         tabs.make<Space>();
         tabs.make<Button>(m.dock_open ? "Hide" : "Show", [this] { m.dock_open = !m.dock_open, m.changed(Model::kDock); }).id = "dock";
     });
@@ -744,6 +745,70 @@ void StudioView::make_coach() {
 }
 
 // The scores of the song's takes, oldest first. Drills are in the table, but don't move the level.
+void StudioView::make_fit() {
+    auto& c = *fit;
+    c.refill([&] {
+        c.make<Text>("Fit to my instrument", Token::text, 1.08f, true);
+        if (m.own() || m.drill || !m.doc) return c.make<Text>(m.own() ? "This is for songs of the library." : m.drill ? "A drill is written for your instrument already." : "Choose a song.", Token::muted), void();
+        const bool harp = m.kind == "harmonica", dirty = arrangement.dirty(), free = !dirty && (!m.playing || !m.hearing.empty());
+        const auto octs = [](int n) { return n == 1 ? std::string("an octave") : std::to_string(n) + " octaves"; };
+        const auto octave_of = [this](const std::string& id) { const auto it = m.octaves.find(id); return it == m.octaves.end() ? 0 : it->second; };
+        c.make<Text>("On your " + lower(profile(m.kind).label) + (harp ? " in " + pretty_chord(m.key) : "") + ". The roll, the tab, the chords, the sound and the score follow.", Token::muted);
+        if (dirty) c.make<Text>("Save or discard your edits to move the song.", Token::error);
+        const auto stepper = [&](Row& r, const std::string& label, int v, int lo, int hi, std::function<void(int)> set) {
+            r.make<Button>("−", [set, v] { set(v - 1); }).enabled(free && v > lo).tip("Lower");
+            r.make<Text>(label);
+            r.make<Button>("+", [set, v] { set(v + 1); }).enabled(free && v < hi).tip("Higher");
+        };
+        const umds::Track* shown = nullptr;
+        for (const auto* t : m.parts()) {
+            const auto id = t->track_id;
+            const int o = octave_of(id), n = unplayable(pitches_of(*t, m.shift(id)), m.kind, m.key);
+            if (id == m.track_id) shown = t;
+            auto& r = c.make<Row>(8, false);
+            const bool on = m.hearing == id;
+            auto& b = r.make<Button>("", [this, id] { m.hear(id); });
+            b.icon = [on](juce::Graphics& g, juce::Rectangle<float> x, juce::Colour k) { const auto s = x.withSizeKeepingCentre(10, 12); if (on) pause_icon(g, s, k); else play_icon(g, s, k); };
+            b.tip(on ? "Stop" : "Hear this part as moved").enabled(on || (!m.playing && m.now));
+            r.make<Text>(std::vector<Run>{{Model::part_name(*t), Token::text, id == m.track_id}, {n ? "  " + std::to_string(n) + (n == 1 ? " note" : " notes") + " out of reach" : "  all playable", n ? Token::error : Token::muted}});
+            r.make<Space>();
+            stepper(r, o == 0 ? "As written" : (o > 0 ? "Up " : "Down ") + octs(std::abs(o)), o, -2, 2, [this, id](int v) { auto x = m.octaves; x[id] = v; m.set_fit(m.steps, x); });
+        }
+        auto& song = c.make<Row>(8, false);
+        song.make<Text>("The whole song", Token::text, 1, true), song.make<Space>();
+        const int s = m.steps;
+        stepper(song, s == 0 ? "In its key" : (s > 0 ? "Up " : "Down ") + std::to_string(std::abs(s)) + (std::abs(s) == 1 ? " half step" : " half steps"), s, -6, 6, [this](int v) { m.set_fit(v, m.octaves); });
+        if (harp && shown) {
+            c.make<Text>("Each harmonica for " + Model::part_name(*shown) + ": notes out of reach, and bends", Token::muted);
+            auto& w = c.make<Row>(6, true);
+            for (const auto* k : kHarpKeys) {
+                auto p = pitches_of(*shown, m.steps);
+                const int o = best_octave(p, "harmonica", k);
+                for (int& x : p) x += 12 * o;
+                const int out = unplayable(p, "harmonica", k), bent = bends(p, k);
+                auto& x = w.make<Button>(pretty_chord(k) + ": " + (out ? std::to_string(out) + " out, " : "") + std::to_string(bent) + (bent == 1 ? " bend" : " bends"),
+                                         [this, k = std::string(k), o, id = shown->track_id] { auto x = m.octaves; x[id] = o; m.set_instrument("harmonica", k), m.set_fit(m.steps, x); }, Button::chip);
+                x.lit(k == m.key).enabled(free).tip("Play it on a " + pretty_chord(k) + " harmonica");
+            }
+        }
+        if (m.kind == "guitar") {
+            const auto& k = m.doc->doc.global_analysis.key;
+            const auto capo = k ? capo_for(k->root, k->mode, s) : std::nullopt;
+            c.make<Text>(!capo ? "The song's key isn't known, so there is no capo to suggest." : capo->first == 0 ? "No capo: it plays with " + pretty_chord(capo->second) + " chord shapes."
+                                                                                                             : "Capo on fret " + std::to_string(capo->first) + ", with " + pretty_chord(capo->second) + " chord shapes.", Token::muted);
+        }
+        const auto best = suggest(m.doc->doc, m.track_id, m.steps, m.kind, m.key);
+        std::string what;
+        for (const auto* t : m.parts())
+            if (const int o = std::clamp(best.octaves.contains(t->track_id) ? best.octaves.at(t->track_id) : 0, -2, 2); o != octave_of(t->track_id))
+                what += (what.empty() ? "" : ", ") + Model::part_name(*t) + (o == 0 ? " as written" : (o > 0 ? " up " : " down ") + octs(std::abs(o)));
+        if (best.harp != m.key) what += (what.empty() ? "" : ", ") + std::string("a ") + pretty_chord(best.harp) + " harmonica";
+        auto& r = c.make<Row>(8, true);
+        r.make<Button>("Use the suggestion", [this] { m.use_suggestion(); }, Button::primary_small).enabled(free && !what.empty());
+        r.make<Button>("Reset", [this] { m.set_fit(0, {}); }).enabled(free && (m.steps || !m.octaves.empty())).tip("Back to the song as written");
+        r.make<Text>(what.empty() ? "This is the suggestion." : "Suggested: " + what + ".", Token::muted);
+    });
+}
 void StudioView::make_progress() {
     auto& c = *progress;
     c.refill([&] {

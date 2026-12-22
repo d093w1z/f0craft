@@ -42,10 +42,20 @@ std::string harp_tab(const Spot& s);
 int best_octave(const std::vector<int>& pitches, const std::string& kind, const std::string& key);
 std::string best_harp(const std::vector<int>& pitches, const std::string& key);
 int unplayable(const std::vector<int>& pitches, const std::string& kind, const std::string& key);
+int bends(const std::vector<int>& pitches, const std::string& key);  // notes a harp in `key` has only bent
+// The fret of a capo that lets a song in `root` `mode` moved by `steps` be played with open chord shapes, and the key of
+// those shapes; none if the key isn't known.
+std::optional<std::pair<int, std::string>> capo_for(const std::string& root, const std::string& mode, int steps);
+// Moved by half steps, as the API moves a part to score it (api/main.py, transposed): the notes' pitch and the chords.
+std::string moved_chord(const std::string& symbol, int by);  // "C/E" up 2: "D/F#"
+umds::Chord moved(umds::Chord c, int by);
+umds::Track transposed(umds::Track t, int by);  // throws std::range_error if a note leaves MIDI
+umds::Note moved(umds::Note n, int by);  // as shown and heard: its pitch curve goes with it
 std::optional<std::string> harp_tab(int midi, const std::string& key);
 std::optional<std::pair<int, int>> guitar_spot(int midi);     // string and fret nearest the nut
 std::vector<std::pair<int, int>> guitar_positions(int midi);  // every one, high string first
-nlohmann::json harp_expected(const Notes& notes, const std::string& key);  // for the engine's guided resolution
+// For the engine's guided resolution; `written`: the notes are where the holes written on them are.
+nlohmann::json harp_expected(const Notes& notes, const std::string& key, bool written = true);
 
 std::optional<std::string> chord_name(std::vector<int> held);  // of a common triad or seventh
 std::vector<int> chord_tones(const std::string& root, const std::string& quality);

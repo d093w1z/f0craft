@@ -1,5 +1,6 @@
 #include "practice.hpp"
 
+#include "music.hpp"
 #include "scoring/scorer.hpp"
 
 #include <algorithm>
@@ -49,15 +50,16 @@ json score_take(const umds::Track& ref_in, const json& body, const std::string& 
     scoring::Options o{.mode = body.value("mode", "jam_sync"), .instrument = body.value("instrument", "midi"), .end_sec = num("end_sec"), .start_sec = num("start_sec").value_or(0)};
     if (const auto from = num("loop_start_sec"), to = num("loop_end_sec"); from && to && *to != 0) o.loop = std::make_pair(*from, *to);
     const double least = num("min_confidence").value_or(0);
+    const int by = body.value("transpose", 0);  // the part as it was played: in another key or octave
     json report;
-    if (o.instrument == "chords") report = scoring::score_chords(ref_in, take, o);
+    if (o.instrument == "chords") report = scoring::score_chords(transposed(ref_in, by), take, o);
     else {
-        auto ref = ref_in;  // without the notes that were hidden, but for those corrected
+        auto ref = transposed(ref_in, by);  // without the notes that were hidden, but for those corrected
         if (least > 0) std::erase_if(ref.notes, [least](const umds::Note& n) { return n.source != "human_edit" && n.confidence < least; });
         report = scoring::score(ref, take, o);
     }
     report["telemetry"] = body.value("telemetry", json());
-    report["transpose"] = 0;
+    report["transpose"] = by;
     report["min_confidence"] = least;
     return {{"session_id", id}, {"user_track_id", take.track_id}, {"summary", report["summary"]}, {"report", report}};
 }
