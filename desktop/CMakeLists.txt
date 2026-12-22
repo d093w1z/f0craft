@@ -40,7 +40,7 @@ file(CREATE_LINK ${RUBBERBAND_INCLUDE}/rubberband ${CMAKE_BINARY_DIR}/include/ru
 
 set(RT ${CMAKE_CURRENT_SOURCE_DIR}/../engine-rt/src)
 # Everything but the window; JUCE's modules are compiled once, here.
-add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp src/separate.cpp src/scores.cpp src/music.cpp src/recorder.cpp src/plugins.cpp src/practice.cpp ${RT}/dsp/pitch_tracker.cpp)
+add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp src/listedit.cpp src/separate.cpp src/scores.cpp src/music.cpp src/recorder.cpp src/plugins.cpp src/practice.cpp ${RT}/dsp/pitch_tracker.cpp)
 target_include_directories(f0craft_desk PUBLIC src ${RT} ${CMAKE_BINARY_DIR}/include
   $<TARGET_PROPERTY:tracktion::tracktion_engine,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_definitions(f0craft_desk PUBLIC
@@ -139,6 +139,11 @@ add_executable(roll_test tests/roll_test.cpp)
 target_link_libraries(roll_test PRIVATE f0craft_desk)
 target_compile_options(roll_test PRIVATE -UNDEBUG)
 add_test(NAME roll_test COMMAND roll_test)
+add_executable(tablist_test tests/tablist_test.cpp)
+target_link_libraries(tablist_test PRIVATE f0craft_desk)
+target_compile_definitions(tablist_test PRIVATE F0CRAFT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_compile_options(tablist_test PRIVATE -UNDEBUG)
+add_test(NAME tablist_test COMMAND tablist_test)
 add_executable(quantize_test tests/quantize_test.cpp)
 target_link_libraries(quantize_test PRIVATE f0craft_desk)
 target_compile_options(quantize_test PRIVATE -UNDEBUG)
