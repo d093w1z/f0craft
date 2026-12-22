@@ -301,7 +301,7 @@ void SetupView::frame() {
         const auto& t = *m.now;
         const auto& c = t.calibration;
         s += c.state + c.source + c.error + c.device + std::to_string(c.ms) + std::to_string(c.beeps) + t.mic_port + t.output_port + t.input_choice + t.output_choice + std::to_string(t.mic) + std::to_string(t.outputs) + std::to_string(t.buffer)
-            + std::to_string(t.limited) + std::to_string(t.muted) + std::to_string(t.dropped_audio) + std::to_string(t.dropped_midi);
+            + std::to_string(t.limited) + std::to_string(m.first_start()) + (t.input ? std::to_string(int(std::clamp(t.input->rms_db + 60, 0., 60.) / 6)) : "") + std::to_string(t.muted) + std::to_string(t.dropped_audio) + std::to_string(t.dropped_midi);
         for (const auto* l : {&t.inputs, &t.outputs_found}) for (const auto& d : *l) s += d.name + std::to_string(d.ports.size());
     } else s += m.trouble();
     s += std::to_string(m.scanning_plugins()) + std::to_string(m.tracktion().getPluginManager().knownPluginList.getNumTypes()) + plugins::blocked(m.tracktion()).joinIntoString(";").toStdString();
@@ -320,6 +320,24 @@ void SetupView::refill() {
     const auto hint = [](Column& c, const std::string& s) { c.make<Text>(s, Token::muted); };
     all.refill([&] {
         const auto t = m.now;
+        if (m.first_start()) {
+            auto& c = column("Welcome");
+            hint(c, "Four steps, once. You can come back to them here at any time.");
+            auto kind = std::make_unique<Select>("Instrument");
+            std::vector<std::pair<std::string, std::string>> ko;
+            for (const auto& p : kProfiles) ko.emplace_back(p.kind, p.label);
+            kind->options(ko, m.kind), kind->on_choose = [this](const std::string& v) { m.set_instrument(v, m.key); };
+            named(c, "1. Instrument", std::move(kind));
+            hint(c, "2. Microphone and output are under Audio and MIDI. Play or sing: the level moves.");
+            const int lit = t && t->input ? int(std::clamp(t->input->rms_db + 60, 0., 60.) / 6) : 0;
+            named(c, "Level", says({{std::string(size_t(lit), '|') + std::string(size_t(10 - lit), '.')}}));
+            hint(c, "3. Measure the delay with Calibrate under Latency. You can skip this and do it later.");
+            hint(c, "4. Pick where to start.");
+            auto& r = c.make<Row>(10, true);
+            r.make<Button>("Try the demo song", [this] { m.finish_welcome(), m.import_demo(); }, Button::primary);
+            r.make<Button>("New project", [this] { m.finish_welcome(), m.new_project(); });
+            r.make<Button>("Skip", [this] { m.finish_welcome(); });
+        }
         {
             auto& c = column("Latency");
             const Telemetry::Calibration cal = t ? t->calibration : Telemetry::Calibration{};

@@ -86,6 +86,8 @@ public:
     std::optional<Readout> readout;
     std::string kind, key;  // the instrument
     void set_instrument(const std::string& kind, const std::string& key);
+    bool first_start() const { return !prefs->getBoolValue("welcomed"); }  // once, until the welcome is finished
+    void finish_welcome() { prefs->setValue("welcomed", true), prefs->saveIfNeeded(), changed(kShell); }
     void calibrate() { engine_->send("start_calibration"); }
     void choose_audio(const std::string& input, const std::string& output);
     std::string trouble() const { return engine_->trouble(); }

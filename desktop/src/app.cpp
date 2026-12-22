@@ -200,7 +200,7 @@ struct Main : juce::Component, juce::KeyListener {
         if (args.has("--project")) m.project_from_song(args.after("--song").toStdString());
         if (const auto d = args.after("--dock"); d.isNotEmpty()) m.dock = d == "coach" ? Model::coach : d == "progress" ? Model::progress_tab : d == "mixer" ? Model::mixer : d == "fit" ? Model::fit : Model::takes;
         auto v = args.after("--view");
-        if (v.isEmpty()) v = m.prefs->getValue("view", "studio");
+        if (v.isEmpty()) v = m.first_start() ? "setup" : m.prefs->getValue("view", "studio");
         show(v == "live" ? live : v == "setup" ? setup : studio);
         const auto size = juce::StringArray::fromTokens(args.after("--size"), "x", "");
         size.size() == 2 ? setSize(size[0].getIntValue(), size[1].getIntValue()) : setSize(1440, 900);

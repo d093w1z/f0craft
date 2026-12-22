@@ -624,6 +624,7 @@ void StudioView::make_page() {
         if (m.song()) return centred(m.doc ? "This song has no part with notes to study." : "Opening the song…", Token::text);
         centred("Choose a song to study and play along with", Token::text, 1.17f, true);
         centred("Import a recording and it is separated into parts, transcribed, and given chords, sections and a tempo. MIDI and .f0c files are read as they are. Drop files anywhere here.", Token::muted);
+        if (!m.songs_read || !m.songs.empty()) centred("Pick one from the list on the left.", Token::muted);
         if (m.songs_read && m.songs.empty()) {
             auto& r = page.make<Row>(10, true);
             r.make<Space>(), r.make<Button>("Add the demo song", [this] { m.import_demo(); }, Button::primary), r.make<Text>("An eight-bar tune with a melody and a bass line.", Token::muted), r.make<Space>();

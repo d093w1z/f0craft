@@ -74,6 +74,9 @@ int main() {
     library(home + "/library.sqlite");
     {
         Model m({.silent = true, .library = home + "/library.sqlite", .song = "s1"});
+        assert(m.first_start());
+        m.finish_welcome();
+        assert(!m.first_start());
         const auto until = [&](auto done, const char* what) {
             for (int i = 0; !done(); ++i) {
                 if (i == 5000) std::printf("waited 10 s for %s\n", what);
@@ -193,6 +196,10 @@ int main() {
         assert(lib.hasIdenticalContentTo(before));
         m.remove_project(mine);
         assert(!mine.exists() || !m.own());
+    }
+    {
+        Model again({.silent = true, .library = home + "/library.sqlite", .song = "s1"});
+        assert(!again.first_start());
     }
     dir.deleteRecursively();
     std::printf("model_test passed\n");
