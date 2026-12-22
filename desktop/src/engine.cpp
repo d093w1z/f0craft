@@ -106,7 +106,9 @@ Engine::Engine(Options o) : opt_(std::move(o)) {
     auto& e = *opt_.sound;
     if (opt_.silent) card_ = std::make_unique<Pretend>(e);
     else {
+#ifdef __linux__
         setenv("PIPEWIRE_LATENCY", "256/48000", 0);
+#endif
         e.getDeviceManager().initialise(2, 2);
         sound_card_ = std::make_unique<SoundCard>(e.getDeviceManager().deviceManager);
         sound_card_->use(opt_.input, opt_.output);

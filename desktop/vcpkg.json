@@ -1,0 +1,10 @@
+{
+  "name": "f0craft-desktop",
+  "version-string": "0.2.0",
+  "dependencies": [
+    {"name": "aubio", "default-features": false},
+    {"name": "rubberband", "default-features": false},
+    "sqlite3",
+    {"name": "pkgconf", "host": true}
+  ]
+}

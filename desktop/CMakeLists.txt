@@ -34,17 +34,31 @@ FetchContent_Declare(nlohmann_json URL https://github.com/nlohmann/json/releases
 FetchContent_MakeAvailable(juce tracktion nlohmann_json)
 
 find_package(PkgConfig REQUIRED)
+if(WIN32)  # the libraries from vcpkg (desktop/vcpkg.json); its aubio may come without aubio.pc
+  pkg_check_modules(AUBIO_PC QUIET aubio)
+  if(NOT AUBIO_PC_FOUND)
+    find_path(AUBIO_HEADERS aubio/aubio.h REQUIRED)
+    find_library(AUBIO_LIBRARY aubio REQUIRED)
+    get_filename_component(AUBIO_LIBDIR ${AUBIO_LIBRARY} DIRECTORY)
+    file(WRITE ${CMAKE_BINARY_DIR}/pkgconfig/aubio.pc "Name: aubio\nDescription: aubio\nVersion: 0.4.9\nCflags: -I${AUBIO_HEADERS}\nLibs: -L${AUBIO_LIBDIR} -laubio\n")
+    set(ENV{PKG_CONFIG_PATH} "${CMAKE_BINARY_DIR}/pkgconfig")
+  endif()
+  set(F0CRAFT_PLATFORM JUCE_ASIO=0 JUCE_WASAPI=1 _USE_MATH_DEFINES)
+else()
+  set(F0CRAFT_PLATFORM JUCE_JACK=1)
+  set(F0CRAFT_ATOMIC atomic)
+endif()
 pkg_check_modules(RUBBERBAND REQUIRED IMPORTED_TARGET rubberband)
 pkg_check_modules(SQLITE REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(AUBIO REQUIRED IMPORTED_TARGET aubio)
 # Tracktion looks for <rubberband/rubberband/...>, as in RubberBand's own source tree.
 pkg_get_variable(RUBBERBAND_INCLUDE rubberband includedir)
 file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/include/rubberband)
-file(CREATE_LINK ${RUBBERBAND_INCLUDE}/rubberband ${CMAKE_BINARY_DIR}/include/rubberband/rubberband SYMBOLIC)
+file(CREATE_LINK ${RUBBERBAND_INCLUDE}/rubberband ${CMAKE_BINARY_DIR}/include/rubberband/rubberband SYMBOLIC COPY_ON_ERROR)
 
 set(RT ${CMAKE_CURRENT_SOURCE_DIR}/../engine-rt/src)
 # Everything but the window; JUCE's modules are compiled once, here.
-add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp src/listedit.cpp src/separate.cpp src/scores.cpp src/music.cpp src/recorder.cpp src/plugins.cpp src/practice.cpp src/helper.cpp ${RT}/dsp/pitch_tracker.cpp)
+add_library(f0craft_desk STATIC src/library.cpp src/project.cpp src/sheet.cpp src/commands.cpp src/note_edit.cpp src/export.cpp src/listedit.cpp src/separate.cpp src/scores.cpp src/music.cpp src/recorder.cpp src/plugins.cpp src/practice.cpp src/helper.cpp src/os.cpp ${RT}/dsp/pitch_tracker.cpp)
 # What the app fetches when there is no Python part (src/helper.cpp), set for each release: uv's file, and this version's source.
 set(F0CRAFT_UV_URL "" CACHE STRING "uv for the helper: the linux tar.gz of a pinned version")
 set(F0CRAFT_UV_SHA256 "" CACHE STRING "its SHA-256")
@@ -57,13 +71,13 @@ set_source_files_properties(src/helper.cpp PROPERTIES COMPILE_DEFINITIONS
 target_include_directories(f0craft_desk PUBLIC src ${RT} ${CMAKE_BINARY_DIR}/include
   $<TARGET_PROPERTY:tracktion::tracktion_engine,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_definitions(f0craft_desk PUBLIC
-  JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_JACK=1 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_LV2=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_STRICT_REFCOUNTEDPOINTER=1
+  JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 ${F0CRAFT_PLATFORM} JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_LV2=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_STRICT_REFCOUNTEDPOINTER=1
   JUCE_REPORT_APP_USAGE=0 JUCE_DISPLAY_SPLASH_SCREEN=0
   TRACKTION_ENABLE_TIMESTRETCH_RUBBERBAND=1
   INTERFACE $<TARGET_PROPERTY:f0craft_desk,COMPILE_DEFINITIONS>)
 target_link_libraries(f0craft_desk
   PRIVATE tracktion::tracktion_engine juce::juce_audio_utils juce::juce_recommended_config_flags
-  PUBLIC atomic PkgConfig::RUBBERBAND PkgConfig::SQLITE PkgConfig::AUBIO nlohmann_json::nlohmann_json f0craft_scoring f0craft_session)
+  PUBLIC ${F0CRAFT_ATOMIC} PkgConfig::RUBBERBAND PkgConfig::SQLITE PkgConfig::AUBIO nlohmann_json::nlohmann_json f0craft_scoring f0craft_session)
 
 # The name other JACK programs and PipeWire show.
 set_source_files_properties(${juce_SOURCE_DIR}/modules/juce_audio_devices/juce_audio_devices.cpp PROPERTIES COMPILE_DEFINITIONS "JUCE_JACK_CLIENT_NAME=\"F0Craft\"")
@@ -74,6 +88,7 @@ juce_add_binary_data(f0craft_files SOURCES fonts/AtkinsonHyperlegible-Regular.tt
 add_executable(f0craft-desktop src/app.cpp src/live_view.cpp src/studio_view.cpp src/arrangement.cpp src/model.cpp src/kit.cpp src/theme.cpp src/music.cpp
   src/engine.cpp src/ears.cpp src/sound_card.cpp src/api.cpp src/timeline.cpp src/tracks_view.cpp src/mixer_view.cpp)
 target_link_libraries(f0craft-desktop PRIVATE f0craft_desk f0craft_session f0craft_files)
+set_target_properties(f0craft-desktop PROPERTIES WIN32_EXECUTABLE ON)  # Windows: no console
 target_compile_definitions(f0craft-desktop PRIVATE F0CRAFT_VERSION="${PROJECT_VERSION}" F0CRAFT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
   JUCE_APPLICATION_NAME_STRING="F0Craft" JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
 

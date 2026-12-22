@@ -11,8 +11,10 @@
 #include "session/wav_writer.hpp"
 
 #include <nlohmann/json.hpp>
+#ifndef _WIN32
 #include <pthread.h>
 #include <sys/resource.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -390,6 +392,8 @@ struct LiveSession::Impl {
         dsp = std::thread([this] {
 #ifdef __ANDROID__
             setpriority(PRIO_PROCESS, 0, -16);  // "audio": apps may not ask for SCHED_FIFO. 0: this thread
+#elif defined(_WIN32)
+            // Windows: the thread's normal priority
 #else
             sched_param p{.sched_priority = 10};  // below the audio callback; best effort
             pthread_setschedparam(pthread_self(), SCHED_FIFO, &p);

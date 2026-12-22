@@ -1,4 +1,5 @@
 #include "library.hpp"
+#include "os.hpp"
 
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
@@ -35,9 +36,7 @@ void query(const std::filesystem::path& file, const char* sql, const std::string
 }  // namespace
 
 std::filesystem::path library_file() {
-    if (const char* d = std::getenv("F0CRAFT_DATA")) return std::filesystem::path(d) / "f0craft.sqlite";
-    const char* home = std::getenv("HOME");
-    return std::filesystem::path(home ? home : ".") / ".local/share/f0craft/f0craft.sqlite";
+    return os::data() / "f0craft.sqlite";
 }
 
 std::vector<Entry> songs(const std::filesystem::path& library) {

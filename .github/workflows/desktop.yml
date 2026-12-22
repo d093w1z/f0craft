@@ -1,4 +1,5 @@
 # Builds the desktop application, checks it, and starts its package on a Linux that has nothing of ours.
+# On Windows it builds it and makes its installer.
 name: desktop
 on:
   push: {branches: ['**'], paths: ['desktop/**', 'engine-rt/src/**', '.github/workflows/desktop.yml']}
@@ -21,3 +22,29 @@ jobs:
       - run: docker run --rm -v "$PWD:/work" debian:trixie-slim /work/desktop/check_package.sh /work/F0Craft.AppImage
       - uses: actions/upload-artifact@v7
         with: {name: F0Craft-linux, path: F0Craft.AppImage, retention-days: 14}
+  # MSVC, the libraries from vcpkg (desktop/vcpkg.json), WASAPI; an installer made with Inno Setup.
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults: {run: {shell: pwsh}}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ilammy/msvc-dev-cmd@v1
+      - run: |
+          $env:PATH += ";C:\Program Files\Git\usr\bin"  # sed, for Tracktion's patch; after MSVC, whose link.exe comes first
+          $tools = "$PWD/build-desktop/vcpkg_installed/x64-windows/tools/pkgconf/pkgconf.exe"
+          cmake -S desktop -B build-desktop -G Ninja -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows -DPKG_CONFIG_EXECUTABLE="$tools"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build-desktop --target f0craft-desktop
+      - run: |
+          New-Item -ItemType Directory stage | Out-Null
+          Copy-Item build-desktop/f0craft-desktop.exe stage/F0Craft.exe
+          Copy-Item build-desktop/*.dll stage
+          Get-ChildItem "$env:VCToolsRedistDir/x64/Microsoft.VC*.CRT/*.dll" | Copy-Item -Destination stage  # the C++ runtime, beside the program
+          if (-not (Test-Path "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe")) { choco install innosetup -y --no-progress }
+          $version = (Select-String -Path desktop/CMakeLists.txt -Pattern 'VERSION (\d+\.\d+\.\d+)').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DVersion=$version" "/DStage=$PWD\stage" "/DOut=$PWD" desktop/windows/f0craft.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        with: {name: F0Craft-windows, path: F0Craft-setup.exe, retention-days: 14}

@@ -12,6 +12,8 @@ target_link_libraries(f0craft_take PUBLIC f0craft_schema)
 
 if(NOT ANDROID)
 find_package(PkgConfig REQUIRED)
+endif()
+if(NOT ANDROID AND NOT WIN32)
 pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET GLOBAL alsa)
 add_library(f0craft_midi src/midi/alsa_midi_capture.cpp)
 target_link_libraries(f0craft_midi PUBLIC f0craft_take PkgConfig::ALSA Threads::Threads)

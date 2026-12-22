@@ -1,15 +1,12 @@
 #include "api.hpp"
 #include "helper.hpp"
+#include "os.hpp"
 
 #include <juce_events/juce_events.h>
 
-#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
-#include <sys/prctl.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 namespace f0craft::desk {
 
@@ -21,7 +18,7 @@ std::string env(const char* name, const std::string& none) { const char* v = std
 fs::path root() {  // a checkout set up with ./f0craft setup, else what was fetched from inside the app
     const fs::path own = env("F0CRAFT_ROOT", F0CRAFT_ROOT);
     std::error_code e;
-    return fs::exists(own / ".venv/bin/python", e) || !helper::ready(helper::Part::small) ? own : helper::dir() / "src";
+    return fs::exists(os::python(own / ".venv"), e) || !helper::ready(helper::Part::small) ? own : helper::dir() / "src";
 }
 }  // namespace
 
@@ -31,15 +28,13 @@ void Api::launch() {
         if (juce::StreamingSocket s; !s.connect("127.0.0.1", port_, 300)) start();
 }
 void Api::stop() {
-    if (child_ <= 0) return;
-    ::kill(child_, SIGTERM);
-    for (int i = 0; i < 20 && ::waitpid(child_, nullptr, WNOHANG) == 0; ++i) ::usleep(100'000);  // an analysis may hold it up: it goes when it can
+    os::stop(child_);
     child_ = 0;
 }
 
-fs::path Api::data() { return env("F0CRAFT_DATA", env("HOME", ".") + "/.local/share/f0craft"); }
-bool Api::elsewhere() { return fs::exists(fs::path(env("F0CRAFT_CONFIG", env("HOME", ".") + "/.config/f0craft")) / "connection.json"); }
-bool Api::can_start() { std::error_code e; return fs::exists(root() / ".venv/bin/python", e) && fs::exists(root() / "api/main.py", e); }
+fs::path Api::data() { return os::data(); }
+bool Api::elsewhere() { return fs::exists(os::config() / "connection.json"); }
+bool Api::can_start() { std::error_code e; return fs::exists(os::python(root() / ".venv"), e) && fs::exists(root() / "api/main.py", e); }
 std::string escaped(const std::string& s) { return juce::URL::addEscapeChars(juce::String::fromUTF8(s.c_str()), true).toStdString(); }
 
 Api::Api(bool start_it) : base_("http://127.0.0.1:" + env("F0CRAFT_API_PORT", "8000") + "/api/v1"), port_(std::atoi(env("F0CRAFT_API_PORT", "8000").c_str())) {
@@ -51,14 +46,8 @@ Api::~Api() {
 }
 
 void Api::start() {
-    const auto dir = root(), python = dir / ".venv/bin/python";
-    const int parent = ::getpid();
-    child_ = ::fork();
-    if (child_) return;
-    ::prctl(PR_SET_PDEATHSIG, SIGTERM);  // it ends with us, also when we crash
-    if (::getppid() != parent || ::chdir(dir.c_str())) ::_exit(1);
-    ::execl(python.c_str(), "python", "-m", "api.main", static_cast<char*>(nullptr));
-    ::_exit(1);
+    const auto dir = root();
+    child_ = os::start(os::python(dir / ".venv"), {"-m", "api.main"}, dir);
 }
 
 Api::Answer Api::fetch(const std::string& method, const juce::URL& url, const std::string& body) {

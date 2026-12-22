@@ -2,6 +2,7 @@
 
 #include "BinaryData.h"
 #include "helper.hpp"
+#include "os.hpp"
 #include "plugins.hpp"
 #include "practice.hpp"
 #include "recorder.hpp"
@@ -979,8 +980,7 @@ void Model::score_here(const std::string& id, const json& body) {
     }
     if (project_->folder() == juce::File()) save_project();
     const auto now_t = std::time(nullptr);
-    std::tm utc{};
-    gmtime_r(&now_t, &utc);
+    const std::tm utc = os::utc(now_t);
     char at[32];
     std::strftime(at, sizeof at, "%Y-%m-%dT%H:%M:%S+00:00", &utc);  // as the server writes it
     const json& s = a["summary"];

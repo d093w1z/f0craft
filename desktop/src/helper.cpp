@@ -1,4 +1,5 @@
 #include "helper.hpp"
+#include "os.hpp"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -21,7 +22,6 @@ namespace f0craft::desk::helper {
 namespace fs = std::filesystem;
 
 namespace {
-std::string env(const char* name, const std::string& none) { const char* v = std::getenv(name); return v && *v ? v : none; }
 fs::path mark(Part p, const fs::path& at) { return at / (p == Part::small ? "small.ready" : "models.ready"); }
 std::string quoted(const fs::path& p) { return "'" + juce::String(p.string()).replace("'", "'\\''").toStdString() + "'"; }
 
@@ -89,8 +89,8 @@ struct Sha {
 Plan pinned() {
     return {{F0CRAFT_UV_URL, F0CRAFT_UV_SHA256, F0CRAFT_UV_SIZE}, {F0CRAFT_SOURCE_URL, F0CRAFT_SOURCE_SHA256, F0CRAFT_SOURCE_SIZE}, 250'000'000, 4'500'000'000};
 }
-fs::path dir() { return fs::path(env("F0CRAFT_DATA", env("HOME", ".") + "/.local/share/f0craft")) / "helper"; }
-bool ready(Part p, const fs::path& at) { std::error_code e; return fs::exists(mark(p, at), e) && (p == Part::models || fs::exists(at / "src/.venv/bin/python", e)); }
+fs::path dir() { return os::data() / "helper"; }
+bool ready(Part p, const fs::path& at) { std::error_code e; return fs::exists(mark(p, at), e) && (p == Part::models || fs::exists(os::python(at / "src/.venv"), e)); }
 std::int64_t size(Part p, const Plan& plan) { return p == Part::small ? plan.uv.size + plan.source.size + plan.packages : plan.models; }
 void remove(const fs::path& at) { std::error_code e; fs::remove_all(at, e); }
 

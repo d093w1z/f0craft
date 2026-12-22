@@ -6,6 +6,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -38,7 +39,7 @@ private:
     void start();
     const std::string base_;
     const int port_;
-    int child_ = 0;  // the server, if it was started here
+    std::intptr_t child_ = 0;  // the server, if it was started here
     juce::ThreadPool pool_{juce::ThreadPoolOptions{}.withNumberOfThreads(6)};
 };
 
