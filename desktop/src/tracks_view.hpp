@@ -148,7 +148,8 @@ private:
     void clip_menu(double at);      // right-click on a clip, at that time
     void tempo_menu(double at);     // a click on the tempo lane, at that time
     void tempo_dialog(int bar);
-    std::unique_ptr<juce::AlertWindow> tempo_window;
+    void shift_dialog();  // the selected clips of sound
+    std::unique_ptr<juce::AlertWindow> tempo_window, shift_window;
     // The automation lanes shown, by track.
     std::map<juce::String, std::vector<te::AutomatableParameter::Ptr>> shown_autos;
     void show_auto(te::AudioTrack& t, te::AutomatableParameter& a);  // or hide it

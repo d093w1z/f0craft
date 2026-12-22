@@ -776,6 +776,7 @@ void Model::play(std::optional<Loop> region) {
     if (!own_) arrange(true);
     project_->stop();
     project_->set_speed(speed);
+    if (!own_) project_->set_shift(steps);
     project_->sound_from(clicks > 0 ? from : 0);
     project_->play(from - (clicks > 0 ? bar * 60 / clicks : 0));  // a bar early: the count-in, of clicks only
     engine_->ears().follow(project_.get());

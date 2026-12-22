@@ -52,6 +52,8 @@ public:
     // The song's recording as a WAV file, decoded as the engine does; made once. Any thread.
     static juce::File decoded(const std::string& audio_path, const juce::File& folder);
     void add_recording(const juce::File& wav);
+    // The recording that many half steps higher or lower at the same speed, from the next play. The clicks stay.
+    void set_shift(int half_steps);
 
     juce::Array<te::AudioTrack*> tracks() const { return te::getAudioTracks(*edit); }
     te::AudioTrack::Ptr add_audio_track(const juce::String& name);
@@ -142,6 +144,8 @@ public:
     // What it holds now, again and again up to `end`.
     void loop_to(te::Clip& c, double end);
     void set_fades(te::AudioClipBase& c, double in, double out);
+    // Half steps higher or lower at the same speed; one undo step.
+    void move_by(const std::vector<te::AudioClipBase::Ptr>& clips, int half_steps);
     // The right halves, of those `at` falls in.
     std::vector<te::Clip*> split(const std::vector<te::Clip*>& clips, double at);
     // Copies `by` seconds later; by default right after the last of them.

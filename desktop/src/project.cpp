@@ -673,6 +673,10 @@ void Project::set_fades(te::AudioClipBase& c, double in, double out) {
     step("Fade");
     c.setFadeIn(te::TimeDuration::fromSeconds(in)), c.setFadeOut(te::TimeDuration::fromSeconds(out));
 }
+void Project::move_by(const std::vector<te::AudioClipBase::Ptr>& clips, int half_steps) {
+    step("Move by half steps");
+    for (const auto& c : clips) c->setPitchChange(float(std::clamp(half_steps, -24, 24)));
+}
 std::vector<te::Clip*> Project::split(const std::vector<te::Clip*>& clips, double at) {
     std::vector<te::Clip*> made;
     step("Split");
@@ -810,6 +814,12 @@ void Project::add_recording(const juce::File& decoded_wav) {
     clip->setSyncType(te::Clip::syncBarsBeats);
     for (auto& p : parts) p.track->setMute(true);  // the recording has them already
     edit->getUndoManager().clearUndoHistory();
+}
+
+void Project::set_shift(int half_steps) {
+    if (!recording) return;
+    for (auto* c : recording->getClips())
+        if (auto* a = dynamic_cast<te::AudioClipBase*>(c); a && a->getPitchChange() != float(half_steps)) a->setPitchChange(float(half_steps));
 }
 
 void Project::play(std::optional<double> from_sec) {

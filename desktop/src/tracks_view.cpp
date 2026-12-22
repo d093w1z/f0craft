@@ -523,6 +523,7 @@ void TracksView::clip_menu(double at) {
     if (sel.size() == 1)
         if (auto* mc = dynamic_cast<te::MidiClip*>(sel[0]))
             if (auto* t = dynamic_cast<te::AudioTrack*>(mc->getTrack())) c.push_back({"Practise this track", "", [this, t, mc] { practise(*t, mc); }, m.playing});
+    c.push_back({"Move by half steps…", "", [this] { shift_dialog(); }, !sound});
     c.push_back({"Separate into parts", "", [this] { separate(Separating::parts); }, !sound});
     c.push_back({"Turn into MIDI", "", [this] { separate(Separating::midi); }, !sound});
     if (separating)
@@ -565,6 +566,22 @@ void TracksView::tempo_dialog(int bar) {
         const int num = metre.upToFirstOccurrenceOf("/", false, false).getIntValue(), den = metre.fromFirstOccurrenceOf("/", false, false).getIntValue();
         if (bpm < 20 || bpm > 300 || num < 1 || num > 32 || (den != 2 && den != 4 && den != 8 && den != 16)) return m.toast("A tempo from 20 to 300 bpm, and a metre such as 3/4");
         if (auto* pr = proj()) pr->set_tempo_change(bar, bpm, num, den);
+    }), false);
+}
+void TracksView::shift_dialog() {
+    std::vector<te::AudioClipBase::Ptr> clips;
+    for (auto* c : lanes.selected()) if (auto* a = dynamic_cast<te::AudioClipBase*>(c)) clips.push_back(a);
+    if (clips.empty() || !proj()) return;
+    shift_window = std::make_unique<juce::AlertWindow>("Move by half steps", "Higher or lower at the same speed", juce::MessageBoxIconType::NoIcon, this);
+    shift_window->addTextEditor("by", juce::String(juce::roundToInt(clips[0]->getPitchChange())), "Half steps (-24 to 24)");
+    shift_window->addButton("Move", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    shift_window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    shift_window->enterModalState(true, juce::ModalCallbackFunction::create([this, clips](int r) {
+        if (r != 1 || !shift_window) return;
+        const auto text = shift_window->getTextEditorContents("by").trim();
+        const int by = text.getIntValue();
+        if (!text.containsOnly("+-0123456789") || text.isEmpty() || by < -24 || by > 24) return m.toast("A whole number from -24 to 24");
+        if (auto* p = proj()) p->move_by(clips, by);
     }), false);
 }
 void TracksView::separate(Separating::Into into) {
