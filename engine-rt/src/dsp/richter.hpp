@@ -14,7 +14,7 @@ enum class Breath : std::uint8_t { Blow, Draw };
 struct ReedPosition {
     int hole;      // 1..10
     Breath breath;
-    int bend;      // 0, or -1..-3 semitones (draw bends holes 1-6, blow bends 7-10)
+    int bend;      // 0, or -1..-3 semitones (draw bends holes 1-6, blow bends 7-10); +1 = overblow (holes 1,4,5,6) or overdraw (7-10)
     int midi;      // sounding pitch
 };
 
@@ -32,10 +32,11 @@ struct Resolution {
 
 class RichterHarmonica {
 public:
-    static constexpr std::size_t kMaxPositions = 40;
+    static constexpr std::size_t kMaxPositions = 48;
 
     // key: "C", "G", "Bb", "F#", ... Standard pitch ranges: G..B below C, Db..F# above.
-    explicit RichterHarmonica(std::string_view key = "C");
+    // overblows: also the overblows (holes 1, 4, 5, 6) and overdraws (holes 7-10), bend +1.
+    explicit RichterHarmonica(std::string_view key = "C", bool overblows = false);
 
     // Nearest position within ±50 cents, ranked by: ability to bend down while
     // bending (hard constraint), expected tab position, continuity with prev_hole
@@ -57,6 +58,30 @@ private:
     std::array<ReedPosition, kMaxPositions> positions_{};
     std::size_t count_ = 0;
     int offset_ = 0;
+};
+
+// 12-hole chromatic: slide out (natural) or slide in (a semitone up).
+struct ChromaticPosition {
+    int hole;  // 1..12
+    Breath breath;
+    bool slide;
+    int midi;
+};
+
+class ChromaticHarmonica {
+public:
+    static constexpr std::size_t kCount = 48;
+    explicit ChromaticHarmonica(std::string_view key = "C");
+
+    std::optional<int> midi_of(int hole, Breath breath, bool slide) const;
+    // Lower hole first; slide out before slide in. nullopt when no reed makes the pitch.
+    std::optional<ChromaticPosition> resolve(int midi) const;
+
+    std::size_t size() const noexcept { return kCount; }
+    const ChromaticPosition& operator[](std::size_t i) const noexcept { return positions_[i]; }
+
+private:
+    std::array<ChromaticPosition, kCount> positions_{};
 };
 
 const char* to_string(Breath b);

@@ -12,6 +12,10 @@ namespace {
 constexpr std::array<int, 10> kBlowC = {60, 64, 67, 72, 76, 79, 84, 88, 91, 96};
 constexpr std::array<int, 10> kDrawC = {62, 67, 71, 74, 77, 81, 83, 86, 89, 93};
 
+// 12-hole chromatic in C, slide out; holes 1..12.
+constexpr std::array<int, 12> kChromBlow = {60, 64, 67, 72, 72, 76, 79, 84, 84, 88, 91, 96};
+constexpr std::array<int, 12> kChromDraw = {62, 65, 69, 71, 74, 77, 81, 83, 86, 89, 93, 95};
+
 int offset_for_key(std::string_view key) {
     static constexpr std::pair<std::string_view, int> keys[] = {
         {"G", -5}, {"Ab", -4}, {"G#", -4}, {"A", -3}, {"Bb", -2}, {"A#", -2}, {"B", -1}, {"C", 0},
@@ -25,7 +29,7 @@ int offset_for_key(std::string_view key) {
 
 const char* to_string(Breath b) { return b == Breath::Blow ? "blow" : "draw"; }
 
-RichterHarmonica::RichterHarmonica(std::string_view key) : offset_(offset_for_key(key)) {
+RichterHarmonica::RichterHarmonica(std::string_view key, bool overblows) : offset_(offset_for_key(key)) {
     for (int h = 0; h < 10; ++h) {
         const int blow = kBlowC[h] + offset_, draw = kDrawC[h] + offset_;
         positions_[count_++] = {h + 1, Breath::Blow, 0, blow};
@@ -34,7 +38,36 @@ RichterHarmonica::RichterHarmonica(std::string_view key) : offset_(offset_for_ke
         const auto high = draw > blow ? Breath::Draw : Breath::Blow;
         const int top = std::max(blow, draw), depth = std::abs(draw - blow) - 1;
         for (int b = 1; b <= depth; ++b) positions_[count_++] = {h + 1, high, -b, top - b};
+        // The lower reed overblows to a semitone above the higher one (holes 2 and 3 have none).
+        if (overblows && h != 1 && h != 2)
+            positions_[count_++] = {h + 1, high == Breath::Draw ? Breath::Blow : Breath::Draw, 1, top + 1};
     }
+}
+
+ChromaticHarmonica::ChromaticHarmonica(std::string_view key) {
+    const int off = offset_for_key(key);
+    std::size_t n = 0;
+    for (int h = 0; h < 12; ++h)
+        for (auto breath : {Breath::Blow, Breath::Draw})
+            for (bool slide : {false, true})
+                positions_[n++] = {h + 1, breath, slide,
+                                   (breath == Breath::Blow ? kChromBlow[h] : kChromDraw[h]) + off + (slide ? 1 : 0)};
+}
+
+std::optional<int> ChromaticHarmonica::midi_of(int hole, Breath breath, bool slide) const {
+    for (const auto& p : positions_)
+        if (p.hole == hole && p.breath == breath && p.slide == slide) return p.midi;
+    return std::nullopt;
+}
+
+std::optional<ChromaticPosition> ChromaticHarmonica::resolve(int midi) const {
+    const ChromaticPosition* best = nullptr;
+    for (const auto& p : positions_) {
+        if (p.midi != midi) continue;
+        if (!best || p.hole < best->hole || (p.hole == best->hole && !p.slide && best->slide)) best = &p;
+    }
+    if (!best) return std::nullopt;
+    return *best;
 }
 
 bool RichterHarmonica::can_bend_down(int hole, Breath breath) const {
