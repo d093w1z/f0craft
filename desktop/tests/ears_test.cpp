@@ -68,6 +68,7 @@ static std::pair<double, int> take(te::Engine& engine, Card& card, Ears& ears, s
     clip.setEnd(te::TimePosition::fromSeconds(30), false);
     pr->loop(0, kLoop);
     ears.follow(pr.get());
+    wait(400);  // Tracktion restarts its playback after a tempo or loop change, a moment later on a coarse timer
     pr->play(0.0);
     until([&] { return ears.song_time(ears.clock()) >= 0; }, "the transport", [&] {
         auto& tr = pr->edit->getTransport();
