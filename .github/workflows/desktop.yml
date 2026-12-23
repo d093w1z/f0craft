@@ -72,7 +72,7 @@ jobs:
           ctest --test-dir build-desktop --output-on-failure --timeout 300 *> tests.log
           if ($LASTEXITCODE) {
             $lines = @(Select-String -Path tests-build.log -Pattern 'error [A-Z]+[0-9]+|CMake Error' | Select-Object -First 6 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(250, $_.Line.Length)) })
-            $lines += @(Select-String -Path tests.log -Pattern 'Failed|\*\*\*|FAIL|rror|expected|Assert|waited|crash:|\+[0-9a-f]+$' | Select-Object -First 30 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(250, $_.Line.Length)) })
+            $lines += @(Select-String -Path tests.log -Pattern 'Failed|\*\*\*|FAIL|rror|expected|Assert|waited|take at|speed|crash:|\+[0-9a-f]+$' | Select-Object -First 30 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(250, $_.Line.Length)) })
             $lines += @(Get-Content tests.log -Tail 14)
             $text = ($lines -join "`n")
             if ($text.Length -gt 3500) { $text = $text.Substring(0, 3500) }

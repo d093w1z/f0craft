@@ -38,8 +38,7 @@ struct Card {
             io.processBlock(b, m);
             for (int i = 0; i < kBlock; ++i) heard[std::size_t(i)] = 0.5f * (b.getSample(0, i) + b.getSample(1, i));
             if (played.size() + kBlock <= played.capacity()) played.insert(played.end(), heard.begin(), heard.end()), now = played.size();
-            next += std::chrono::nanoseconds(std::int64_t(0.5e9 * kBlock / kRate));  // twice as fast as a sound card
-            if (next > std::chrono::steady_clock::now()) std::this_thread::sleep_until(next);  // behind (a coarse Windows timer): no sleep, catch up
+            std::this_thread::sleep_until(next += std::chrono::nanoseconds(std::int64_t(0.5e9 * kBlock / kRate)));  // twice as fast as a sound card
         }
     }
     te::HostedAudioDeviceInterface& io;
@@ -60,6 +59,7 @@ template <class F, class D = void (*)()> static void until(F done, const char* w
 
 // How late the take's latest onset is in ms, and how many notes came after the first loop.
 static std::pair<double, int> take(te::Engine& engine, Card& card, Ears& ears, session::LiveSession& live, std::vector<json>& said, double rate) {
+    std::printf("take at rate %.2f\n", rate);
     auto pr = Project::empty(engine, 120);
     pr->add_midi_track("Tones");
     auto& clip = *pr->parts[0].clip;
@@ -71,7 +71,7 @@ static std::pair<double, int> take(te::Engine& engine, Card& card, Ears& ears, s
     pr->play(0.0);
     until([&] { return ears.song_time(ears.clock()) >= 0; }, "the transport", [&] {
         auto& tr = pr->edit->getTransport();
-        std::printf("waited: tracktion playing %d at %.3f; ears playing %d clock %llu song %.3f; device %d\n", int(tr.isPlaying()), tr.getPosition().inSeconds(),
+        std::printf("waited: loop %d %.2f-%.2f; tracktion playing %d at %.3f; ears playing %d clock %llu song %.3f; device %d\n", int(tr.looping.get()), tr.getLoopRange().getStart().inSeconds(), tr.getLoopRange().getEnd().inSeconds(), int(tr.isPlaying()), tr.getPosition().inSeconds(),
                     int(ears.playing()), (unsigned long long)ears.clock(), ears.song_time(ears.clock()), int(tr.getCurrentPlaybackContext() != nullptr));
     });
     said.clear();
