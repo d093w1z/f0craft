@@ -73,6 +73,10 @@ static std::pair<double, int> take(te::Engine& engine, Card& card, Ears& ears, s
         auto& tr = pr->edit->getTransport();
         std::printf("waited: loop %d %.2f-%.2f; tracktion playing %d at %.3f; ears playing %d clock %llu song %.3f; device %d\n", int(tr.looping.get()), tr.getLoopRange().getStart().inSeconds(), tr.getLoopRange().getEnd().inSeconds(), int(tr.isPlaying()), tr.getPosition().inSeconds(),
                     int(ears.playing()), (unsigned long long)ears.clock(), ears.song_time(ears.clock()), int(tr.getCurrentPlaybackContext() != nullptr));
+        tr.play(false), wait(1500);
+        std::printf("waited: played again, tracktion playing %d at %.3f; ears song %.3f\n", int(tr.isPlaying()), tr.getPosition().inSeconds(), ears.song_time(ears.clock()));
+        pr->stop(), pr->play(0.0), wait(1500);
+        std::printf("waited: stopped and played, tracktion playing %d at %.3f; ears song %.3f\n", int(tr.isPlaying()), tr.getPosition().inSeconds(), ears.song_time(ears.clock()));
     });
     said.clear();
     live.command(json{{"type", "command"}, {"action", "start_jam"},
