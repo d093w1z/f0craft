@@ -14,7 +14,7 @@ namespace {
 inline const bool windows_quiet = [] {
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-    for (const int kind : {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT}) _CrtSetReportMode(kind, _CRTDBG_MODE_FILE), _CrtSetReportFile(kind, _CRTDBG_FILE_STDERR);
+    for (int kind = 0; kind < _CRT_ERRCNT; ++kind) _CrtSetReportMode(kind, _CRTDBG_MODE_FILE), _CrtSetReportFile(kind, _CRTDBG_FILE_STDERR);
     SetUnhandledExceptionFilter([](EXCEPTION_POINTERS* e) -> LONG {
         std::fprintf(stderr, "crash: code %08lx at %p\n", e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress);
         void* frames[24];
