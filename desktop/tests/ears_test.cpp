@@ -38,7 +38,8 @@ struct Card {
             io.processBlock(b, m);
             for (int i = 0; i < kBlock; ++i) heard[std::size_t(i)] = 0.5f * (b.getSample(0, i) + b.getSample(1, i));
             if (played.size() + kBlock <= played.capacity()) played.insert(played.end(), heard.begin(), heard.end()), now = played.size();
-            std::this_thread::sleep_until(next += std::chrono::nanoseconds(std::int64_t(0.5e9 * kBlock / kRate)));  // twice as fast as a sound card
+            next += std::chrono::nanoseconds(std::int64_t(0.5e9 * kBlock / kRate));  // twice as fast as a sound card
+            if (next > std::chrono::steady_clock::now()) std::this_thread::sleep_until(next);  // behind (a coarse Windows timer): no sleep, catch up
         }
     }
     te::HostedAudioDeviceInterface& io;
