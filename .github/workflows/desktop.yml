@@ -65,3 +65,18 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with: {name: F0Craft-windows, path: F0Craft-setup.exe, retention-days: 14}
+      # The same tests as on Linux. A failure is told in a public note: the tests that failed, then what they said.
+      - run: |
+          cmake --build build-desktop -- -k 0 *> tests-build.log
+          $env:F0CRAFT_UNTIMED = "1"
+          ctest --test-dir build-desktop --output-on-failure --timeout 300 -j 2 *> tests.log
+          if ($LASTEXITCODE) {
+            $lines = @(Select-String -Path tests-build.log -Pattern 'error [A-Z]+[0-9]+|CMake Error' | Select-Object -First 6 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(250, $_.Line.Length)) })
+            $lines += @(Select-String -Path tests.log -Pattern 'Failed|\*\*\*|FAIL|rror|expected|Assert' | Select-Object -First 30 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(250, $_.Line.Length)) })
+            $lines += @(Get-Content tests.log -Tail 14)
+            $text = ($lines -join "`n")
+            if ($text.Length -gt 3500) { $text = $text.Substring(0, 3500) }
+            $text = $text -replace '%', '%25' -replace "`r", '' -replace "`n", '%0A'
+            Write-Host "::error title=Windows tests failed::$text"
+            exit 1
+          }
