@@ -2,6 +2,7 @@
 // the sound on its audio track and its notes on the MIDI track within 50 ms, each with its confidence,
 // source, algorithm, cents and pitch curve. Nothing here reaches the library or its server. Then the user's
 // own recordings, fed in as takes, are written down and scored against what was played.
+#include "portable.hpp"
 #include "recorder.hpp"
 #include "scoring/scorer.hpp"
 

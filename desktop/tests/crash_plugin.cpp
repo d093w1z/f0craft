@@ -1,4 +1,10 @@
 // A VST3 for plugins_test that crashes as soon as it is loaded.
+#ifdef _WIN32
+#include <cstdlib>
+static const int crash = (std::abort(), 0);  // runs when the library loads
+
+extern "C" __declspec(dllexport) void* GetPluginFactory() { return nullptr; }
+#else
 #include <sys/resource.h>
 
 __attribute__((constructor)) static void crash() {
@@ -8,3 +14,4 @@ __attribute__((constructor)) static void crash() {
 }
 
 extern "C" __attribute__((visibility("default"))) void* GetPluginFactory() { return nullptr; }
+#endif

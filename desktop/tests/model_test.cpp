@@ -1,6 +1,7 @@
 // The window's model without a window: a song of a made-up library plays through its project on a pretend
 // sound card, its speed changes while it plays, and it stops. Two takes, of the part chosen, and song time
 // goes on without a jump. The first song opens at once; a count-in in the middle of it is only clicks.
+#include "portable.hpp"
 #include "model.hpp"
 
 #include <tracktion_graph/tracktion_graph.h>

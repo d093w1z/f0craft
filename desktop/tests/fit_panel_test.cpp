@@ -3,6 +3,7 @@
 // the tab and the sound get by exactly its half steps, the chords with them, and stays with the song. The
 // suggestion is the phone's: for the tunes of MusicTest.kt, its values; for the demo song of test-data, the phone's
 // rules (Songs.kt: trouble, bestOctave, bestHarp) written out here line for line, over the harp and guitar spots.
+#include "portable.hpp"
 #include "model.hpp"
 #include "practice.hpp"
 

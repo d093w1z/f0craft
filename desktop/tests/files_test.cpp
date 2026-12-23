@@ -6,11 +6,7 @@
 
 #include <cassert>
 #include <cmath>
-#include <csignal>
 #include <cstring>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 using namespace f0craft;
 using namespace f0craft::desk;
@@ -91,15 +87,13 @@ int main(int argc, char** argv) {
     // Killed while editing: the autosave has all but the last seconds.
     const auto folder = Project::folder_for(data, "Killed");
     const std::string path = folder.getFullPathName().toStdString();
-    char* args[] = {argv[0], const_cast<char*>("editor"), const_cast<char*>(path.c_str()), nullptr};
-    pid_t pid = 0;
-    assert(posix_spawn(&pid, argv[0], nullptr, nullptr, args, environ) == 0);
+    juce::ChildProcess editor_process;
+    assert(editor_process.start(juce::StringArray{juce::String(argv[0]), "editor", juce::String(path)}));
     juce::Thread::sleep(8000);
     const double killed = now_ms();
-    kill(pid, SIGKILL);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    assert(WIFSIGNALED(status));
+    assert(editor_process.isRunning());
+    editor_process.kill();
+    assert(editor_process.waitForProcessToFinish(5000));
     assert(Project::newer_autosave(folder));
     {
         const juce::ScopedJuceInitialiser_GUI juce_;
