@@ -827,6 +827,7 @@ void Project::play(std::optional<double> from_sec) {
     auto& tr = edit->getTransport();
     const auto at = tr.getPosition();
     tr.play(false);
+    if (!tr.isPlaying()) tr.play(false);  // on Windows the first one, with the playback context just made, can go unheard
     // Tracktion starts a loop at its start; from before it, it rolls into it, as after a count-in.
     if (tr.looping.get() && at < tr.getLoopRange().getStart())
         if (auto* c = tr.getCurrentPlaybackContext())
