@@ -2,7 +2,7 @@
 # On Windows it builds it and makes its installer.
 name: desktop
 on:
-  push: {branches: ['**'], paths: ['desktop/**', 'engine-rt/src/**', '.github/workflows/desktop.yml']}
+  push: {branches: ['**'], paths: ['desktop/**', 'engine-rt/**', '.github/workflows/desktop.yml']}
   workflow_dispatch:
 permissions:
   contents: read
