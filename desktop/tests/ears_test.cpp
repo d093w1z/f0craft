@@ -50,9 +50,9 @@ struct Card {
 };
 
 static void wait(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
-template <class F> static void until(F done, const char* what) {
+template <class F, class D = void (*)()> static void until(F done, const char* what, D why = [] {}) {
     for (int i = 0; !done(); ++i) {
-        if (i == 5000) std::printf("waited 10 s for %s\n", what);
+        if (i == 5000) std::printf("waited 10 s for %s\n", what), why();
         assert(i < 5000);
         wait(2);
     }
@@ -69,7 +69,11 @@ static std::pair<double, int> take(te::Engine& engine, Card& card, Ears& ears, s
     pr->loop(0, kLoop);
     ears.follow(pr.get());
     pr->play(0.0);
-    until([&] { return ears.song_time(ears.clock()) >= 0; }, "the transport");
+    until([&] { return ears.song_time(ears.clock()) >= 0; }, "the transport", [&] {
+        auto& tr = pr->edit->getTransport();
+        std::printf("waited: tracktion playing %d at %.3f; ears playing %d clock %llu song %.3f; device %d\n", int(tr.isPlaying()), tr.getPosition().inSeconds(),
+                    int(ears.playing()), (unsigned long long)ears.clock(), ears.song_time(ears.clock()), int(tr.getCurrentPlaybackContext() != nullptr));
+    });
     said.clear();
     live.command(json{{"type", "command"}, {"action", "start_jam"},
                       {"params", {{"duration_sec", kLoop}, {"loop_end_sec", kLoop}, {"loop", true}, {"playback_rate", rate}, {"tag", {{"test", true}}}}}}.dump());
