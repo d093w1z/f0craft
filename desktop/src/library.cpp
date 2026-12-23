@@ -17,7 +17,8 @@ using Row = std::function<std::string(int column)>;
 
 void query(const std::filesystem::path& file, const char* sql, const std::string& arg, const std::function<void(const Row&)>& row) {
     sqlite3* raw = nullptr;
-    const int opened = sqlite3_open_v2(file.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr);
+    const auto utf8 = file.u8string();  // sqlite wants UTF-8; a Windows path is wide
+    const int opened = sqlite3_open_v2(reinterpret_cast<const char*>(utf8.c_str()), &raw, SQLITE_OPEN_READONLY, nullptr);
     const std::unique_ptr<sqlite3, int (*)(sqlite3*)> db(raw, sqlite3_close);
     if (opened != SQLITE_OK) throw std::runtime_error("can't open " + file.string());
     sqlite3_busy_timeout(raw, 2000);  // the server may be writing

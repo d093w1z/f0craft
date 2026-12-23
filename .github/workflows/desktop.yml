@@ -41,13 +41,13 @@ jobs:
             -DVCPKG_TARGET_TRIPLET=x64-windows -DPKG_CONFIG_EXECUTABLE="$tools" *> build.log
           if ($LASTEXITCODE) { $fail = "configure" }
           else {
-            cmake --build build-desktop --target f0craft-desktop *>> build.log
+            cmake --build build-desktop --target f0craft-desktop -- -k 0 *>> build.log
             if ($LASTEXITCODE) { $fail = "build" }
           }
           if ($fail) {
             # The log of a job is for signed-in people only; an annotation is public: the errors, then the end.
-            $errors = @(Select-String -Path build.log -Pattern 'error|FAILED|CMake Error' | Select-Object -First 12 | ForEach-Object { $_.Line })
-            $text = (($errors + "..." + @(Get-Content build.log -Tail 25)) -join "`n")
+            $errors = @(Select-String -Path build.log -Pattern 'error [A-Z]+[0-9]+|CMake Error' | Select-Object -First 14 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(330, $_.Line.Length)) })
+            $text = (($errors + "..." + @(Get-Content build.log -Tail 6)) -join "`n")
             if ($text.Length -gt 3500) { $text = $text.Substring(0, 3500) }
             $text = $text -replace '%', '%25' -replace "`r", '' -replace "`n", '%0A'
             Write-Host "::error title=Windows $fail failed::$text"
