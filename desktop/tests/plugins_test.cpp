@@ -18,7 +18,11 @@ int main(int argc, char** argv) {
     plugins::unblock(engine);
     const juce::File folder(F0CRAFT_TEST_PLUGINS);
     const auto crash = folder.getChildFile("crash.vst3");
+    #ifdef _WIN32
+    assert(crash.getChildFile("Contents/x86_64-win/crash.vst3").existsAsFile());
+#else
     assert(crash.getChildFile("Contents/x86_64-linux/crash.so").existsAsFile());
+#endif
 
     const auto began = juce::Time::getMillisecondCounterHiRes();
     plugins::scan(engine, juce::FileSearchPath(folder.getFullPathName()));

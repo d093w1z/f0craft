@@ -93,10 +93,19 @@ target_compile_definitions(f0craft-desktop PRIVATE F0CRAFT_VERSION="${PROJECT_VE
   JUCE_APPLICATION_NAME_STRING="F0Craft" JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
 
 enable_testing()
+if(MSVC)
+  add_compile_options(/FI${CMAKE_CURRENT_SOURCE_DIR}/tests/portable.hpp)  # a failed test says so instead of asking for a click
+endif()
 add_executable(proof tests/proof.cpp)
 target_link_libraries(proof PRIVATE f0craft_desk)
-target_link_options(proof PRIVATE -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free)  # to count them in the audio callback
-add_test(NAME proof COMMAND proof)
+if(NOT WIN32)
+  target_link_options(proof PRIVATE -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free)  # to count them in the audio callback
+endif()
+if(WIN32)  # counts malloc calls by the linker's --wrap
+  set_target_properties(proof PROPERTIES EXCLUDE_FROM_ALL TRUE)
+else()
+  add_test(NAME proof COMMAND proof)
+endif()
 add_executable(speed_test tests/speed_test.cpp)
 target_link_libraries(speed_test PRIVATE f0craft_desk)
 add_test(NAME speed_test COMMAND speed_test)
@@ -254,7 +263,11 @@ add_test(NAME newrec_test COMMAND newrec_test)
 add_executable(soak_test tests/soak_test.cpp src/ears.cpp src/sound_card.cpp)
 target_link_libraries(soak_test PRIVATE f0craft_desk f0craft_session)
 target_compile_options(soak_test PRIVATE -UNDEBUG)
-add_test(NAME soak_test COMMAND soak_test)
+if(WIN32)  # reads /proc
+  set_target_properties(soak_test PROPERTIES EXCLUDE_FROM_ALL TRUE)
+else()
+  add_test(NAME soak_test COMMAND soak_test)
+endif()
 # A VST3 that crashes when it is loaded, for plugins_test.
 add_library(crash_plugin MODULE tests/crash_plugin.cpp)
 if(WIN32)
