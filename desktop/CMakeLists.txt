@@ -4,6 +4,9 @@
 #   cmake -S desktop -B build-desktop -G Ninja && ninja -C build-desktop
 cmake_minimum_required(VERSION 3.24)
 project(f0craft_desktop VERSION 0.2.0 LANGUAGES C CXX)
+if(MSVC)
+  add_link_options(/STACK:8388608)  # the 8 MB Linux gives, not Windows' 1 MB
+endif()
 set(F0CRAFT_RELEASE "" CACHE STRING "the version of a release, from its tag (1.2.3)")
 if(F0CRAFT_RELEASE)
   set(PROJECT_VERSION ${F0CRAFT_RELEASE})

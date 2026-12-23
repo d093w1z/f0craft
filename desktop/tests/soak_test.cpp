@@ -60,7 +60,7 @@ static double rss_mb() {
 
 int main() {
     const juce::ScopedJuceInitialiser_GUI juce_;
-    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stdout, nullptr, _IOLBF, 4096);
     const char* env = std::getenv("F0CRAFT_SOAK_MIN");
     const double minutes = env ? std::atof(env) : 0.2;
     te::Engine engine(std::make_unique<te::PropertyStorage>("f0craft-soak-test"), nullptr, std::make_unique<Behaviour>());

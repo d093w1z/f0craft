@@ -111,7 +111,7 @@ static void microphone() {
 
 int main() {
     const juce::ScopedJuceInitialiser_GUI juce_;
-    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stdout, nullptr, _IOLBF, 4096);
     microphone();
     const auto folder = juce::File::createTempFile("f0craft-proof");
     folder.createDirectory();

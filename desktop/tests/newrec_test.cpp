@@ -63,7 +63,7 @@ static Written record(te::Engine& e, const juce::File& data, const float* x, std
 
 int main() {
     const juce::ScopedJuceInitialiser_GUI juce_;
-    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stdout, nullptr, _IOLBF, 4096);
     const auto dir = juce::File::createTempFile("f0craft-newrec");
     dir.createDirectory();
     const auto home = dir.getFullPathName().toStdString();

@@ -69,7 +69,7 @@ static double off_beat_ms(double t) { return 1000 * std::abs(t - 0.5 * std::roun
 
 int main() {
     const juce::ScopedJuceInitialiser_GUI juce_;
-    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stdout, nullptr, _IOLBF, 4096);
     te::Engine engine(std::make_unique<te::PropertyStorage>("f0craft-record-test"), nullptr, std::make_unique<Behaviour>());
     Card card(engine);
     Ears ears(engine);

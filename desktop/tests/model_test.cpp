@@ -65,7 +65,7 @@ static void library(const std::string& file) {
 
 int main() {
     const juce::ScopedJuceInitialiser_GUI juce_;
-    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stdout, nullptr, _IOLBF, 4096);
     const auto dir = juce::File::createTempFile("f0craft-model");
     dir.createDirectory();
     const auto home = dir.getFullPathName().toStdString();

@@ -61,7 +61,7 @@ static umds::Track part(const std::string& id, int notes, double every) {
 
 int main() {
     const juce::ScopedJuceInitialiser_GUI juce_;
-    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stdout, nullptr, _IOLBF, 4096);
     te::Engine engine(std::make_unique<te::PropertyStorage>("f0craft-speed"), nullptr, std::make_unique<Behaviour>());
     Card card(engine);
     engine.getDeviceManager().rescanMidiDeviceList();

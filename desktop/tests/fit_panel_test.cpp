@@ -110,7 +110,7 @@ low, as_low = take(-12, -12)
 
 int main() {
     const juce::ScopedJuceInitialiser_GUI juce_;
-    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stdout, nullptr, _IOLBF, 4096);
 
     // The phone's values, from MusicTest.kt.
     const std::vector<int> ode{64, 64, 65, 67, 67, 65, 64, 62, 60}, bass{48, 43, 48, 41, 36};

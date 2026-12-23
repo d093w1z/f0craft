@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <windows.h>
+#undef near  // windows.h's macros, for names the code uses
+#undef far
 #define setenv(name, value, overwrite) _putenv_s(name, value)
 
 namespace {
