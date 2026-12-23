@@ -36,10 +36,24 @@ jobs:
       - run: |
           $env:PATH += ";C:\Program Files\Git\usr\bin"  # sed, for Tracktion's patch; after MSVC, whose link.exe comes first
           $tools = "$PWD/build-desktop/vcpkg_installed/x64-windows/tools/pkgconf/pkgconf.exe"
+          $fail = ""
           cmake -S desktop -B build-desktop -G Ninja -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows -DPKG_CONFIG_EXECUTABLE="$tools"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build-desktop --target f0craft-desktop
+            -DVCPKG_TARGET_TRIPLET=x64-windows -DPKG_CONFIG_EXECUTABLE="$tools" *> build.log
+          if ($LASTEXITCODE) { $fail = "configure" }
+          else {
+            cmake --build build-desktop --target f0craft-desktop *>> build.log
+            if ($LASTEXITCODE) { $fail = "build" }
+          }
+          if ($fail) {
+            # The log of a job is for signed-in people only; an annotation is public: the errors, then the end.
+            $errors = @(Select-String -Path build.log -Pattern 'error|FAILED|CMake Error' | Select-Object -First 12 | ForEach-Object { $_.Line })
+            $text = (($errors + "..." + @(Get-Content build.log -Tail 25)) -join "`n")
+            if ($text.Length -gt 3500) { $text = $text.Substring(0, 3500) }
+            $text = $text -replace '%', '%25' -replace "`r", '' -replace "`n", '%0A'
+            Write-Host "::error title=Windows $fail failed::$text"
+            Get-Content build.log -Tail 200
+            exit 1
+          }
       - run: |
           New-Item -ItemType Directory stage | Out-Null
           Copy-Item build-desktop/f0craft-desktop.exe stage/F0Craft.exe
