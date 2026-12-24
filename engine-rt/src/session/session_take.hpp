@@ -42,8 +42,10 @@ umds::Track midi_take(std::span<const audio::MidiEvent> events, std::uint64_t en
 // A note is a run of resolved frames on one hole and breath (a bend gesture stays one note).
 // Its pitch is the reed position the frames spend most time on; cents_offset is their median
 // offset from it; the contour keeps every 4th frame. Runs shorter than min_frames are dropped.
+// On the chromatic, pushing or letting go of the slide starts a new note.
 umds::Track harmonica_take(std::span<const HarpFrame> frames, const Timeline& tl, const std::string& key,
-                           std::uint32_t hop = 256, std::size_t min_frames = 10);
+                           std::uint32_t hop = 256, std::size_t min_frames = 10,
+                           dsp::Layout layout = dsp::Layout::Richter);
 
 // Any single-note instrument heard by the mic (guitar lines, voice, violin, ...). A note is a
 // run of pitched frames near one semitone; a new note starts when the pitch stays more than

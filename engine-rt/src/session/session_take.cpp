@@ -119,8 +119,10 @@ umds::Track midi_take(std::span<const audio::MidiEvent> events, std::uint64_t en
 }
 
 umds::Track harmonica_take(std::span<const HarpFrame> frames, const Timeline& tl, const std::string& key,
-                           std::uint32_t hop, std::size_t min_frames) {
-    umds::Track track{.track_id = "user_take", .role = "user_take", .instrument = "harmonica_diatonic_" + key,
+                           std::uint32_t hop, std::size_t min_frames, dsp::Layout layout) {
+    const bool chromatic = layout == dsp::Layout::Chromatic;
+    const std::string name = (chromatic ? "harmonica_chromatic_" : "harmonica_diatonic_") + key;
+    umds::Track track{.track_id = "user_take", .role = "user_take", .instrument = name,
                       .provenance = "live_capture", .algorithm = "aubio_yinfast"};
     std::vector<const HarpFrame*> run;
 
@@ -155,7 +157,7 @@ umds::Track harmonica_take(std::span<const HarpFrame> frames, const Timeline& tl
                      .confidence = conf / double(run.size()),
                      .source = "f0craft_rt_aubio_yinfast",
                      .pitch_contour = std::vector<umds::ContourPoint>{},
-                     .instrument_meta = umds::InstrumentMeta{.instrument = "harmonica_diatonic_" + key, .hole = first->hole,
+                     .instrument_meta = umds::InstrumentMeta{.instrument = name, .hole = first->hole,
                                                              .breath = dsp::to_string(first->breath),
                                                              .bend_semitones = double(bend)}};
         for (std::size_t i = 0; i < run.size(); i += 4)
@@ -169,7 +171,7 @@ umds::Track harmonica_take(std::span<const HarpFrame> frames, const Timeline& tl
         const bool usable = f.pitched && f.resolved;
         if (!run.empty()) {
             const auto* last = run.back();
-            const bool same = usable && f.hole == last->hole && f.breath == last->breath && f.sample - last->sample <= 3 * hop;
+            const bool same = usable && f.hole == last->hole && f.breath == last->breath && (!chromatic || f.bend == last->bend) && f.sample - last->sample <= 3 * hop;
             if (!same) flush();
         }
         if (usable) run.push_back(&f);

@@ -2,6 +2,8 @@
 
 export type Harmonica = {
   key: string
+  layout?: 'richter' | 'overblow' | 'chromatic'
+  tab?: string  // as the engine writes it: -4, -3'', 4o, -4+
   hole: number
   breath: 'blow' | 'draw'
   bend_semitones: number

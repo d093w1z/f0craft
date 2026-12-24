@@ -18,6 +18,7 @@ from core import harmonica
 from core.harmonica import note_name
 
 KINDS = ("keyboard", "piano", "guitar", "harmonica", "voice", "melodic")
+HARPS = ("richter", "overblow", "chromatic")  # harmonica layouts (core.harmonica)
 
 # Standard tuning, string 1 (high E) to string 6 (low E).
 GUITAR_STANDARD = (64, 59, 55, 50, 45, 40)
@@ -48,6 +49,7 @@ def _verify_guitar(token: str, midi: int) -> str | None:
 class Instrument:
     kind: str
     key: str = "C"  # harmonica only
+    harp: str = "richter"  # harmonica layout: richter | overblow | chromatic
 
     @property
     def input(self) -> str:
@@ -56,13 +58,16 @@ class Instrument:
     @property
     def name(self) -> str:
         """UMDS instrument string."""
-        return {"harmonica": f"harmonica_diatonic_{self.key}", "guitar": "guitar_standard"}.get(self.kind, self.kind)
+        harp = f"harmonica_{'chromatic' if self.harp == 'chromatic' else 'diatonic'}_{self.key}"
+        return {"harmonica": harp, "guitar": "guitar_standard"}.get(self.kind, self.kind)
 
     @property
     def label(self) -> str:
+        harp = {"richter": f"10-hole diatonic harmonica in {self.key}",
+                "overblow": f"10-hole diatonic harmonica in {self.key}, with overblows",
+                "chromatic": f"12-hole chromatic harmonica in {self.key}"}[self.harp]
         return {"keyboard": "piano or keyboard", "piano": "piano or keyboard", "guitar": "guitar in standard tuning",
-                "harmonica": f"10-hole diatonic harmonica in {self.key}", "voice": "voice",
-                "melodic": "single-note instrument"}[self.kind]
+                "harmonica": harp, "voice": "voice", "melodic": "single-note instrument"}[self.kind]
 
     @property
     def notation(self) -> str | None:
@@ -71,13 +76,13 @@ class Instrument:
     @property
     def range(self) -> tuple[int, int]:
         return {"keyboard": (21, 108), "piano": (36, 108), "guitar": (40, GUITAR_STANDARD[0] + GUITAR_FRETS),
-                "harmonica": (harmonica.reed_midi(1, "blow", 0, self.key), harmonica.reed_midi(10, "blow", 0, self.key)),
+                "harmonica": (harmonica.positions(self.key, self.harp)[0]["midi"], harmonica.positions(self.key, self.harp)[-1]["midi"]),
                 "voice": (40, 84), "melodic": (36, 96)}[self.kind]
 
     def tokens(self, midi: int) -> list[str]:
         """Ways to write `midi` in this instrument's notation; [] when it has none."""
         if self.kind == "harmonica":
-            return harmonica.tabs_for(midi, self.key)
+            return harmonica.tabs_for(midi, self.key, self.harp)
         if self.kind == "guitar":
             return guitar_positions(midi)
         return []
@@ -91,7 +96,7 @@ class Instrument:
         if not self.playable(midi):
             return f"{note_name(midi)} can't be played on a {self.label}"
         if self.kind == "harmonica":
-            return harmonica.verify_tab((token or "").strip(), midi, self.key)
+            return harmonica.verify_tab((token or "").strip(), midi, self.key, self.harp)
         if self.kind == "guitar":
             return _verify_guitar(token or "", midi)
         return None
@@ -99,7 +104,7 @@ class Instrument:
     def meta(self, token: str | None) -> dict:
         """UMDS instrument_meta for a verified token."""
         if self.kind == "harmonica":
-            t = harmonica.parse_tab(token.strip())
+            t = harmonica.parse_tab(token.strip(), self.harp)
             return {"instrument": self.name, "hole": t["hole"], "breath": t["breath"], "bend_semitones": t["bend"],
                     "articulation": "vibrato" if t["vibrato"] else None}
         if self.kind == "guitar":
@@ -111,7 +116,7 @@ class Instrument:
         """The pitch a note's instrument_meta plays, for tab instruments; None if it can't say."""
         try:
             if self.kind == "harmonica":
-                return harmonica.reed_midi(meta["hole"], meta["breath"], int(meta["bend_semitones"] or 0), self.key)
+                return harmonica.reed_midi(meta["hole"], meta["breath"], int(meta["bend_semitones"] or 0), self.key, self.harp)
             if self.kind == "guitar":
                 return GUITAR_STANDARD[meta["string"] - 1] + meta["fret"]
         except (KeyError, TypeError, IndexError):
@@ -123,7 +128,10 @@ class Instrument:
         lo, hi = self.range
         if self.kind == "harmonica":
             head = (f"Instrument: {self.label}. Tab: 4 = hole 4 blow, -4 = hole 4 draw, each ' is one semitone of "
-                    "bend (-3'' = hole 3 draw bent a whole step).")
+                    "bend (-3'' = hole 3 draw bent a whole step)."
+                    + {"richter": "", "overblow": " o is an overblow or overdraw, a semitone above the hole's higher reed "
+                                                  "(4o = hole 4 overblow, -8o = hole 8 overdraw).",
+                       "chromatic": " No bends; + is the slide pushed in, a semitone up (-4+ = hole 4 draw, slide in)."}[self.harp])
         elif self.kind == "guitar":
             head = ("Instrument: guitar in standard tuning (E2 A2 D3 G3 B3 E4). Tab: string:fret, string 1 is the "
                     "high E, fret 0 is the open string (3:2 = G string, fret 2 = A3).")
@@ -133,12 +141,14 @@ class Instrument:
         return head + "\nEvery playable note (note: ways to play it):\n" + "\n".join(rows)
 
 
-def get(kind: str, key: str = "C") -> Instrument:
+def get(kind: str, key: str = "C", harp: str = "richter") -> Instrument:
     if kind not in KINDS:
         raise ValueError(f"unknown instrument {kind!r}: one of {', '.join(KINDS)}")
     if kind == "harmonica" and key not in harmonica.KEY_OFFSET:
         raise ValueError(f"unknown harp key {key!r}")
-    return Instrument(kind, key)
+    if harp not in HARPS:
+        raise ValueError(f"unknown harmonica layout {harp!r}: one of {', '.join(HARPS)}")
+    return Instrument(kind, key, harp)
 
 
 if __name__ == "__main__":

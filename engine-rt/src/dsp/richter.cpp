@@ -28,6 +28,33 @@ int offset_for_key(std::string_view key) {
 }  // namespace
 
 const char* to_string(Breath b) { return b == Breath::Blow ? "blow" : "draw"; }
+const char* to_string(Layout l) { return l == Layout::Overblow ? "overblow" : l == Layout::Chromatic ? "chromatic" : "richter"; }
+
+std::optional<Layout> layout_of(std::string_view name) {
+    for (auto l : {Layout::Richter, Layout::Overblow, Layout::Chromatic})
+        if (name == to_string(l)) return l;
+    return std::nullopt;
+}
+
+std::string tab_text(const ReedPosition& p, Layout l) {
+    std::string s = (p.breath == Breath::Draw ? "-" : "") + std::to_string(p.hole);
+    if (p.bend < 0) s.append(std::size_t(-p.bend), '\'');
+    if (p.bend > 0) s += l == Layout::Chromatic ? '+' : 'o';
+    return s;
+}
+
+Harp::Harp(std::string_view key, Layout layout)
+    : layout_(layout), diatonic_(key, layout == Layout::Overblow), chromatic_(key) {}
+
+std::optional<Resolution> Harp::resolve(double midi_float, const ResolveContext& ctx) const {
+    if (layout_ != Layout::Chromatic) return diatonic_.resolve(midi_float, ctx);
+    const int nearest = static_cast<int>(std::lround(midi_float));
+    const auto p = chromatic_.resolve(nearest);
+    if (!p) return std::nullopt;
+    int matches = 0;
+    for (std::size_t i = 0; i < chromatic_.size(); ++i) matches += chromatic_[i].midi == nearest;
+    return Resolution{{p->hole, p->breath, p->slide ? 1 : 0, p->midi}, (midi_float - p->midi) * 100.0, matches > 1};
+}
 
 RichterHarmonica::RichterHarmonica(std::string_view key, bool overblows) : offset_(offset_for_key(key)) {
     for (int h = 0; h < 10; ++h) {

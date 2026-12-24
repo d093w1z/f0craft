@@ -81,6 +81,7 @@ Model::Model(const Options& o) : elsewhere_(Api::elsewhere()), library_(o.librar
     p.folderName = ".config/f0craft";  // from the home folder
     prefs = std::make_unique<juce::PropertiesFile>(p);
     kind = profile(prefs->getValue("instrument", "harmonica").toStdString()).kind, key = prefs->getValue("key", "C").toStdString();
+    for (const auto& [l, name] : kHarpLayouts) if (prefs->getValue("layout") == l) layout = l;
     count_in = prefs->getBoolValue("countIn", true), fade = prefs->getDoubleValue("fade", 0);
     const std::weak_ptr<int> alive = alive_;
     const auto later = [this, alive](auto f) { juce::MessageManager::callAsync([alive, f] { if (!alive.expired()) f(); }); };
@@ -125,7 +126,7 @@ void Model::scan_plugins() {
 }
 
 void Model::connected() {
-    engine_->send("set_instrument", {{"kind", kind}, {"key", key}});
+    engine_->send("set_instrument", {{"kind", kind}, {"key", key}, {"layout", layout}});
     engine_->send("send_takes");  // played before, and not stored yet
     calibration_seen_.clear();
     changed(kAll);
@@ -157,7 +158,13 @@ void Model::came_up() {
 void Model::set_instrument(const std::string& k, const std::string& harp) {
     kind = k, key = harp;
     prefs->setValue("instrument", juce::String(k)), prefs->setValue("key", juce::String(harp));
-    engine_->send("set_instrument", {{"kind", kind}, {"key", key}});
+    engine_->send("set_instrument", {{"kind", kind}, {"key", key}, {"layout", layout}});
+    changed(kAll);
+}
+void Model::set_layout(const std::string& l) {
+    layout = l;
+    prefs->setValue("layout", juce::String(l));
+    engine_->send("set_instrument", {{"kind", kind}, {"key", key}, {"layout", layout}});
     changed(kAll);
 }
 void Model::choose_audio(const std::string& in, const std::string& out) {
@@ -229,9 +236,10 @@ std::optional<Readout> Model::read_out() const {
         if (!a.harp) return Readout{note_name(m), "not on this harp", off, hz, "unpitched"};
         const auto& h = *a.harp;
         auto how = note_name(m) + ", " + (h.draw ? "draw" : "blow");
-        if (h.bend) how += ", " + std::to_string(-h.bend) + " semitone bend";
+        if (h.bend < 0) how += ", " + std::to_string(-h.bend) + " semitone bend";
+        if (h.bend > 0) how += layout == "chromatic" ? ", slide in" : h.draw ? ", overdraw" : ", overblow";
         if (h.ambiguous) how += h.guided ? " (the hole the part expects)" : " (or the same pitch elsewhere)";
-        return Readout{harp_tab({h.hole, h.draw, h.bend}), how, off, hz, a.state};
+        return Readout{harp_tab({h.hole, h.draw, h.bend}, layout), how, off, hz, a.state};
     }
     std::string detail = std::abs(a.cents) < 10 ? "in tune" : fixed(std::abs(a.cents), 0) + " cents " + (a.cents > 0 ? "sharp" : "flat");
     if (kind == "guitar") {
@@ -333,18 +341,19 @@ std::vector<int> pitches_of(const umds::Track& t, int by) {
     for (const auto& n : t.notes) out.push_back(n.pitch_midi + by);
     return out;
 }
-Suggestion suggest(const umds::Document& d, const std::string& track, int steps, const std::string& kind, const std::string& key) {
+Suggestion suggest(const umds::Document& d, const std::string& track, int steps, const std::string& kind, const std::string& key,
+                   const std::string& layout) {
     Suggestion s{{}, key, std::nullopt};
     if (kind == "harmonica")
-        for (const auto& t : d.tracks) if (t.track_id == track) s.harp = best_harp(pitches_of(t, steps), key);
+        for (const auto& t : d.tracks) if (t.track_id == track) s.harp = best_harp(pitches_of(t, steps), key, layout);
     for (const auto& t : d.tracks)
-        if (t.role != "user_take" && !Model::is_drill(t.track_id) && !t.notes.empty()) s.octaves[t.track_id] = best_octave(pitches_of(t, steps), kind, s.harp);
+        if (t.role != "user_take" && !Model::is_drill(t.track_id) && !t.notes.empty()) s.octaves[t.track_id] = best_octave(pitches_of(t, steps), kind, s.harp, layout);
     if (kind == "guitar" && d.global_analysis.key) s.capo = capo_for(d.global_analysis.key->root, d.global_analysis.key->mode, steps);
     return s;
 }
 void Model::use_suggestion() {
     if (!doc) return;
-    auto s = suggest(doc->doc, track_id, steps, kind, key);
+    auto s = suggest(doc->doc, track_id, steps, kind, key, layout);
     for (auto& [t, o] : s.octaves) o = std::clamp(o, -kMaxOctave, kMaxOctave);
     if (s.harp != key) set_instrument(kind, s.harp);
     set_fit(steps, s.octaves);
@@ -732,7 +741,7 @@ void Model::play(std::optional<Loop> region) {
     const auto r = region.value_or(loop);
     message.clear();
     hearing.clear();
-    const auto guide = kind == "harmonica" ? harp_expected(expected_, key, shift(track_id) == 0) : json::array();
+    const auto guide = kind == "harmonica" ? harp_expected(expected_, key, shift(track_id) == 0, layout) : json::array();
     make_project();
     if (!project_) return;
     // The song plays in Tracktion; the jam has the clicks, the count-in and the take, on Tracktion's clock.
@@ -1081,7 +1090,7 @@ void Model::write_lesson() {
     if (!elsewhere_ && ((!api_up && !Api::can_start()) || (Api::helped() && !helper::ready(helper::Part::models)))) return fetch_helper(true);
     const auto id = selected;
     lessons[id] = "writing", changed(kDock);
-    api_.ask("POST", "/tutor/lesson", {{"session_id", id}, {"instrument", kind}, {"key", key}, {"difficulty_level", int(difficulty)}}, [this, alive = std::weak_ptr(alive_), id](const Api::Answer& a) {
+    api_.ask("POST", "/tutor/lesson", {{"session_id", id}, {"instrument", kind}, {"key", key}, {"layout", layout}, {"difficulty_level", int(difficulty)}}, [this, alive = std::weak_ptr(alive_), id](const Api::Answer& a) {
         if (alive.expired()) return;
         if (!a.ok()) return lessons[id] = "Drills failed: " + a.error, changed(kDock);
         keep_lesson(id, a.body), load_history();

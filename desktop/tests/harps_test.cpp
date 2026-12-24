@@ -1,14 +1,76 @@
-// Overblows, overdraws and the 12-hole chromatic: every note, there and back, in all twelve keys.
+// Overblows, overdraws and the 12-hole chromatic: every note, there and back, in all twelve keys; and the engine,
+// the API and the desktop write the same tab for it in each layout.
 #include <cassert>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "dsp/richter.hpp"
+#include "music.hpp"
+#include "portable.hpp"
 
 using namespace f0craft::dsp;
+using f0craft::desk::harp_tab;
+
+namespace {
+std::string plain_minus(std::string s) {  // the desktop writes a draw with U+2212, the engine and the API with '-'
+    for (std::size_t i; (i = s.find("\xE2\x88\x92")) != std::string::npos;) s.replace(i, 3, "-");
+    return s;
+}
+}  // namespace
 
 int main() {
     const char* keys[] = {"C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
+    // Every pitch in every key and layout: the engine's tab and the desktop's, for the API to check against its own.
+    const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/f0craft-harps-test";
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream out(dir + "/tabs.txt");
+        for (const char* k : keys)
+            for (const char* name : {"richter", "overblow", "chromatic"}) {
+                const auto layout = *layout_of(name);
+                const Harp harp(k, layout);
+                for (int midi = 40; midi <= 110; ++midi) {
+                    const auto r = harp.resolve(midi);
+                    const std::string engine = r ? tab_text(r->pos, layout) : "none";
+                    if (r) assert(r->pos.midi == midi && r->cents_offset == 0);
+                    assert(plain_minus(harp_tab(midi, k, name).value_or("none")) == engine);  // the desktop's
+                    out << k << ' ' << name << ' ' << midi << ' ' << engine << '\n';
+                }
+            }
+        // The default is the plain Richter, in the engine and on the desktop.
+        for (const char* k : keys) {
+            const Harp harp(k);
+            const RichterHarmonica plain(k);
+            assert(harp.layout() == Layout::Richter);
+            for (int midi = 40; midi <= 110; ++midi) {
+                const auto a = harp.resolve(midi), b = plain.resolve(midi);
+                assert(a.has_value() == b.has_value());
+                if (a) assert(a->pos.hole == b->pos.hole && a->pos.breath == b->pos.breath && a->pos.bend == b->pos.bend);
+                assert(harp_tab(midi, k) == harp_tab(midi, k, "richter"));
+            }
+        }
+        assert(!layout_of("diatonic") && tab_text({4, Breath::Blow, 1, 0}, Layout::Overblow) == "4o"
+               && tab_text({4, Breath::Draw, 1, 0}, Layout::Chromatic) == "-4+" && tab_text({3, Breath::Draw, -2, 0}, Layout::Richter) == "-3''");
+    }
+    assert(python_in(F0CRAFT_ROOT, "import sys\n"
+        "from core import instruments\n"
+        "bad = []\n"
+        "for line in open(sys.argv[1]):\n"
+        "    key, layout, midi, tab = line.split()\n"
+        "    inst = instruments.get('harmonica', key, layout)\n"
+        "    api = (inst.tokens(int(midi)) or ['none'])[0]\n"
+        "    if api != tab: bad.append(line.strip() + ' api ' + api)\n"
+        "    elif tab != 'none': assert inst.verify(tab, int(midi)) is None and inst.sounds(inst.meta(tab)) == int(midi)\n"
+        "    if layout == 'richter': assert instruments.get('harmonica', key).tokens(int(midi)) == inst.tokens(int(midi))\n"
+        "d = instruments.get('harmonica', 'C')\n"
+        "assert d.harp == 'richter' and d.name == 'harmonica_diatonic_C' and d.range == (60, 96)\n"
+        "assert d.label == '10-hole diatonic harmonica in C' and not d.playable(75)\n"
+        "assert instruments.get('harmonica', 'C', 'chromatic').name == 'harmonica_chromatic_C'\n"
+        "print('\\n'.join(bad[:20])); sys.exit(1 if bad else 0)\n", {dir + "/tabs.txt"}) == 0);
     for (const char* k : keys) {
         RichterHarmonica plain(k), over(k, true);
         // The old layout gives what it gave: no overblows, 32 positions.

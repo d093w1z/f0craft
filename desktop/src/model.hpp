@@ -59,7 +59,8 @@ struct Command { std::string label, keys; std::function<void()> run; bool off = 
 // What suits `kind` best, by the phone's rules (bestOctave, bestHarp): each part's octaves with the song moved by
 // `steps`, the harmonica for the part `track`, and for guitar a capo with the key of its chord shapes.
 struct Suggestion { std::map<std::string, int> octaves; std::string harp; std::optional<std::pair<int, std::string>> capo; };
-Suggestion suggest(const umds::Document& d, const std::string& track, int steps, const std::string& kind, const std::string& key);
+Suggestion suggest(const umds::Document& d, const std::string& track, int steps, const std::string& kind, const std::string& key,
+                   const std::string& layout = "richter");
 std::vector<int> pitches_of(const umds::Track& t, int by);
 
 class Model : juce::Timer, juce::AsyncUpdater {
@@ -85,7 +86,9 @@ public:
     bool playing = false;
     std::optional<Readout> readout;
     std::string kind, key;  // the instrument
+    std::string layout = "richter";  // the harmonica's: richter | overblow | chromatic (kHarpLayouts)
     void set_instrument(const std::string& kind, const std::string& key);
+    void set_layout(const std::string& layout);
     bool first_start() const { return !prefs->getBoolValue("welcomed"); }  // once, until the welcome is finished
     void finish_welcome() { prefs->setValue("welcomed", true), prefs->saveIfNeeded(), changed(kShell); }
     void calibrate() { engine_->send("start_calibration"); }

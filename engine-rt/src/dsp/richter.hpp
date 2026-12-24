@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace f0craft::dsp {
@@ -84,6 +85,27 @@ private:
     std::array<ChromaticPosition, kCount> positions_{};
 };
 
+// Which harmonica: the plain Richter diatonic, the same with overblows and overdraws, the 12-hole chromatic.
+enum class Layout : std::uint8_t { Richter, Overblow, Chromatic };
+std::optional<Layout> layout_of(std::string_view name);  // "richter" | "overblow" | "chromatic"
+
+// The harmonica of a session, either kind. On the chromatic, bend +1 is the slide pushed in.
+class Harp {
+public:
+    explicit Harp(std::string_view key = "C", Layout layout = Layout::Richter);
+    // As RichterHarmonica::resolve; the chromatic takes the lower hole, slide out first.
+    std::optional<Resolution> resolve(double midi_float, const ResolveContext& ctx = {}) const;
+    Layout layout() const noexcept { return layout_; }
+
+private:
+    Layout layout_;
+    RichterHarmonica diatonic_;
+    ChromaticHarmonica chromatic_;
+};
+
 const char* to_string(Breath b);
+const char* to_string(Layout l);
+// Tab as core/harmonica.py format_tab writes it: -4, -3'', 4o (overblow), -8o (overdraw), -4+ (slide in).
+std::string tab_text(const ReedPosition& p, Layout l);
 
 }  // namespace f0craft::dsp

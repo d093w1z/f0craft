@@ -765,7 +765,13 @@ void StudioView::make_fit() {
         const bool harp = m.kind == "harmonica", dirty = arrangement.dirty(), free = !dirty && (!m.playing || !m.hearing.empty());
         const auto octs = [](int n) { return n == 1 ? std::string("an octave") : std::to_string(n) + " octaves"; };
         const auto octave_of = [this](const std::string& id) { const auto it = m.octaves.find(id); return it == m.octaves.end() ? 0 : it->second; };
-        c.make<Text>("On your " + lower(profile(m.kind).label) + (harp ? " in " + pretty_chord(m.key) : "") + ". The roll, the tab, the chords, the sound and the score follow.", Token::muted);
+        c.make<Text>("On your " + (harp && m.layout == "chromatic" ? std::string("chromatic harmonica") : lower(profile(m.kind).label)) + (harp ? " in " + pretty_chord(m.key) : "")
+                     + (harp && m.layout == "overblow" ? ", with overblows" : "") + ". The roll, the tab, the chords, the sound and the score follow.", Token::muted);
+        if (harp) {
+            auto& l = c.make<Row>(6, true);
+            for (const auto& [id, name] : kHarpLayouts)
+                l.make<Button>(name, [this, id = std::string(id)] { m.set_layout(id); }, Button::chip).lit(m.layout == id).enabled(free);
+        }
         if (dirty) c.make<Text>("Save or discard your edits to move the song.", Token::error);
         const auto stepper = [&](Row& r, const std::string& label, int v, int lo, int hi, std::function<void(int)> set) {
             r.make<Button>("−", [set, v] { set(v - 1); }).enabled(free && v > lo).tip("Lower");
@@ -775,7 +781,7 @@ void StudioView::make_fit() {
         const umds::Track* shown = nullptr;
         for (const auto* t : m.parts()) {
             const auto id = t->track_id;
-            const int o = octave_of(id), n = unplayable(pitches_of(*t, m.shift(id)), m.kind, m.key);
+            const int o = octave_of(id), n = unplayable(pitches_of(*t, m.shift(id)), m.kind, m.key, m.layout);
             if (id == m.track_id) shown = t;
             auto& r = c.make<Row>(8, false);
             const bool on = m.hearing == id;
@@ -795,10 +801,11 @@ void StudioView::make_fit() {
             auto& w = c.make<Row>(6, true);
             for (const auto* k : kHarpKeys) {
                 auto p = pitches_of(*shown, m.steps);
-                const int o = best_octave(p, "harmonica", k);
+                const int o = best_octave(p, "harmonica", k, m.layout);
                 for (int& x : p) x += 12 * o;
-                const int out = unplayable(p, "harmonica", k), bent = bends(p, k);
-                auto& x = w.make<Button>(pretty_chord(k) + ": " + (out ? std::to_string(out) + " out, " : "") + std::to_string(bent) + (bent == 1 ? " bend" : " bends"),
+                const int out = unplayable(p, "harmonica", k, m.layout), bent = bends(p, k, m.layout);
+                const std::string bent_text = m.layout == "chromatic" ? "" : std::to_string(bent) + (bent == 1 ? " bend" : " bends");
+                auto& x = w.make<Button>(pretty_chord(k) + ": " + (out ? std::to_string(out) + " out" + (bent_text.empty() ? "" : ", ") : bent_text.empty() ? "all in reach" : "") + bent_text,
                                          [this, k = std::string(k), o, id = shown->track_id] { auto x = m.octaves; x[id] = o; m.set_instrument("harmonica", k), m.set_fit(m.steps, x); }, Button::chip);
                 x.lit(k == m.key).enabled(free).tip("Play it on a " + pretty_chord(k) + " harmonica");
             }
@@ -809,7 +816,7 @@ void StudioView::make_fit() {
             c.make<Text>(!capo ? "The song's key isn't known, so there is no capo to suggest." : capo->first == 0 ? "No capo: it plays with " + pretty_chord(capo->second) + " chord shapes."
                                                                                                              : "Capo on fret " + std::to_string(capo->first) + ", with " + pretty_chord(capo->second) + " chord shapes.", Token::muted);
         }
-        const auto best = suggest(m.doc->doc, m.track_id, m.steps, m.kind, m.key);
+        const auto best = suggest(m.doc->doc, m.track_id, m.steps, m.kind, m.key, m.layout);
         std::string what;
         for (const auto* t : m.parts())
             if (const int o = std::clamp(best.octaves.contains(t->track_id) ? best.octaves.at(t->track_id) : 0, -kMaxOctave, kMaxOctave); o != octave_of(t->track_id))

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from './api'
 import { drawFretboard, drawHarp, drawKeyboard, expectedAt, drawPitchScope, drawScope, scopeValue, stateColor, type NoteBar, type PitchPoint,
          type ScopePoint, SCOPE_SECONDS } from './draw'
-import { chordName, chordTones, guitarPositions, HARP_KEYS, harpTab, noteName, prettyChord, profile, PROFILES } from './instrument'
+import { chordName, chordTones, guitarPositions, HARP_KEYS, HARP_LAYOUTS, harpTab, noteName, prettyChord, profile, PROFILES,
+         type HarpLayout } from './instrument'
 import { Menu, Palette, toast, Toasts, useCommands } from './commands'
 import { Value } from './Value'
 import Studio from './Studio'
@@ -24,7 +25,7 @@ const MAP_LABEL: Partial<Record<InstrumentKind, string>> = {
   chords: 'The notes of the chord being heard, from its root up',
 }
 
-export type Instrument = { kind: InstrumentKind; key: string }
+export type Instrument = { kind: InstrumentKind; key: string; layout?: HarpLayout }  // layout: none is the plain Richter
 export type Panel = Pick<Telemetry, 'calibration' | 'transport_state' | 'song_time_sec' | 'stats' | 'jam' | 'audio_links' | 'audio_devices' | 'sample_rate'>
 
 const saved = (): Instrument => {
@@ -40,7 +41,8 @@ const HOLD_MS = 800  // the last note stays up, dimmed, through short gaps (brea
 
 const cents = (c: number) => `${c >= 0 ? '+' : '−'}${Math.abs(c).toFixed(0)} ¢`
 const describeHarp = (h: Harmonica) =>
-  `${h.breath}${h.bend_semitones ? `, ${-h.bend_semitones} semitone bend` : ''}${h.ambiguous ? h.guided ? ' (the hole the part expects)' : ' (or the same pitch elsewhere)' : ''}`
+  `${h.breath}${h.bend_semitones < 0 ? `, ${-h.bend_semitones} semitone bend` : h.bend_semitones > 0
+    ? h.layout === 'chromatic' ? ', slide in' : h.breath === 'blow' ? ', overblow' : ', overdraw' : ''}${h.ambiguous ? h.guided ? ' (the hole the part expects)' : ' (or the same pitch elsewhere)' : ''}`
 const describeGuitar = (midi: number) => {
   const pos = guitarPositions(midi).slice(0, 3).map((p) => {
     const [s, f] = p.split(':')
@@ -84,7 +86,7 @@ function readoutFor(inst: Instrument, t: Telemetry | null, held: number[]): Read
   const base = { cents: cents(a.cents_offset ?? 0), hz: `${a.freq_hz!.toFixed(1)} Hz` }
   if (inst.kind === 'harmonica') {
     const h = a.harmonica
-    return h ? { big: harpTab(h), detail: `${noteName(midi)}, ${describeHarp(h)}`, ...base, state: h.state }
+    return h ? { big: harpTab(h, inst.layout), detail: `${noteName(midi)}, ${describeHarp(h)}`, ...base, state: h.state }
              : { big: noteName(midi), detail: 'not on this harp', ...base, state: 'unpitched' }
   }
   const off = a.cents_offset ?? 0
@@ -346,6 +348,15 @@ export default function App() {
             Key
             <select value={instrument.key} disabled={busy} onChange={(e) => setInstrument({ ...instrument, key: e.target.value })}>
               {HARP_KEYS.map((k) => <option key={k}>{k}</option>)}
+            </select>
+          </label>
+        )}
+        {instrument.kind === 'harmonica' && (
+          <label className="inline">
+            Layout
+            <select value={instrument.layout ?? 'richter'} disabled={busy}
+              onChange={(e) => setInstrument({ ...instrument, layout: e.target.value as HarpLayout })}>
+              {HARP_LAYOUTS.map((l) => <option key={l.layout} value={l.layout}>{l.label}</option>)}
             </select>
           </label>
         )}

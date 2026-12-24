@@ -26,7 +26,16 @@ const Profile& profile(const std::string& kind) {
     return kProfiles[3];
 }
 
-std::optional<Spot> harp_spot(int midi, const std::string& key) {
+std::optional<Spot> harp_spot(int midi, const std::string& key, const std::string& layout) {
+    if (layout == "chromatic") {
+        static constexpr int blow[] = {60, 64, 67, 72, 72, 76, 79, 84, 84, 88, 91, 96}, draw[] = {62, 65, 69, 71, 74, 77, 81, 83, 86, 89, 93, 95};
+        for (int slide : {0, 1})
+            for (int h = 1; h <= 12; ++h) {
+                if (blow[h - 1] + offset(key) + slide == midi) return Spot{h, false, slide};
+                if (draw[h - 1] + offset(key) + slide == midi) return Spot{h, true, slide};
+            }
+        return std::nullopt;
+    }
     for (int h = 1; h <= 10; ++h) {
         if (harp_reed(key, h, true) == midi) return Spot{h, true, 0};
         if (harp_reed(key, h, false) == midi) return Spot{h, false, 0};
@@ -35,13 +44,17 @@ std::optional<Spot> harp_spot(int midi, const std::string& key) {
         const int b = harp_reed(key, h, false), d = harp_reed(key, h, true);
         if (d > b && midi > b && midi < d) return Spot{h, true, midi - d};
         if (b > d && midi > d && midi < b) return Spot{h, false, midi - b};
+        // The lower reed overblows to a semitone above the higher one; holes 2 and 3 have none.
+        if (layout == "overblow" && h != 2 && h != 3 && midi == std::max(b, d) + 1) return Spot{h, b > d, 1};
     }
     return std::nullopt;
 }
-std::string harp_tab(const Spot& s) { return (s.draw ? "−" : "") + std::to_string(s.hole) + std::string(std::size_t(std::max(0, -s.bend)), '\''); }
-std::optional<std::string> harp_tab(int midi, const std::string& key) {
-    const auto s = harp_spot(midi, key);
-    return s ? std::optional(harp_tab(*s)) : std::nullopt;
+std::string harp_tab(const Spot& s, const std::string& layout) {
+    return (s.draw ? "−" : "") + std::to_string(s.hole) + std::string(std::size_t(std::max(0, -s.bend)), '\'') + (s.bend > 0 ? layout == "chromatic" ? "+" : "o" : "");
+}
+std::optional<std::string> harp_tab(int midi, const std::string& key, const std::string& layout) {
+    const auto s = harp_spot(midi, key, layout);
+    return s ? std::optional(harp_tab(*s, layout)) : std::nullopt;
 }
 std::vector<std::pair<int, int>> guitar_positions(int midi) {
     std::vector<std::pair<int, int>> out;
@@ -54,43 +67,43 @@ std::optional<std::pair<int, int>> guitar_spot(int midi) {
     return it == all.end() ? std::nullopt : std::optional(*it);
 }
 namespace {
-int trouble(int pitch, const std::string& kind, const std::string& key) {
-    if (kind == "harmonica") { const auto s = harp_spot(pitch, key); return s ? (s->bend < 0 ? 5 : 0) : 100; }
+int trouble(int pitch, const std::string& kind, const std::string& key, const std::string& layout) {
+    if (kind == "harmonica") { const auto s = harp_spot(pitch, key, layout); return s ? (s->bend && layout != "chromatic" ? 5 : 0) : 100; }
     if (kind == "guitar") { const auto s = guitar_spot(pitch); return s ? (s->second > 12 ? 1 : 0) : 100; }
     if (kind == "keyboard" || kind == "piano") return pitch >= 21 && pitch <= 108 ? 0 : 100;
     return 0;
 }
 }  // namespace
-int best_octave(const std::vector<int>& pitches, const std::string& kind, const std::string& key) {
+int best_octave(const std::vector<int>& pitches, const std::string& kind, const std::string& key, const std::string& layout) {
     int best = 0, cost = -1;
     for (int o : {0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5}) {
         int c = 0;
-        for (int p : pitches) c += trouble(p + 12 * o, kind, key);
+        for (int p : pitches) c += trouble(p + 12 * o, kind, key, layout);
         if (cost < 0 || c < cost) best = o, cost = c;
     }
     return best;
 }
-int unplayable(const std::vector<int>& pitches, const std::string& kind, const std::string& key) {
+int unplayable(const std::vector<int>& pitches, const std::string& kind, const std::string& key, const std::string& layout) {
     int n = 0;
-    for (int p : pitches) n += trouble(p, kind, key) == 100;
+    for (int p : pitches) n += trouble(p, kind, key, layout) == 100;
     return n;
 }
-std::string best_harp(const std::vector<int>& pitches, const std::string& key) {
+std::string best_harp(const std::vector<int>& pitches, const std::string& key, const std::string& layout) {
     std::string best = key;
     int cost = -1;
     std::vector<std::string> keys{key};
     for (const auto* k : kHarpKeys) keys.push_back(k);
     for (const auto& k : keys) {
-        const int o = best_octave(pitches, "harmonica", k);
+        const int o = best_octave(pitches, "harmonica", k, layout);
         int c = 0;
-        for (int p : pitches) c += trouble(p + 12 * o, "harmonica", k);
+        for (int p : pitches) c += trouble(p + 12 * o, "harmonica", k, layout);
         if (cost < 0 || c < cost) best = k, cost = c;
     }
     return best;
 }
-int bends(const std::vector<int>& pitches, const std::string& key) {
+int bends(const std::vector<int>& pitches, const std::string& key, const std::string& layout) {
     int n = 0;
-    for (int p : pitches) if (const auto s = harp_spot(p, key); s && s->bend < 0) ++n;
+    for (int p : pitches) if (const auto s = harp_spot(p, key, layout); s && s->bend && layout != "chromatic") ++n;
     return n;
 }
 namespace {
@@ -144,12 +157,12 @@ umds::Note moved(umds::Note n, int by) {
     if (n.pitch_contour) for (auto& c : *n.pitch_contour) c.freq_hz *= std::pow(2.0, by / 12.0);
     return n;
 }
-nlohmann::json harp_expected(const Notes& notes, const std::string& key, bool written) {
+nlohmann::json harp_expected(const Notes& notes, const std::string& key, bool written, const std::string& layout) {
     auto out = nlohmann::json::array();
     for (const auto& n : notes) {
         const auto& m = n->instrument_meta;
         const auto s = written && m &&m->hole.value_or(0) && (m->breath == "blow" || m->breath == "draw") ? std::optional(Spot{*m->hole, m->breath == "draw", int(std::lround(m->bend_semitones.value_or(0)))})
-                                                                                               : harp_spot(n->pitch_midi, key);
+                                                                                               : harp_spot(n->pitch_midi, key, layout);
         if (s) out.push_back({{"start_sec", n->start_sec}, {"end_sec", n->start_sec + n->duration_sec}, {"hole", s->hole}, {"breath", s->draw ? "draw" : "blow"}, {"bend", s->bend}});
     }
     return out;

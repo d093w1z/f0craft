@@ -19,7 +19,7 @@ std::string trimmed(std::string s) {
 }
 }  // namespace
 
-Retyped retype(const umds::Note& n, const std::string& kind, const std::string& key, const std::string& in) {
+Retyped retype(const umds::Note& n, const std::string& kind, const std::string& key, const std::string& in, const std::string& layout) {
     auto text = trimmed(in);
     if (text.empty()) return fail(n, "Type a value.");
     if (kind == "harmonica") {
@@ -30,7 +30,7 @@ Retyped retype(const umds::Note& n, const std::string& kind, const std::string& 
             else t += text[i] == '-' ? minus : std::string(1, text[i]);
         }
         for (int p = 0; p < 128; ++p)
-            if (const auto s = harp_tab(p, key); s && *s == t) return to_pitch(n, p);
+            if (const auto s = harp_tab(p, key, layout); s && *s == t) return to_pitch(n, p);
         return fail(n, "A harmonica in " + key + " has no " + text + ".");
     }
     if (kind == "guitar") {
@@ -55,8 +55,8 @@ Retyped set_length(const umds::Note& n, double seconds) {
     return {true, {}, x};
 }
 
-std::string cell_of(int p, const std::string& kind, const std::string& key) {
-    if (kind == "harmonica") return harp_tab(p, key).value_or("× " + note_name(p));
+std::string cell_of(int p, const std::string& kind, const std::string& key, const std::string& layout) {
+    if (kind == "harmonica") return harp_tab(p, key, layout).value_or("× " + note_name(p));
     if (kind == "guitar") {
         const auto s = guitar_spot(p);
         return s ? std::to_string(s->first) + ":" + std::to_string(s->second) : "× " + note_name(p);
@@ -87,10 +87,11 @@ ListStep step(const Draft& d, const std::string& id, const Retyped& r, const cha
 }
 }  // namespace
 
-ListStep list_retype(const Draft& d, const std::string& id, const std::string& kind, const std::string& key, const std::string& text) {
+ListStep list_retype(const Draft& d, const std::string& id, const std::string& kind, const std::string& key, const std::string& text,
+                     const std::string& layout) {
     const auto* n = find(d, id);
     if (!n) return {false, "That note is gone.", {}, {}};
-    const auto r = retype(*n, kind, key, text);
+    const auto r = retype(*n, kind, key, text, layout);
     if (r.ok && r.note.pitch_midi == n->pitch_midi) return {};
     return step(d, id, r, "Retype a note");
 }

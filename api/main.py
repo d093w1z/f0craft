@@ -79,6 +79,7 @@ class LessonIn(BaseModel):
     session_id: str
     instrument: Literal["keyboard", "piano", "guitar", "harmonica", "voice", "melodic"] = "harmonica"
     key: str = "C"  # harmonica key
+    layout: Literal["richter", "overblow", "chromatic"] = "richter"  # harmonica: plain, with overblows, 12-hole chromatic
     difficulty_level: int | None = Field(None, ge=1, le=5)  # None: the song's level from its progress
 
 
@@ -675,7 +676,7 @@ def create_app(data_dir: Path | None = None, tutor=None, password: str | None = 
         if not row:
             raise HTTPException(404, "session not found")
         try:
-            inst = instruments.get(body.instrument, body.key)
+            inst = instruments.get(body.instrument, body.key, body.layout)
         except ValueError as e:
             raise HTTPException(422, str(e))
         if json.loads(row["report_payload"]).get("instrument") == "chords":

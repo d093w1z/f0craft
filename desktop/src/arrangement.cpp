@@ -560,7 +560,7 @@ struct Arrangement::Roll : juce::Component {
             if (n->start_sec < t0) continue;
             const float x = a.X(n->start_sec);
             if (harp) {
-                const auto t = harp_tab(n->pitch_midi, a.m.key);
+                const auto t = harp_tab(n->pitch_midi, a.m.key, a.m.layout);
                 put(g, t.value_or("×"), {x, float(top), 60, float(a.tab_h)}, colour(t ? Token::text : Token::error), 13 / kRem, true);
             } else if (const auto at = guitar_spot(n->pitch_midi)) {
                 const auto r = juce::Rectangle<float>(x - 2, float(top) + 2 + float(at->first - 1) * gap, 14, 12);
@@ -737,7 +737,7 @@ struct Arrangement::List : juce::Component, juce::TableListBoxModel {
     void typed(int row, int col, const std::string& text) {
         later([id = id(row), col, text](Arrangement& a) {
             ListStep s;
-            if (col == tab) s = list_retype(*a.draft, id, a.m.kind, a.m.key.empty() ? "C" : a.m.key, text);
+            if (col == tab) s = list_retype(*a.draft, id, a.m.kind, a.m.key.empty() ? "C" : a.m.key, text, a.m.layout);
             else {
                 char* e = nullptr;
                 const double v = std::strtod(text.c_str(), &e);
@@ -754,7 +754,7 @@ struct Arrangement::List : juce::Component, juce::TableListBoxModel {
         const auto& n = *a.draft->notes[std::size_t(row)];
         if (col == time) return fixed(n.start_sec, 3);
         if (col == length) return fixed(n.duration_sec, 3);
-        return cell_of(n.pitch_midi, a.m.kind, a.m.key.empty() ? "C" : a.m.key);
+        return cell_of(n.pitch_midi, a.m.kind, a.m.key.empty() ? "C" : a.m.key, a.m.layout);
     }
 
     int getNumRows() override { return a.draft ? int(a.draft->notes.size()) : 0; }
@@ -1062,7 +1062,7 @@ void Arrangement::keep_rows(double t) {
 }
 double Arrangement::snap(double t, bool free) const { return line().snap(t, div, free); }
 std::string Arrangement::tab_of(int p) const {
-    if (m.kind == "harmonica") return harp_tab(p, m.key).value_or("");
+    if (m.kind == "harmonica") return harp_tab(p, m.key, m.layout).value_or("");
     const auto s = guitar_spot(p);
     return s ? std::to_string(s->first) + ":" + std::to_string(s->second) : "";
 }

@@ -64,7 +64,7 @@ def parse_tab(token: str, layout: str = "richter") -> dict:
         bend = 1
     elif bend and layout == "chromatic":
         raise ValueError(f"{token!r}: the chromatic does not bend")
-    elif -bend > max_bend(hole, breath):
+    elif layout != "chromatic" and -bend > max_bend(hole, breath):
         raise ValueError(f"{token!r}: hole {hole} {breath} cannot bend {-bend} semitone(s)")
     if bend and m[5]:
         raise ValueError(f"{token!r}: vibrato on a held bend is not supported")

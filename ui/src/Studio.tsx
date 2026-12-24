@@ -242,7 +242,8 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
   const getLesson = (sessionId: string) => {
     setLessons((x) => ({ ...x, [sessionId]: 'writing' }))
     api<Lesson>('/tutor/lesson', { method: 'POST',
-      json: { session_id: sessionId, instrument: instrument.kind, key: instrument.key, difficulty_level: difficulty } })
+      json: { session_id: sessionId, instrument: instrument.kind, key: instrument.key, layout: instrument.layout ?? 'richter',
+              difficulty_level: difficulty } })
       .then((l) => { keepLesson(sessionId, l); loadHistory() },
             (e) => setLessons((x) => ({ ...x, [sessionId]: `Drills failed: ${e.message}` })))
   }
@@ -253,7 +254,7 @@ export default function Studio({ hidden, connected, panel, latest, instrument, s
     prep.current?.abort()
     setPlayError('')
     // Guided resolution: the engine prefers the hole the part expects when a pitch has two.
-    const expected = instrument.kind === 'harmonica' && partRef.current ? harpExpected(partRef.current.notes, instrument.key) : []
+    const expected = instrument.kind === 'harmonica' && partRef.current ? harpExpected(partRef.current.notes, instrument.key, instrument.layout) : []
     if (target.kind === 'drill') {
       const d = target.drill
       const end = Math.max(...d.track.notes.map((n) => n.start_sec + n.duration_sec))

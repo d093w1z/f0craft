@@ -170,7 +170,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
   const X = (t: number) => HEAD + t * pps - view.x
   const T = (px: number) => (px - HEAD + view.x) / pps
   const Y = (p: number) => topH + (hi - p) * ROW - view.y
-  const tabOf = (p: number) => instrument.kind === 'harmonica' ? harpTabFor(p, instrument.key) : guitarSpot(p)?.join(':') ?? null
+  const tabOf = (p: number) => instrument.kind === 'harmonica' ? harpTabFor(p, instrument.key, instrument.layout) : guitarSpot(p)?.join(':') ?? null
   const nameOf = (p: number) => tab && tabNames ? tabOf(p) ?? `× ${noteName(p)}` : noteName(p)
   const beatLen = bpm ? 60 / bpm : 0
   const beatSec = beatLen || (beats.length > 1 ? (beats[beats.length - 1].time_sec - beats[0].time_sec) / (beats.length - 1) : 0.5)
@@ -348,7 +348,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
         ctx.font = `bold 13px ${FONT}`
         for (const n of sure) {
           if (!inView(n.start_sec, n.start_sec)) continue
-          const t = harpTabFor(n.pitch_midi, instrument.key)
+          const t = harpTabFor(n.pitch_midi, instrument.key, instrument.layout)
           ctx.fillStyle = t ? col.ink : col.error
           ctx.fillText(t ?? '×', X(n.start_sec), tabTop + tab / 2)
         }
@@ -481,7 +481,7 @@ export default function Arrangement({ songId, part, partLabel, readOnly, editing
     ctx.fillText(partLabel.length > 18 ? `${partLabel.slice(0, 17)}…` : partLabel, 10, topH + 14)
     ctx.fillStyle = col.muted; ctx.font = `11px ${FONT}`
     ctx.fillText(readOnly ? 'drill, read only' : part.provenance === 'human_verified' ? 'checked by you' : 'not checked yet', 10, topH + 30)
-    if (tab) header(tabTop, tab, instrument.kind === 'harmonica' ? `Harmonica tab` : 'Guitar tab', instrument.kind === 'harmonica' ? `${instrument.key} harp` : 'standard tuning')
+    if (tab) header(tabTop, tab, instrument.kind === 'harmonica' ? `Harmonica tab` : 'Guitar tab', instrument.kind === 'harmonica' ? `${instrument.key} ${instrument.layout === 'chromatic' ? 'chromatic' : 'harp'}` : 'standard tuning')
     ctx.restore()
     ctx.fillStyle = col.line; ctx.fillRect(HEAD - 1, 0, 1, h)
   })

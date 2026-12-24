@@ -12,6 +12,17 @@ export const GUITAR_FRETS = 19
 export const HARP_BLOW = [60, 64, 67, 72, 76, 79, 84, 88, 91, 96]
 export const HARP_DRAW = [62, 67, 71, 74, 77, 81, 83, 86, 89, 93]
 export const harpOffset = (key: string) => HARP_KEYS.indexOf(key) - 5 // G is 5 below C ... F# 6 above
+// 12-hole chromatic in C, slide out; the slide pushed in plays a semitone up.
+export const CHROM_BLOW = [60, 64, 67, 72, 72, 76, 79, 84, 84, 88, 91, 96]
+export const CHROM_DRAW = [62, 65, 69, 71, 74, 77, 81, 83, 86, 89, 93, 95]
+
+// Which harmonica (core/instruments.py HARPS). The plain Richter unless the player chooses.
+export type HarpLayout = 'richter' | 'overblow' | 'chromatic'
+export const HARP_LAYOUTS: { layout: HarpLayout; label: string }[] = [
+  { layout: 'richter', label: 'Diatonic' },
+  { layout: 'overblow', label: 'Diatonic with overblows' },
+  { layout: 'chromatic', label: 'Chromatic, 12 holes' },
+]
 
 export type Profile = {
   kind: InstrumentKind
@@ -31,9 +42,10 @@ export const PROFILES: Profile[] = [
 ]
 export const profile = (kind: InstrumentKind) => PROFILES.find((p) => p.kind === kind)!
 
-// Harmonica tab: '-' marks a draw, one apostrophe per semitone of bend (-3'' = hole 3 draw, whole-step bend).
-export const harpTab = (h: Pick<Harmonica, 'breath' | 'hole' | 'bend_semitones'>) =>
-  `${h.breath === 'draw' ? '−' : ''}${h.hole}${"'".repeat(-h.bend_semitones)}`
+// Harmonica tab: '-' marks a draw, one apostrophe per semitone of bend (-3'' = hole 3 draw, whole-step bend),
+// o an overblow or overdraw (4o, -8o), + the chromatic's slide pushed in (-4+).
+export const harpTab = (h: Pick<Harmonica, 'breath' | 'hole' | 'bend_semitones'>, layout: HarpLayout = 'richter') =>
+  `${h.breath === 'draw' ? '−' : ''}${h.hole}${"'".repeat(Math.max(0, -h.bend_semitones))}${h.bend_semitones > 0 ? layout === 'chromatic' ? '+' : 'o' : ''}`
 
 // Guitar positions for a pitch, as string:fret, high string first.
 export const guitarPositions = (midi: number) =>
@@ -60,12 +72,21 @@ export function chordName(notes: number[]): string | null {
 
 // The usual tab for a pitch on a Richter harp: an unbent reed if one sounds it (the lowest hole,
 // draw before blow within a hole), else a bend. Null if the harp can't play it without overblows.
-export type HarpSpot = { hole: number; breath: 'blow' | 'draw'; bend: number }  // bend: 0 or -1..-3
+export type HarpSpot = { hole: number; breath: 'blow' | 'draw'; bend: number }  // bend: 0, -1..-3, or +1 (overblow, slide in)
 
 // Where a pitch sits on a Richter harp: the natural reed first (draw before blow where both
-// sound it, as players do for 2 draw / 3 blow), else a bend. Null if only an overblow plays it.
-export function harpSpot(midi: number, key: string): HarpSpot | null {
+// sound it, as players do for 2 draw / 3 blow), else a bend, else an overblow if the layout has them.
+// On the chromatic: the lower hole, slide out first.
+export function harpSpot(midi: number, key: string, layout: HarpLayout = 'richter'): HarpSpot | null {
   const off = harpOffset(key)
+  if (layout === 'chromatic') {
+    for (const slide of [0, 1])
+      for (let i = 0; i < 12; i++) {
+        if (CHROM_BLOW[i] + off + slide === midi) return { hole: i + 1, breath: 'blow', bend: slide }
+        if (CHROM_DRAW[i] + off + slide === midi) return { hole: i + 1, breath: 'draw', bend: slide }
+      }
+    return null
+  }
   for (let i = 0; i < 10; i++) {
     if (HARP_DRAW[i] + off === midi) return { hole: i + 1, breath: 'draw', bend: 0 }
     if (HARP_BLOW[i] + off === midi) return { hole: i + 1, breath: 'blow', bend: 0 }
@@ -74,23 +95,26 @@ export function harpSpot(midi: number, key: string): HarpSpot | null {
     const b = HARP_BLOW[i] + off, d = HARP_DRAW[i] + off
     if (d > b && midi > b && midi < d) return { hole: i + 1, breath: 'draw', bend: midi - d }
     if (b > d && midi > d && midi < b) return { hole: i + 1, breath: 'blow', bend: midi - b }
+    // The lower reed overblows to a semitone above the higher one; holes 2 and 3 have none.
+    if (layout === 'overblow' && i !== 1 && i !== 2 && midi === Math.max(b, d) + 1)
+      return { hole: i + 1, breath: d > b ? 'blow' : 'draw', bend: 1 }
   }
   return null
 }
 
-export function harpTabFor(midi: number, key: string): string | null {
-  const s = harpSpot(midi, key)
-  return s && `${s.breath === 'draw' ? '−' : ''}${s.hole}${"'".repeat(-s.bend)}`
+export function harpTabFor(midi: number, key: string, layout: HarpLayout = 'richter'): string | null {
+  const s = harpSpot(midi, key, layout)
+  return s && harpTab({ hole: s.hole, breath: s.breath, bend_semitones: s.bend }, layout)
 }
 
 // The tab positions a part expects, for the engine's guided resolution: the note's own
 // harmonica instrument_meta when it has one, else where its pitch sits on the harp.
 export function harpExpected(notes: { pitch_midi: number; start_sec: number; duration_sec: number; instrument_meta?: unknown }[],
-                             key: string) {
+                             key: string, layout: HarpLayout = 'richter') {
   return notes.flatMap((n) => {
     const m = n.instrument_meta as { hole?: number; breath?: string; bend_semitones?: number | null } | null | undefined
     const s = m?.hole && (m.breath === 'blow' || m.breath === 'draw')
-      ? { hole: m.hole, breath: m.breath, bend: m.bend_semitones ?? 0 } : harpSpot(n.pitch_midi, key)
+      ? { hole: m.hole, breath: m.breath, bend: m.bend_semitones ?? 0 } : harpSpot(n.pitch_midi, key, layout)
     return s ? [{ start_sec: n.start_sec, end_sec: n.start_sec + n.duration_sec, ...s }] : []
   })
 }

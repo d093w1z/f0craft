@@ -16,10 +16,11 @@ namespace f0craft::desk {
 
 struct Retyped { bool ok = false; std::string why; umds::Note note; };
 // `kind` is the instrument ("harmonica", "guitar", other: a note name like "C#4"); `key` is the harmonica's.
-// Harmonica "4", "-4", "-4'"; guitar "string:fret". A tab that doesn't sound a note is refused, with the reason.
-Retyped retype(const umds::Note& n, const std::string& kind, const std::string& key, const std::string& text);
+// Harmonica "4", "-4", "-4'", "4o", "-4+" (`layout` as music.hpp's); guitar "string:fret". A tab that doesn't sound a
+// note is refused, with the reason.
+Retyped retype(const umds::Note& n, const std::string& kind, const std::string& key, const std::string& text, const std::string& layout = "richter");
 Retyped set_length(const umds::Note& n, double seconds);
-std::string cell_of(int pitch, const std::string& kind, const std::string& key);  // the hole, string:fret or name
+std::string cell_of(int pitch, const std::string& kind, const std::string& key, const std::string& layout = "richter");  // the hole, string:fret or name
 
 // The one way the roll and the list change notes: each of `ids` through `how`, as a person's edit. A note moved to
 // another pitch loses what was measured for the old one.
@@ -27,7 +28,8 @@ Draft with_notes(const Draft& d, const std::set<std::string>& ids, const std::fu
 
 // A row of the list retyped, given a length or deleted: the draft after it and the step's name, or why not.
 struct ListStep { bool ok = false; std::string why, what; Draft next; };
-ListStep list_retype(const Draft& d, const std::string& id, const std::string& kind, const std::string& key, const std::string& text);
+ListStep list_retype(const Draft& d, const std::string& id, const std::string& kind, const std::string& key, const std::string& text,
+                     const std::string& layout = "richter");
 ListStep list_length(const Draft& d, const std::string& id, double seconds);
 ListStep list_remove(const Draft& d, const std::string& id);
 
