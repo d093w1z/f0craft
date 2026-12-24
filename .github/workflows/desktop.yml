@@ -4,10 +4,17 @@ name: desktop
 on:
   push: {branches: ['**'], paths: ['desktop/**', 'engine-rt/**', '.github/workflows/desktop.yml']}
   workflow_dispatch:
+  workflow_call:  # release.yml: Windows only, with the version and its source for the helper
+    inputs:
+      release: {type: string, required: true}
+      source_url: {type: string, required: true}
+      source_sha256: {type: string, required: true}
+      source_size: {type: string, required: true}
 permissions:
   contents: read
 jobs:
   linux:
+    if: inputs.release == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -37,8 +44,13 @@ jobs:
           $env:PATH += ";C:\Program Files\Git\usr\bin"  # sed, for Tracktion's patch; after MSVC, whose link.exe comes first
           $tools = "$PWD/build-desktop/vcpkg_installed/x64-windows/tools/pkgconf/pkgconf.exe"
           $fail = ""
+          $release = @()
+          if ("${{ inputs.release }}") {
+            $release = "-DF0CRAFT_RELEASE=${{ inputs.release }}", "-DF0CRAFT_SOURCE_URL=${{ inputs.source_url }}",
+              "-DF0CRAFT_SOURCE_SHA256=${{ inputs.source_sha256 }}", "-DF0CRAFT_SOURCE_SIZE=${{ inputs.source_size }}"
+          }
           cmake -S desktop -B build-desktop -G Ninja -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows -DPKG_CONFIG_EXECUTABLE="$tools" *> build.log
+            -DVCPKG_TARGET_TRIPLET=x64-windows -DPKG_CONFIG_EXECUTABLE="$tools" @release *> build.log
           if ($LASTEXITCODE) { $fail = "configure" }
           else {
             cmake --build build-desktop --target f0craft-desktop -- -k 0 *>> build.log
@@ -60,7 +72,8 @@ jobs:
           Copy-Item build-desktop/*.dll stage
           Get-ChildItem "$env:VCToolsRedistDir/x64/Microsoft.VC*.CRT/*.dll" | Copy-Item -Destination stage  # the C++ runtime, beside the program
           if (-not (Test-Path "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe")) { choco install innosetup -y --no-progress }
-          $version = (Select-String -Path desktop/CMakeLists.txt -Pattern 'VERSION (\d+\.\d+\.\d+)').Matches[0].Groups[1].Value
+          $version = "${{ inputs.release }}"
+          if (-not $version) { $version = (Select-String -Path desktop/CMakeLists.txt -Pattern 'VERSION (\d+\.\d+\.\d+)').Matches[0].Groups[1].Value }
           & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DVersion=$version" "/DStage=$PWD\stage" "/DOut=$PWD" desktop/windows/f0craft.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7

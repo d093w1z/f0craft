@@ -8,8 +8,40 @@ permissions:
 jobs:
   test:
     uses: ./.github/workflows/test.yml
+  # This version's source, which the desktop app fetches for its Python part: made the same way each time.
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TAG: ${{ github.ref_name }}
+    outputs:
+      version: ${{ steps.made.outputs.version }}
+      url: ${{ steps.made.outputs.url }}
+      sha256: ${{ steps.made.outputs.sha256 }}
+      size: ${{ steps.made.outputs.size }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: made
+        run: |
+          VERSION=${TAG#v}
+          NAME=f0craft-source-$VERSION.tar.gz
+          mkdir source && git archive --format=tar --prefix="f0craft-$VERSION/" "$TAG" | gzip -n > "source/$NAME"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$NAME" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "source/$NAME" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "size=$(stat -c %s "source/$NAME")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with: {name: source, path: source/, retention-days: 1}
+  windows:
+    needs: source
+    uses: ./.github/workflows/desktop.yml
+    with:
+      release: ${{ needs.source.outputs.version }}
+      source_url: ${{ needs.source.outputs.url }}
+      source_sha256: ${{ needs.source.outputs.sha256 }}
+      source_size: ${{ needs.source.outputs.size }}
   publish:
-    needs: test
+    needs: [test, source, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -17,7 +49,10 @@ jobs:
       packages: write
     env:
       TAG: ${{ github.ref_name }}
-      IMAGE: ghcr.io/${{ github.repository_owner }}/f0craft-server
+      SOURCE_URL: ${{ needs.source.outputs.url }}
+      SOURCE_SHA256: ${{ needs.source.outputs.sha256 }}
+      SOURCE_SIZE: ${{ needs.source.outputs.size }}
+      IMAGE:ghcr.io/${{ github.repository_owner }}/f0craft-server
     steps:
       - uses: actions/checkout@v7
       - name: Check the version and the key
@@ -47,15 +82,21 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y g++ ninja-build cmake pkg-config xvfb librubberband-dev libaubio-dev libsqlite3-dev \
             libasound2-dev libjack-jackd2-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libfreetype-dev libfontconfig1-dev
-          cmake -S desktop -B build-desktop -G Ninja "-DF0CRAFT_RELEASE=$VERSION" && ninja -C build-desktop
+          cmake -S desktop -B build-desktop -G Ninja "-DF0CRAFT_RELEASE=$VERSION" "-DF0CRAFT_SOURCE_URL=$SOURCE_URL" "-DF0CRAFT_SOURCE_SHA256=$SOURCE_SHA256" "-DF0CRAFT_SOURCE_SIZE=$SOURCE_SIZE" \
+            && ninja -C build-desktop
           curl -LsSf https://astral.sh/uv/install.sh | sh && export PATH="$HOME/.local/bin:$PATH" && uv sync --frozen  # the tests run the Python part
           F0CRAFT_UNTIMED=1 ctest --test-dir build-desktop --output-on-failure
           desktop/package.sh build-desktop "out/F0Craft-$VERSION-x86_64.AppImage"
           docker run --rm -v "$PWD:/work" debian:trixie-slim /work/desktop/check_package.sh "/work/out/F0Craft-$VERSION-x86_64.AppImage"
+      - uses: actions/download-artifact@v7
+        with: {name: source, path: out}
+      - uses: actions/download-artifact@v7
+        with: {name: F0Craft-windows, path: windows}
       - name: Publish both
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cp windows/F0Craft-setup.exe "out/F0Craft-$VERSION-setup.exe"
           docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
           docker push "$IMAGE:$VERSION"
           cp compose.yaml out/ && (cd out && sha256sum ./* > SHA256SUMS)

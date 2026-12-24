@@ -28,6 +28,8 @@ using Stop = std::function<bool()>;
 // f into `to`, going on from to.part. "" when it is there and its checksum is right, else why not.
 std::string fetch(const File& f, const std::filesystem::path& to, const Progress& progress, const Stop& stop);
 std::string install(Part p, const Plan& plan, const std::filesystem::path& at, const Progress& progress, const Stop& stop);
+// archive (.zip, or .tar.gz under one top folder) into at/into, then removes it. "" when it ended well.
+std::string unpack(const std::filesystem::path& at, const std::filesystem::path& archive, const std::string& into, const Stop& stop);
 void remove(const std::filesystem::path& at = dir());
 
 std::string sha256(const std::filesystem::path& file);  // hex; "" when it can't be read

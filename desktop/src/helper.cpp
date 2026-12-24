@@ -35,11 +35,30 @@ std::string run(const fs::path& at, const std::string& line, const Stop& stop) {
     }
     return p.getExitCode() == 0 ? "" : "The installer stopped with an error. " + (at / "log.txt").string() + " says why.";
 }
-std::string unpack(const fs::path& at, const fs::path& tar, const std::string& into, const Stop& stop) {
-    const auto e = run(at, "rm -rf " + into + ".new && mkdir " + into + ".new && tar -xzf " + quoted(tar) + " -C " + into + ".new --strip-components=1 && mv " + into + ".new " + into, stop);
-    if (e.empty()) { std::error_code x; fs::remove(tar, x); }
+// A zip without a shell (Windows has none): its one top folder, if it has one, becomes `into`.
+std::string unzip(const fs::path& at, const fs::path& zip, const std::string& into) {
+    std::error_code x;
+    const auto fresh = at / (into + ".new");
+    fs::remove_all(fresh, x), fs::create_directories(fresh, x);
+    juce::ZipFile z{juce::File(juce::String(zip.string()))};
+    if (z.getNumEntries() == 0 || !z.uncompressTo(juce::File(juce::String(fresh.string())), true).wasOk()) return "Could not unpack " + zip.string() + ".";
+    auto from = fresh;
+    if (auto it = fs::directory_iterator(fresh, x); it != fs::directory_iterator() && it->is_directory() && std::next(it) == fs::directory_iterator()) from = it->path();
+    fs::rename(from, at / into, x);
+    if (from != fresh) fs::remove_all(fresh, x);
+    return x ? "Could not write " + (at / into).string() + "." : "";
+}
+}  // namespace
+
+std::string unpack(const fs::path& at, const fs::path& archive, const std::string& into, const Stop& stop) {
+    const auto e = archive.extension() == ".zip"
+                       ? unzip(at, archive, into)
+                       : run(at, "rm -rf " + into + ".new && mkdir " + into + ".new && tar -xzf " + quoted(archive) + " -C " + into + ".new --strip-components=1 && mv " + into + ".new " + into, stop);
+    if (e.empty()) { std::error_code x; fs::remove(archive, x); }
     return e;
 }
+
+namespace {
 const char* const kUv = "export UV_CACHE_DIR=\"$PWD/cache\" UV_PYTHON_INSTALL_DIR=\"$PWD/python\" && cd src && ";
 
 // SHA-256 (FIPS 180-4)
@@ -146,9 +165,10 @@ std::string install(Part p, const Plan& plan, const fs::path& at, const Progress
     fs::create_directories(at, x);
     const auto said = [&](const std::string& what) { return [&progress, what](double v, const std::string& s) { if (progress) progress(v, what + ", " + s); }; };
     if (p == Part::small) {
-        if (!fs::exists(at / "uv/uv", x)) {
-            if (auto e = fetch(plan.uv, at / "downloads/uv.tar.gz", said("Fetching uv"), stop); !e.empty()) return e;
-            if (auto e = unpack(at, at / "downloads/uv.tar.gz", "uv", stop); !e.empty()) return e;
+        if (!fs::exists(at / (juce::String(plan.uv.url).endsWithIgnoreCase(".zip") ? "uv/uv.exe" : "uv/uv"), x)) {
+            const auto file = at / (juce::String(plan.uv.url).endsWithIgnoreCase(".zip") ? "downloads/uv.zip" : "downloads/uv.tar.gz");
+            if (auto e = fetch(plan.uv, file, said("Fetching uv"), stop); !e.empty()) return e;
+            if (auto e = unpack(at, file, "uv", stop); !e.empty()) return e;
         }
         if (!fs::exists(at / "src", x)) {
             if (auto e = fetch(plan.source, at / "downloads/source.tar.gz", said("Fetching F0Craft"), stop); !e.empty()) return e;

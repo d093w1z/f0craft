@@ -103,6 +103,29 @@ int main() {
     std::ofstream(dir / "small.ready") << "ready\n";
     assert(helper::ready(helper::Part::small, dir) && !helper::ready(helper::Part::models, dir));
 
+    // The zip form (uv on Windows), from the pretend server: unpacked without a shell, and the zip removed.
+    std::ofstream(dir / "uv.exe", std::ios::binary) << body.substr(0, 1000);
+    std::ofstream(dir / "uvx.exe", std::ios::binary) << "uvx";
+    {
+        juce::ZipFile::Builder zip;
+        zip.addFile(juce::File(juce::String((dir / "uv.exe").string())), 9, "uv.exe");
+        zip.addFile(juce::File(juce::String((dir / "uvx.exe").string())), 9, "uvx.exe");
+        juce::FileOutputStream out(juce::File(juce::String((dir / "uv-made.zip").string())));
+        assert(zip.writeToStream(out, nullptr));
+    }
+    Server zip_server(read_all(dir / "uv-made.zip"));
+    const helper::File zipped{zip_server.url(), helper::sha256(dir / "uv-made.zip"), static_cast<std::int64_t>(fs::file_size(dir / "uv-made.zip"))};
+    assert(!helper::fetch(zipped, dir / "downloads/uv.zip", {}, {}).empty());
+    assert(helper::fetch(zipped, dir / "downloads/uv.zip", {}, {}).empty());
+    assert(helper::unpack(dir, dir / "downloads/uv.zip", "uv", {}).empty());
+    assert(read_all(dir / "uv/uv.exe") == body.substr(0, 1000) && read_all(dir / "uv/uvx.exe") == "uvx");
+    assert(!fs::exists(dir / "downloads/uv.zip") && !fs::exists(dir / "uv.new"));
+
+    // The pinned uv, from desktop/CMakeLists.txt: there, and its hash is 64 hex characters.
+    const auto pinned = helper::pinned();
+    assert(!pinned.uv.url.empty() && pinned.uv.size > 0);
+    assert(pinned.uv.sha256.size() == 64 && pinned.uv.sha256.find_first_not_of("0123456789abcdef") == std::string::npos);
+
     helper::remove(dir);
     assert(!fs::exists(dir));
     return 0;
