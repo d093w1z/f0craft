@@ -547,7 +547,8 @@ void StudioView::make_songs() {
             const auto edit = [this, s] { if (on_edit) on_edit({true, s.id, s.title, ""}); };
             r.setEnabled(idle), r.more = edit, r.id = s.id;
             r.menu = [this, s, here, edit] {
-                open_menu({{"Open", "", [this, s] { m.open_song(s.id); }, m.playing || here}, {"Rename or remove…", "", edit, m.playing}, {"Make a project from this song", "", [this, s] { m.project_from_song(s.id); }, m.playing}, {},{"Export all parts as MIDI", "", [this, s] { m.export_midi(s.title, {}, 0, 0, s.id); }}});
+                open_menu({{"Open", "", [this, s] { m.open_song(s.id); }, m.playing || here}, {"Rename or remove…", "", edit, m.playing}, {"Make a project from this song", "", [this, s] { m.project_from_song(s.id); }, m.playing}, {},{"Export all parts as MIDI", "", [this, s] { m.export_midi(s.title, {}, 0, 0, s.id); }},
+                           {"Export this part…", keys_of(cmd::export_song), [] { if (Actions::the) Actions::the->manager.invokeDirectly(cmd::export_song, false); }, !here || m.playing}});
             };
         }
         if (m.songs_read && m.songs.empty() && m.imports.empty()) {

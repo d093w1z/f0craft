@@ -718,7 +718,7 @@ void TracksView::export_dialog() {
     auto* range = export_window->getComboBoxComponent("range");
     range->setItemEnabled(2, tr.looping.get() && loop.getLength().inSeconds() > 0);
     range->setItemEnabled(3, sel_to > sel_from);
-    export_window->addComboBox("format", {"WAV", "FLAC", "MIDI", "MusicXML", "Tab, harmonica", "Tab, guitar"}, "Format");
+    export_window->addComboBox("format", {"WAV", "FLAC", "MIDI", "MusicXML", "Tab, harmonica", "Tab, guitar", "Note names", "CSV", ".f0c"}, "Format");
     export_window->addComboBox("files", {"One file", "One file per track"}, "Files");
     export_window->addButton("Export", 1, juce::KeyPress(juce::KeyPress::returnKey));
     export_window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));

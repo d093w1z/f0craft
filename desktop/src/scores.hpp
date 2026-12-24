@@ -9,7 +9,7 @@
 namespace f0craft::desk {
 
 struct ScoreOptions {
-    enum Kind { musicxml, harmonica_tab, guitar_tab };
+    enum Kind { musicxml, harmonica_tab, guitar_tab, names };  // names: the note names, for instruments without a tab
     Kind kind = musicxml;
     double bpm = 120;
     int numerator = 4, denominator = 4;

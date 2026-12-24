@@ -354,7 +354,7 @@ struct Main : juce::Component, juce::KeyListener {
             case cmd::undo: return m.own() ? !m.playing && p && p->can_undo() : view == studio && studio_view.arrangement.can(id);
             case cmd::redo: return m.own() ? !m.playing && p && p->can_redo() : view == studio && studio_view.arrangement.can(id);
             case cmd::import: return view == studio && m.own();
-            case cmd::export_song: return view == studio && m.own() && !m.playing;
+            case cmd::export_song: return view == studio && !m.playing && (m.own() || studio_view.arrangement.can(id));
             case cmd::mixer: return view == studio && m.own();
             case cmd::record: return view == studio && m.own() && (m.recording() || !m.playing);
             case cmd::play: case cmd::edit: return view == studio;
@@ -376,7 +376,7 @@ struct Main : juce::Component, juce::KeyListener {
             case cmd::undo: return m.own() ? m.undo_project() : studio_view.arrangement.act(id);
             case cmd::redo: return m.own() ? m.redo_project() : studio_view.arrangement.act(id);
             case cmd::import: return studio_view.tracks.import_dialog();
-            case cmd::export_song: return studio_view.tracks.export_dialog();
+            case cmd::export_song: return m.own() ? studio_view.tracks.export_dialog() : studio_view.arrangement.act(id);
             case cmd::mixer:
                 if (m.dock == Model::mixer && m.dock_open) m.dock_open = false;
                 else m.dock = Model::mixer, m.dock_open = true;

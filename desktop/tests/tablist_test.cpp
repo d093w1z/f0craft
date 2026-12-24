@@ -1,5 +1,6 @@
 // The list editor: a hole retyped changes the note and keeps its details; an impossible one is refused with a
 // reason; CSV, .f0c, MusicXML and the tab text each read back with the same notes.
+#include "export.hpp"
 #include "listedit.hpp"
 #include "music.hpp"
 #include "scores.hpp"
@@ -68,10 +69,68 @@ int main() {
         assert(p == notes[k].pitch_midi && std::abs(a - notes[k].start_sec) < 1e-3 && std::abs(b - notes[k].duration_sec) < 1e-3);
     assert(k == notes.size());
 
+    // the list's edits go through the roll's: the sheet the roll draws has them, with their named steps
+    {
+        Draft d;
+        for (const auto& x : notes) d.notes.push_back(std::make_shared<const umds::Note>(x));
+        auto sheet = part_sheet(d);
+        const auto id = notes[1].note_id;
+        auto s = list_retype(*sheet->now(), id, "harmonica", "C", "-4");
+        assert(s.ok);
+        sheet->change(s.next, s.what);
+        s = list_length(*sheet->now(), id, .75);
+        assert(s.ok);
+        sheet->change(s.next, s.what);
+        assert(!list_retype(*sheet->now(), id, "harmonica", "C", "1'").ok && !list_length(*sheet->now(), id, -1).ok);
+        const auto by_roll = with_notes(d, {id}, [&](umds::Note& x) { x.pitch_midi = r.note.pitch_midi, x.duration_sec = .75; });
+        const auto& now = sheet->now()->notes;
+        assert(now.size() == notes.size());
+        for (std::size_t i = 0; i < now.size(); ++i) {
+            assert(now[i]->note_id == by_roll.notes[i]->note_id && now[i]->pitch_midi == by_roll.notes[i]->pitch_midi);
+            assert(now[i]->duration_sec == by_roll.notes[i]->duration_sec && now[i]->source == by_roll.notes[i]->source);
+        }
+        assert(now[1]->pitch_midi == r.note.pitch_midi && now[1]->duration_sec == .75 && now[0].get() == sheet->now()->notes[0].get());
+        assert((sheet->undo_steps() == std::vector<std::string>{"Change a length", "Retype a note"}));
+        s = list_remove(*sheet->now(), id);
+        assert(s.ok);
+        sheet->change(s.next, s.what);
+        assert(sheet->now()->notes.size() == notes.size() - 1);
+        sheet->back(1);
+        assert(sheet->now()->notes.size() == notes.size() && cell_of(sheet->now()->notes[1]->pitch_midi, "harmonica", "C") == "\xE2\x88\x92" "4");
+        assert(cell_of(62, "voice", "C") == "D4");
+    }
+
+    // each format of the export, written and read back
+    ScoreOptions eo;
+    same(notes_from_csv(notes_text(notes, ExportJob::csv, eo)), false);
+    same(notes_from_f0c(notes_text(notes, ExportJob::f0c, eo)), true);
+    {
+        const auto file = juce::File(dir).getChildFile("a.mid");
+        file.deleteFile();
+        {
+            juce::FileOutputStream out(file);
+            assert(out.openedOk() && notes_midi(notes, 120).writeTo(out));
+        }
+        juce::FileInputStream in(file);
+        juce::MidiFile mf;
+        assert(mf.readFrom(in));
+        mf.convertTimestampTicksToSeconds();
+        std::vector<std::array<double, 3>> got;
+        for (int t = 0; t < mf.getNumTracks(); ++t)
+            for (const auto* e : *mf.getTrack(t))
+                if (e->message.isNoteOn()) got.push_back({double(e->message.getNoteNumber()), e->message.getTimeStamp(), e->noteOffObject->message.getTimeStamp() - e->message.getTimeStamp()});
+        assert(got.size() == notes.size());
+        for (std::size_t i = 0; i < got.size(); ++i)
+            assert(got[i][0] == notes[i].pitch_midi && std::abs(got[i][1] - notes[i].start_sec) < 1e-3 && std::abs(got[i][2] - notes[i].duration_sec) < 1e-3);
+    }
+    assert(notes_text(notes, ExportJob::musicxml, eo) == x.text);
+    const auto names = notes_text(notes, ExportJob::note_names, eo);
+    for (const auto& m : notes) assert(names.find(note_name(m.pitch_midi)) != std::string::npos);
+
     // the tab text: each note's hole, in order
     o.kind = ScoreOptions::harmonica_tab;
     const auto t = score_of(notes, o);
-    assert(t.unplayable == 0);
+    assert(t.unplayable == 0 && notes_text(notes, ExportJob::harmonica_tab, eo) == t.text);
     std::size_t at = 0;
     for (const auto& m : notes) {
         const auto h = harp_tab(m.pitch_midi, "C");

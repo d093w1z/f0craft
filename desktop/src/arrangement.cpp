@@ -1,5 +1,7 @@
 #include "arrangement.hpp"
 
+#include "export.hpp"
+#include "listedit.hpp"
 #include "note_edit.hpp"
 
 #include <algorithm>
@@ -696,10 +698,95 @@ struct Arrangement::Live : juce::Component {
 
 // --- the whole ----------------------------------------------------------------------------------------
 
-Arrangement::Arrangement(Model& x) : m(x), roll(std::make_unique<Roll>(*this)), live(std::make_unique<Live>(*this)) {
+// The notes as rows: time, length and the hole, fret or name, each typed over, and a row deleted. Through the
+// roll's own edits, so the two always agree.
+struct Arrangement::List : juce::Component, juce::TableListBoxModel {
+    enum Col { time = 1, length, tab, gone };
+    struct Cell : juce::Label {
+        int row = 0, col = 0;
+        explicit Cell(List& l) {
+            setColour(textColourId, colour(Token::text)), setFont(desk::font(.9f));
+            onTextChange = [this, &l] { l.typed(row, col, getText().toStdString()); };
+        }
+    };
+    struct Del : Button {
+        int row = 0;
+        explicit Del(List& l) : Button("Delete", [this, &l] { l.later([id = l.id(row)](Arrangement& a) { const auto s = list_remove(*a.draft, id); if (s.ok) a.change(s.next, s.what); }); }) {}
+    };
+
+    Arrangement& a;
+    juce::TableListBox table{"Notes", this};
+    explicit List(Arrangement& x) : a(x) {
+        auto& h = table.getHeader();
+        const int flags = juce::TableHeaderComponent::visible | juce::TableHeaderComponent::resizable;
+        h.addColumn("Time (s)", time, 110, 60, -1, flags), h.addColumn("Length (s)", length, 110, 60, -1, flags);
+        h.addColumn("Note", tab, 130, 60, -1, flags), h.addColumn("", gone, 90, 60, -1, flags);
+        table.setRowHeight(28), table.setColour(juce::ListBox::backgroundColourId, colour(Token::panel));
+        addAndMakeVisible(table);
+    }
+    void resized() override { table.setBounds(getLocalBounds()); }
+    void update() {
+        table.getHeader().setColumnName(tab, a.m.kind == "harmonica" ? "Hole" : a.m.kind == "guitar" ? "String:fret" : "Note");
+        table.updateContent(), table.repaint();
+    }
+    std::string id(int row) const { return a.draft && row < int(a.draft->notes.size()) ? a.draft->notes[std::size_t(row)]->note_id : ""; }
+    // After the click or the typing is over: the change can delete the cell it came from.
+    void later(std::function<void(Arrangement&)> f) {
+        juce::MessageManager::callAsync([self = SafePointer<Arrangement>(&a), f = std::move(f)] { if (self && self->draft && !self->locked()) f(*self); });
+    }
+    void typed(int row, int col, const std::string& text) {
+        later([id = id(row), col, text](Arrangement& a) {
+            ListStep s;
+            if (col == tab) s = list_retype(*a.draft, id, a.m.kind, a.m.key.empty() ? "C" : a.m.key, text);
+            else {
+                char* e = nullptr;
+                const double v = std::strtod(text.c_str(), &e);
+                while (e && (*e == ' ' || *e == 's')) ++e;
+                s = e == text.c_str() || *e ? ListStep{false, "Type a length in seconds, like 0.5.", {}, {}} : list_length(*a.draft, id, v);
+            }
+            if (s.ok) return a.change(s.next, s.what);
+            if (!s.why.empty()) a.m.toast(s.why);
+            if (a.list) a.list->update();
+        });
+    }
+    std::string text(int row, int col) const {
+        if (!a.draft || row >= int(a.draft->notes.size())) return {};
+        const auto& n = *a.draft->notes[std::size_t(row)];
+        if (col == time) return fixed(n.start_sec, 3);
+        if (col == length) return fixed(n.duration_sec, 3);
+        return cell_of(n.pitch_midi, a.m.kind, a.m.key.empty() ? "C" : a.m.key);
+    }
+
+    int getNumRows() override { return a.draft ? int(a.draft->notes.size()) : 0; }
+    void paintRowBackground(juce::Graphics& g, int row, int, int, bool selected) override {
+        if (selected) g.fillAll(colour(Token::raised));
+        else if (row % 2) g.fillAll(colour(Token::panel).brighter(.04f));
+    }
+    void paintCell(juce::Graphics& g, int row, int col, int w, int h, bool) override {
+        if (col != time) return;
+        g.setColour(colour(Token::muted)), g.setFont(font(.9f));
+        g.drawText(u8(text(row, col)), 6, 0, w - 12, h, juce::Justification::centredLeft);
+    }
+    juce::Component* refreshComponentForCell(int row, int col, bool, juce::Component* had) override {
+        if (col == time || row >= getNumRows()) return delete had, nullptr;
+        if (col == gone) {
+            auto* d = dynamic_cast<Del*>(had);
+            if (!d) delete had, d = new Del(*this);
+            d->row = row, d->setVisible(!a.locked());
+            return d;
+        }
+        auto* c = dynamic_cast<Cell*>(had);
+        if (!c) delete had, c = new Cell(*this);
+        c->row = row, c->col = col, c->setEditable(!a.locked(), false, false);
+        if (!c->isBeingEdited()) c->setText(u8(text(row, col)), juce::dontSendNotification);
+        return c;
+    }
+};
+
+Arrangement::Arrangement(Model& x) : m(x), roll(std::make_unique<Roll>(*this)), live(std::make_unique<Live>(*this)), list(std::make_unique<List>(*this)) {
     tab_names = m.prefs->getBoolValue("tabNames", true);
     follow_back = std::make_unique<Button>("Follow is off: back to the playhead", [this] { follow_on(true); });
-    addAndMakeVisible(toolbar), addAndMakeVisible(*roll), addAndMakeVisible(*live), addAndMakeVisible(bar_x), addAndMakeVisible(bar_y), addChildComponent(*follow_back), addChildComponent(inspector);
+    addAndMakeVisible(toolbar), addAndMakeVisible(*roll), addAndMakeVisible(*live), addAndMakeVisible(bar_x), addAndMakeVisible(bar_y), addChildComponent(*follow_back), addChildComponent(inspector), addChildComponent(*list);
     for (auto* b : {&bar_x, &bar_y}) b->addListener(&bars), b->setAutoHide(false);
     use_part();
 }
@@ -797,15 +884,7 @@ void Arrangement::change(Draft next, const std::string& what) {
 void Arrangement::back(int k) { sheet->back(k), draft = sheet->now(), edited(); }
 void Arrangement::forward(int k) { sheet->forward(k), draft = sheet->now(), edited(); }
 void Arrangement::edit_notes(const std::set<std::string>& ids, const std::string& what, const std::function<void(umds::Note&)>& how) {
-    auto next = *draft;
-    for (auto& p : next.notes) {
-        if (!ids.contains(p->note_id)) continue;
-        auto n = *p;
-        how(n);
-        if (n.pitch_midi != p->pitch_midi) n.cents_offset = 0, n.pitch_contour.reset(), n.instrument_meta.reset();  // measured for another pitch
-        n.source = "human_edit", n.confidence = 1, p = std::make_shared<umds::Note>(std::move(n));
-    }
-    change(std::move(next), what);
+    change(with_notes(*draft, ids, how), what);
 }
 void Arrangement::remove_selected() {
     if (locked() || sel_kind == none) return;
@@ -935,6 +1014,9 @@ void Arrangement::resized() {
     follow_back->setBounds(roll->getRight() - follow_back->wanted_width() - 14, roll->getBottom() - 40, follow_back->wanted_width(), 26);
     if (std::exchange(fresh, false) && draft && view_w() <= kHead) fresh = true;
     scroll_to(scroll_x, scroll_y, false);
+    const bool rows = listing && draft;
+    list->setVisible(rows), roll->setVisible(!rows), live->setVisible(!rows);
+    if (rows) list->setBounds(r), bar_x.setVisible(false), bar_y.setVisible(false), follow_back->setVisible(false), list->update();
 }
 void Arrangement::paint(juce::Graphics& g) {
     g.fillAll(colour(Token::panel));
@@ -1039,6 +1121,8 @@ std::vector<Command> Arrangement::commands() {
     std::vector<Command> c = {
         {follow ? "Stop following the playhead" : "Follow the playhead", "", [this] { follow_on(!follow); }},
         {"Discard changes", "", [this] { discard(); }, locked() || clip || !sheet->can_undo()},
+        {listing ? "Show the piano roll" : "Show the notes as a list", "", [this] { listing = !listing, make_toolbar(), toolbar.resized(), resized(); }},
+        {"Print the tab", "", [this] { print(); }, draft->notes.empty()},
     };
     auto& q = last_quantize();
     const auto sel = [this] { return picked_or_all(); };
@@ -1067,6 +1151,7 @@ bool Arrangement::can(juce::CommandID id) const {
         case cmd::paste: return !locked() && !note_board().notes.empty();
         case cmd::quantize: return !locked() && !draft->notes.empty();
         case cmd::legato: return !locked() && sel_kind == note && picked.size() > 1;
+        case cmd::export_song: return !draft->notes.empty() && !ask;
         default: return false;
     }
 }
@@ -1094,9 +1179,60 @@ void Arrangement::act(juce::CommandID id) {
         case cmd::paste: return paste_at_playhead();
         case cmd::quantize: return quantize_selected();
         case cmd::legato: return legato_selected();
+        case cmd::export_song: return export_dialog();
         case cmd::select_all: { std::vector<std::string> all; for (const auto& n : draft->notes) all.push_back(n->note_id); return choose(all); }
         default: return;
     }
+}
+std::vector<umds::Note> Arrangement::notes_now() const {
+    std::vector<umds::Note> v;
+    if (draft) for (const auto& n : draft->notes) v.push_back(*n);
+    return v;
+}
+int Arrangement::tab_format() const { return m.kind == "harmonica" ? ExportJob::harmonica_tab : m.kind == "guitar" ? ExportJob::guitar_tab : ExportJob::note_names; }
+void Arrangement::export_dialog() {
+    if (!draft || ask) return;
+    ask = std::make_unique<juce::AlertWindow>("Export", u8(part_label()), juce::MessageBoxIconType::NoIcon, this);
+    ask->addComboBox("format", {m.kind == "harmonica" || m.kind == "guitar" ? "Tab" : "Note names", "CSV", ".f0c", "MIDI", "MusicXML"}, "Format");
+    if (m.hide > 0) ask->addTextBlock("Tab and MusicXML leave out the hidden notes.");
+    ask->addButton("Export", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    ask->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    ask->enterModalState(true, juce::ModalCallbackFunction::create([self = SafePointer<Arrangement>(this)](int choice) {
+        if (!self) return;
+        const int i = self->ask->getComboBoxComponent("format")->getSelectedItemIndex();
+        self->ask.reset();
+        if (choice != 1 || !self->draft) return;
+        const auto f = ExportJob::Format(std::array{self->tab_format(), int(ExportJob::csv), int(ExportJob::f0c), int(ExportJob::midi), int(ExportJob::musicxml)}[std::size_t(std::clamp(i, 0, 4))]);
+        const auto ext = juce::String(ExportJob::extension(f));
+        const auto name = juce::File::createLegalFileName(u8(self->part_label()));
+        self->chooser = std::make_unique<juce::FileChooser>("Export as", juce::File::getSpecialLocation(juce::File::userMusicDirectory).getChildFile((name.isEmpty() ? "Part" : name) + ext), "*" + ext);
+        self->chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                                   [self, f, ext](const juce::FileChooser& c) {
+            const auto file = c.getResult().withFileExtension(ext);
+            if (!self || c.getResult() == juce::File()) return;
+            const auto notes = self->notes_now();
+            const double bpm = self->m.bpm() > 0 ? self->m.bpm() : 120;
+            bool ok = false;
+            if (f == ExportJob::midi) {
+                if (juce::FileOutputStream out(file); out.openedOk() && out.setPosition(0) && out.truncate().wasOk()) ok = notes_midi(notes, bpm).writeTo(out), out.flush(), ok = ok && out.getStatus().wasOk();
+            } else {
+                ScoreOptions o;
+                o.bpm = bpm, o.hide = self->m.hide, o.key = self->m.key.empty() ? "C" : self->m.key, o.title = self->part_label();
+                ok = file.replaceWithText(u8(notes_text(notes, f, o)), false, false, "\n");
+            }
+            self->m.toast(ok ? "Exported: " + file.getFullPathName().toStdString() : "Could not write " + file.getFullPathName().toStdString());
+        });
+    }), false);
+}
+void Arrangement::print() {
+    if (!draft) return;
+    ScoreOptions o;
+    o.bpm = m.bpm() > 0 ? m.bpm() : 120, o.hide = m.hide, o.key = m.key.empty() ? "C" : m.key, o.title = part_label();
+    const auto esc = [](const std::string& s) { return u8(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"); };
+    const auto f = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("f0craft-print.html");
+    const auto page = "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + esc(o.title) + "</title></head><body onload=\"print()\"><h1>" + esc(o.title)
+                      + "</h1><pre style=\"font-size:14pt\">" + esc(notes_text(notes_now(), ExportJob::Format(tab_format()), o)) + "</pre></body></html>";
+    if (!f.replaceWithText(page, false, false, "\n") || !juce::URL(f).launchInDefaultBrowser()) m.toast("Could not open the page to print");
 }
 void Arrangement::discard() { sheet = part_sheet(Draft{part->notes, part->chords, part->sections}), draft = sheet->now(), picked.clear(), sel_kind = none, sel_id.clear(), edited(); }
 
@@ -1143,6 +1279,10 @@ void Arrangement::make_toolbar() {
             else if (!m.drill && m.loop.to <= 0) t.make<Text>(std::string("Drag along the bar numbers") + (draft->sections.empty() ? "" : ", or click a section,") + " to loop it", Token::muted);
         }
         t.make<Space>();
+        std::vector<std::unique_ptr<Button>> view;
+        view.push_back(std::make_unique<Button>("Roll", [this] { listing = false, make_toolbar(), toolbar.resized(), resized(); })), view.back()->lit(!listing).tip("The notes on the piano roll");
+        view.push_back(std::make_unique<Button>("List", [this] { listing = true, make_toolbar(), toolbar.resized(), resized(); })), view.back()->lit(listing).tip("The notes one per row, to retype or delete");
+        t.add(group(std::move(view)));
         if (!still) {
             auto s = std::make_unique<Select>("Snap");
             std::vector<std::pair<std::string, std::string>> o;

@@ -151,7 +151,8 @@ std::string tab_of(const std::vector<const umds::Note*>& notes, const ScoreOptio
     }
     const bool harp = o.kind == ScoreOptions::harmonica_tab;
     std::ostringstream x;
-    x << (harp ? "Harmonica in " + o.key : std::string("Guitar, standard tuning (string:fret)")) << "\n";
+    const bool named = o.kind == ScoreOptions::names;
+    x << (harp ? "Harmonica in " + o.key : named ? std::string("Notes") : std::string("Guitar, standard tuning (string:fret)")) << "\n";
     for (int b = 0; b <= last; ++b) {
         x << "Bar " << b + 1 << ":";
         auto& v = bars[b];
@@ -160,7 +161,8 @@ std::string tab_of(const std::vector<const umds::Note*>& notes, const ScoreOptio
         for (const auto* n : v) {
             const double beat = n->start_sec * o.bpm / 60;
             std::string t;
-            if (harp) { if (const auto s = harp_tab(n->pitch_midi, o.key)) t = *s; }
+            if (named) t = note_name(n->pitch_midi);
+            else if (harp) { if (const auto s = harp_tab(n->pitch_midi, o.key)) t = *s; }
             else if (const auto s = guitar_spot(n->pitch_midi)) t = std::to_string(s->first) + ":" + std::to_string(s->second);
             if (t.empty()) t = "×" + note_name(n->pitch_midi), ++unplayable;
             x << (at >= 0 && beat - at < 0.0625 ? "+" : " ") << t;

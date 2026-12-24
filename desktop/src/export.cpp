@@ -1,6 +1,6 @@
 #include "export.hpp"
 
-#include "scores.hpp"
+#include "listedit.hpp"
 
 namespace f0craft::desk {
 
@@ -86,7 +86,6 @@ static std::string score_in(const te::Edit& e, const std::vector<te::AudioTrack*
     const auto& tempo = e.tempoSequence;
     const auto from = te::TimePosition::fromSeconds(job.from);
     ScoreOptions o;
-    o.kind = job.format == ExportJob::musicxml ? ScoreOptions::musicxml : job.format == ExportJob::guitar_tab ? ScoreOptions::guitar_tab : ScoreOptions::harmonica_tab;
     o.bpm = tempo.getBpmAt(from);
     o.numerator = tempo.getTimeSigAt(from).numerator, o.denominator = tempo.getTimeSigAt(from).denominator;
     o.hide = job.hide, o.key = job.key;
@@ -107,6 +106,13 @@ static std::string score_in(const te::Edit& e, const std::vector<te::AudioTrack*
                 notes.push_back(std::move(x));
             }
         }
+    return notes_text(notes, job.format, o);
+}
+
+std::string notes_text(const std::vector<umds::Note>& notes, ExportJob::Format f, ScoreOptions o) {
+    if (f == ExportJob::csv) return notes_csv(notes);
+    if (f == ExportJob::f0c) return notes_f0c(notes);
+    o.kind = f == ExportJob::musicxml ? ScoreOptions::musicxml : f == ExportJob::guitar_tab ? ScoreOptions::guitar_tab : f == ExportJob::note_names ? ScoreOptions::names : ScoreOptions::harmonica_tab;
     return score_of(notes, o).text;
 }
 

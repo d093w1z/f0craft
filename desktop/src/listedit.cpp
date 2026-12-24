@@ -2,6 +2,8 @@
 
 #include "music.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <sstream>
 
@@ -51,6 +53,78 @@ Retyped set_length(const umds::Note& n, double seconds) {
     auto x = n;
     x.duration_sec = seconds;
     return {true, {}, x};
+}
+
+std::string cell_of(int p, const std::string& kind, const std::string& key) {
+    if (kind == "harmonica") return harp_tab(p, key).value_or("× " + note_name(p));
+    if (kind == "guitar") {
+        const auto s = guitar_spot(p);
+        return s ? std::to_string(s->first) + ":" + std::to_string(s->second) : "× " + note_name(p);
+    }
+    return note_name(p);
+}
+
+Draft with_notes(const Draft& d, const std::set<std::string>& ids, const std::function<void(umds::Note&)>& how) {
+    auto next = d;
+    for (auto& p : next.notes) {
+        if (!ids.contains(p->note_id)) continue;
+        auto n = *p;
+        how(n);
+        if (n.pitch_midi != p->pitch_midi) n.cents_offset = 0, n.pitch_contour.reset(), n.instrument_meta.reset();  // measured for another pitch
+        n.source = "human_edit", n.confidence = 1, p = std::make_shared<umds::Note>(std::move(n));
+    }
+    return next;
+}
+
+namespace {
+const umds::Note* find(const Draft& d, const std::string& id) {
+    for (const auto& n : d.notes) if (n->note_id == id) return n.get();
+    return nullptr;
+}
+ListStep step(const Draft& d, const std::string& id, const Retyped& r, const char* what) {
+    if (!r.ok) return {false, r.why, {}, {}};
+    return {true, {}, what, with_notes(d, {id}, [&](umds::Note& x) { x = r.note; })};
+}
+}  // namespace
+
+ListStep list_retype(const Draft& d, const std::string& id, const std::string& kind, const std::string& key, const std::string& text) {
+    const auto* n = find(d, id);
+    if (!n) return {false, "That note is gone.", {}, {}};
+    const auto r = retype(*n, kind, key, text);
+    if (r.ok && r.note.pitch_midi == n->pitch_midi) return {};
+    return step(d, id, r, "Retype a note");
+}
+
+ListStep list_length(const Draft& d, const std::string& id, double seconds) {
+    const auto* n = find(d, id);
+    if (!n) return {false, "That note is gone.", {}, {}};
+    return step(d, id, set_length(*n, seconds), "Change a length");
+}
+
+ListStep list_remove(const Draft& d, const std::string& id) {
+    if (!find(d, id)) return {false, "That note is gone.", {}, {}};
+    auto next = d;
+    std::erase_if(next.notes, [&](const auto& n) { return n->note_id == id; });
+    return {true, {}, "Delete a note", std::move(next)};
+}
+
+juce::MidiFile notes_midi(const std::vector<umds::Note>& notes, double bpm, int numerator, int denominator) {
+    const double tpq = 960;
+    const auto ticks = [&](double sec) { return std::max(0.0, std::round(sec * bpm / 60 * tpq)); };
+    juce::MidiFile mf;
+    mf.setTicksPerQuarterNote(int(tpq));
+    juce::MidiMessageSequence head, seq;
+    head.addEvent(juce::MidiMessage::timeSignatureMetaEvent(numerator, denominator), 0);
+    head.addEvent(juce::MidiMessage::tempoMetaEvent(juce::roundToInt(60e6 / bpm)), 0);
+    mf.addTrack(head);
+    for (const auto& n : notes) {
+        seq.addEvent(juce::MidiMessage::noteOn(1, n.pitch_midi, juce::uint8(std::clamp(n.velocity.value_or(90), 1, 127))), ticks(n.start_sec));
+        seq.addEvent(juce::MidiMessage::noteOff(1, n.pitch_midi), ticks(n.start_sec + n.duration_sec));
+    }
+    seq.sort();
+    seq.updateMatchedPairs();
+    mf.addTrack(seq);
+    return mf;
 }
 
 std::string notes_csv(const std::vector<umds::Note>& notes) {

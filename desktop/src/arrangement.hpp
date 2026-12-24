@@ -29,6 +29,8 @@ public:
     // The roll on a MIDI clip of the open project instead of the library's part; null: back to the part.
     void use_clip(te::MidiClip* c);
     std::function<void()> on_close;  // back to the tracks
+    void export_dialog();  // the part's notes as tab, note names, CSV, .f0c, MIDI or MusicXML
+    void print();          // the tab in the browser, to print from there
 
     double paint_ms = 0, worst_ms = 0;  // of the roll, for --check
     int paints = 0;
@@ -38,8 +40,10 @@ private:
     enum Kind { none, note, chord, section };
     struct Roll;
     struct Live;
+    struct List;
     friend struct Roll;
     friend struct Live;
+    friend struct List;
 
     // --- the draft and its history ---
     void use_part();
@@ -89,6 +93,8 @@ private:
     void discard();
     const std::vector<umds::Beat>& lane_beats() const;
     std::string part_label() const;
+    std::vector<umds::Note> notes_now() const;
+    int tab_format() const;  // ExportJob::Format of the instrument's tab, or of note names
 
     static constexpr int kHead = 156, kKeys = 34, kRuler = 26, kWave = 60, kSections = 26, kChords = 30, kInspector = 260;
 
@@ -123,6 +129,10 @@ private:
     Text* shown_count = nullptr;
     std::unique_ptr<Roll> roll;
     std::unique_ptr<Live> live;
+    std::unique_ptr<List> list;
+    bool listing = false;  // the list in place of the roll
+    std::unique_ptr<juce::AlertWindow> ask;
+    std::unique_ptr<juce::FileChooser> chooser;
     juce::ScrollBar bar_x{false}, bar_y{true};
     std::unique_ptr<Button> follow_back;
     Column inspector_column{12, juce::BorderSize<int>(14)};
