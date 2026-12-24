@@ -223,7 +223,7 @@ struct Transport : juce::Component {
         const bool drilled = m.drill.has_value(), recorded = m.song() && !m.song()->audio_path.empty(), still = m.loop.to > 0;
         hint = m.playing ? "" : m.blocked();
         std::string now;
-        for (const bool b : {m.playing, drilled, recorded, still, m.loop.from > 0, m.repeat, m.click, m.count_in, m.click_bpm > 0, m.own_pace, m.can_jump(), m.kind == "chords", m.bpm() > 0}) now += b ? '1' : '0';
+        for (const bool b : {m.playing, drilled, recorded, still, m.loop.from > 0, m.repeat, m.click, m.count_in, m.click_bpm > 0, m.own_pace, m.can_jump(), m.kind == "chords", m.bpm() > 0, m.recording(), m.any_armed(), m.own()}) now += b ? '1' : '0';
         now += hint;
         use_beats();
         if (now != made) {  // a number being dragged stays as it is
@@ -233,6 +233,12 @@ struct Transport : juce::Component {
                 auto& play = buttons.make<PlayButton>();
                 play.stop = m.playing, play.id = "Play", play.setEnabled(m.playing || hint.empty()), play.onClick = [this] { m.toggle(); };
                 play.setTitle(m.playing ? "Stop" : drilled ? "Play the drill" : "Play"), play.setTooltip(u8(m.playing ? with_keys("Stop", cmd::play) : hint.empty() ? with_keys("Play", cmd::play) : hint));
+                if (m.own()) {
+                    auto& rec = buttons.make<Button>("Record", [this] { m.record(); });
+                    rec.large = true, rec.lit(m.recording()).enabled(m.recording() || !m.playing).tip(with_keys(m.recording() ? "Stop recording" : "Record on the armed tracks", cmd::record));
+                    if (m.recording()) rec.ink = Token::record;
+                    if (m.any_armed() && !m.recording()) buttons.make<Text>("armed", Token::record);
+                }
                 clicks = nullptr;
                 if (m.can_jump()) {
                     const std::string no = "A loop plays from its start: clear the loop first";

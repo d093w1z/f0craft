@@ -195,6 +195,18 @@ int main() {
         until([&] { return m.own() && m.project() && m.project()->folder() == mine; }, "the project again");
         assert(m.project()->tracks().size() == tracks + 1 && m.recent().size() == 1 && asked == 1);
 
+        {  // what the record button shows
+            assert(!m.any_armed() && !m.recording());
+            auto* t = m.project()->tracks().getFirst();
+            project()->set_arm(*t, true);
+            assert(m.any_armed());
+            m.record();
+            assert(m.recording());
+            m.record();
+            assert(!m.recording());
+            project()->set_arm(*t, false);
+            assert(!m.any_armed());
+        }
         m.open_song("s1");
         until([&] { return m.doc && !m.own() && m.project(); }, "the song again");
         m.project_from_song("s1");

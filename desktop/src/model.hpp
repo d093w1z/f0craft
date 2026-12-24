@@ -153,6 +153,7 @@ public:
     // the count-in is on. Again, or Stop, keeps it.
     void record();
     bool recording() const { return recorder_ != nullptr; }
+    bool any_armed() const;  // a track of the project is armed for recording
     void jump(int direction);
     bool can_jump() const { return song() && !drill; }
     double bpm() const { return drill ? number(*drill, "tempo_bpm") : song() ? song()->bpm : 0; }

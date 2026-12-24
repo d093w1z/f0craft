@@ -796,6 +796,12 @@ static bool keyed(te::AudioTrack& t) {
     return false;
 }
 
+bool Model::any_armed() const {
+    if (!own_ || !project_) return false;
+    for (auto* t : project_->tracks()) if (armed(*t)) return true;
+    return false;
+}
+
 void Model::record() {
     if (recorder_) return stop();
     if (!own_ || !project_ || playing) return;
