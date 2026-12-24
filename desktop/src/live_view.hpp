@@ -44,6 +44,7 @@ class SetupView : public juce::Viewport {
 public:
     explicit SetupView(Model& m);
     std::function<void()> on_theme;
+    std::function<void(bool recording)> on_start;  // the Welcome block's last step: the Studio, and a new recording if asked
     void frame();
     void resized() override;
     void refill();

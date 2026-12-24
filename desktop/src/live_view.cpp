@@ -320,23 +320,48 @@ void SetupView::refill() {
     const auto hint = [](Column& c, const std::string& s) { c.make<Text>(s, Token::muted); };
     all.refill([&] {
         const auto t = m.now;
+        const auto label = [&](const std::string& port) {  // the device, and the channel where it has several
+            const auto dev = port_label(port);
+            const auto at = std::find_if(t->inputs.begin(), t->inputs.end(), [&](const auto& d) { return d.name == dev; });
+            auto ch = juce::String(port.size() > dev.size() ? port.substr(dev.size() + 1) : "").replace("capture_", "");
+            if ((at == t->inputs.end() ? 2 : at->ports.size()) < 2) return dev;
+            ch = ch == "FL" ? "left" : ch == "FR" ? "right" : ch == "MONO" ? "mono" : ch.startsWith("AUX") ? "channel " + juce::String(ch.substring(3).getIntValue() + 1) : ch;
+            return dev + ", " + ch.toStdString();
+        };
+        const auto mic_select = [&] {  // the same list and setting in Welcome and in Audio and MIDI
+            auto in = std::make_unique<Select>("Microphone");
+            std::vector<std::pair<std::string, std::string>> o = {{"", "Automatic" + (t->mic && t->input_choice.empty() ? ": " + label(t->mic_port) : "")}};
+            bool there = t->input_choice.empty();
+            for (const auto& d : t->inputs) for (const auto& p : d.ports) o.emplace_back(p, label(p)), there |= p == t->input_choice;
+            if (!there) o.emplace_back(t->input_choice, label(t->input_choice) + " (unplugged)");
+            in->options(o, t->input_choice), in->setEnabled(!m.playing && t->calibration.state != "running"), in->on_choose = [this, out = t->output_choice](const std::string& v) { m.choose_audio(v, out); };
+            return in;
+        };
+        const auto output_select = [&] {
+            auto out = std::make_unique<Select>("Output");
+            std::vector<std::pair<std::string, std::string>> o = {{"", "Automatic" + (t->outputs && t->output_choice.empty() ? ": " + port_label(t->output_port) : "")}};
+            bool there = t->output_choice.empty();
+            for (const auto& d : t->outputs_found) o.emplace_back(d.name, d.name), there |= d.name == t->output_choice;
+            if (!there) o.emplace_back(t->output_choice, t->output_choice + " (unplugged)");
+            out->options(o, t->output_choice), out->setEnabled(!m.playing), out->on_choose = [this, in = t->input_choice](const std::string& v) { m.choose_audio(in, v); };
+            return out;
+        };
         if (m.first_start()) {
             auto& c = column("Welcome");
-            hint(c, "Four steps, once. You can come back to them here at any time.");
-            auto kind = std::make_unique<Select>("Instrument");
-            std::vector<std::pair<std::string, std::string>> ko;
-            for (const auto& p : kProfiles) ko.emplace_back(p.kind, p.label);
-            kind->options(ko, m.kind), kind->on_choose = [this](const std::string& v) { m.set_instrument(v, m.key); };
-            named(c, "1. Instrument", std::move(kind));
-            hint(c, "2. Microphone and output are under Audio and MIDI. Play or sing: the level moves.");
-            const int lit = t && t->input ? int(std::clamp(t->input->rms_db + 60, 0., 60.) / 6) : 0;
-            named(c, "Level", says({{std::string(size_t(lit), '|') + std::string(size_t(10 - lit), '.')}}));
-            hint(c, "3. Measure the delay with Calibrate under Latency. You can skip this and do it later.");
-            hint(c, "4. Pick where to start.");
-            auto& r = c.make<Row>(10, true);
-            r.make<Button>("Try the demo song", [this] { m.finish_welcome(), m.import_demo(); }, Button::primary);
-            r.make<Button>("New project", [this] { m.finish_welcome(), m.new_project(); });
-            r.make<Button>("Skip", [this] { m.finish_welcome(); });
+            const auto step = [&](bool done, const std::string& what) { c.make<Text>((done ? "Done: " : "To do: ") + what, done ? Token::muted : Token::text); };
+            const bool ready = t && t->calibration.state == "done";
+            step(bool(t && t->mic), "Choose your microphone.");
+            if (t) named(c, "Microphone", mic_select());
+            step(bool(t && t->outputs), "Choose where you hear sound.");
+            if (t) named(c, "Output", output_select());
+            step(ready, "Measure the delay: hold the mic near the speaker, then press Calibrate.");
+            c.make<Button>(t && t->calibration.state == "running" ? "Calibrating…" : "Calibrate", [this] { m.calibrate(); }, Button::primary).enabled(t && t->calibration.state != "running" && !m.playing);
+            if (ready) {
+                auto& r = c.make<Row>(10, true);
+                r.make<Button>("Open a song", [this] { m.finish_welcome(), on_start ? on_start(false) : void(); }, Button::primary);
+                r.make<Button>("New recording", [this] { m.finish_welcome(), on_start ? on_start(true) : void(); });
+            } else
+                c.make<Button>("Skip", [this] { m.finish_welcome(); });
         }
         {
             auto& c = column("Latency");
@@ -356,28 +381,9 @@ void SetupView::refill() {
             auto& c = column("Audio and MIDI");
             named(c, "Engine", says({t ? Run{"running"} : Run{m.trouble(), Token::error}}));
             if (t) {
-                const auto label = [&](const std::string& port) {  // the device, and the channel where it has several
-                    const auto dev = port_label(port);
-                    const auto at = std::find_if(t->inputs.begin(), t->inputs.end(), [&](const auto& d) { return d.name == dev; });
-                    auto ch = juce::String(port.size() > dev.size() ? port.substr(dev.size() + 1) : "").replace("capture_", "");
-                    if ((at == t->inputs.end() ? 2 : at->ports.size()) < 2) return dev;
-                    ch = ch == "FL" ? "left" : ch == "FR" ? "right" : ch == "MONO" ? "mono" : ch.startsWith("AUX") ? "channel " + juce::String(ch.substring(3).getIntValue() + 1) : ch;
-                    return dev + ", " + ch.toStdString();
-                };
-                auto in = std::make_unique<Select>("Microphone");
-                std::vector<std::pair<std::string, std::string>> o = {{"", "Automatic" + (t->mic && t->input_choice.empty() ? ": " + label(t->mic_port) : "")}};
-                bool there = t->input_choice.empty();
-                for (const auto& d : t->inputs) for (const auto& p : d.ports) o.emplace_back(p, label(p)), there |= p == t->input_choice;
-                if (!there) o.emplace_back(t->input_choice, label(t->input_choice) + " (unplugged)");
-                in->options(o, t->input_choice), in->setEnabled(!m.playing && t->calibration.state != "running"), in->on_choose = [this, out = t->output_choice](const std::string& v) { m.choose_audio(v, out); };
-                named(c, "Microphone", std::move(in));
+                named(c, "Microphone", mic_select());
                 if (!t->mic) named(c, "", says({{"not connected", Token::error}}));
-                auto out = std::make_unique<Select>("Output");
-                o = {{"", "Automatic" + (t->outputs && t->output_choice.empty() ? ": " + port_label(t->output_port) : "")}}, there = t->output_choice.empty();
-                for (const auto& d : t->outputs_found) o.emplace_back(d.name, d.name), there |= d.name == t->output_choice;
-                if (!there) o.emplace_back(t->output_choice, t->output_choice + " (unplugged)");
-                out->options(o, t->output_choice), out->setEnabled(!m.playing), out->on_choose = [this, in = t->input_choice](const std::string& v) { m.choose_audio(in, v); };
-                named(c, "Output", std::move(out));
+                named(c, "Output", output_select());
                 if (!t->outputs) named(c, "", says({{"not connected", Token::error}}));
                 named(c, "Buffer", says({{std::to_string(t->buffer) + " samples, " + fixed(t->buffer / t->sample_rate * 1000, 1) + " ms"}}));
                 named(c, "Output guard", says({t->muted ? Run{"muted: the mix went invalid", Token::error} : t->limited ? Run{"held " + std::to_string(t->limited) + " loud moments under full scale"} : Run{"nothing to catch so far"}}));

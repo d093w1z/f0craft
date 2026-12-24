@@ -192,6 +192,7 @@ struct Main : juce::Component, juce::KeyListener {
             }), true);
         };
         studio_view.on_edit = [this](StudioView::Editing e) { open(std::make_unique<EditDialog>(m, std::move(e))); };
+        setup_view.on_start = [this](bool recording) { show(studio), recording ? m.new_recording() : void(); };
         setup_view.on_theme = [this] { look.recolour(), sendLookAndFeelChange(), m.changed(Model::kAll), setup_view.refill(), repaint(); };
 
         if (args.has("--check")) checking = true, check = juce::File::getCurrentWorkingDirectory().getChildFile(args.after("--check"));

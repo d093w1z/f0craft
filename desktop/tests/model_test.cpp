@@ -76,6 +76,12 @@ int main() {
     {
         Model m({.silent = true, .library = home + "/library.sqlite", .song = "s1"});
         assert(m.first_start());
+        // In the Welcome block the choice is the one Setup makes: the same call, the same saved setting.
+        m.choose_audio("Mic:capture_1", "Speakers");
+        assert(m.prefs->getValue("audioInput") == "Mic:capture_1" && m.prefs->getValue("audioOutput") == "Speakers");
+        assert(m.first_start());  // choosing does not end the Welcome block
+        m.choose_audio("", "");
+        assert(m.prefs->getValue("audioInput").isEmpty() && m.prefs->getValue("audioOutput").isEmpty());
         m.finish_welcome();
         assert(!m.first_start());
         const auto until = [&](auto done, const char* what) {
