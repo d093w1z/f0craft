@@ -3,6 +3,7 @@
 #include "listedit.hpp"
 #include "music.hpp"
 #include "scores.hpp"
+#include "portable.hpp"
 
 #include <array>
 #include <cassert>
@@ -55,14 +56,12 @@ int main() {
     ScoreOptions o;
     const auto x = score_of(notes, o);
     const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/f0craft-tablist-test";
-    assert(std::system(("mkdir -p " + dir).c_str()) == 0);
+    std::filesystem::create_directories(dir);
     std::ofstream(dir + "/a.musicxml") << x.text;
-    const std::string py = std::string("cd ") + F0CRAFT_ROOT + " && PYTHONPATH=. .venv/bin/python -c \""
-        "import sys\n"
+    assert(python_in(F0CRAFT_ROOT, "import sys\n"
         "from core.musicxml_file import document_from_musicxml\n"
         "d = document_from_musicxml(sys.argv[1])\n"
-        "[print(n.pitch_midi, n.start_sec, n.duration_sec) for t in d.tracks for n in t.notes]\" " + dir + "/a.musicxml > " + dir + "/out.txt";
-    assert(std::system(py.c_str()) == 0);
+        "[print(n.pitch_midi, n.start_sec, n.duration_sec) for t in d.tracks for n in t.notes]", {dir + "/a.musicxml"}, dir + "/out.txt") == 0);
     std::ifstream in(dir + "/out.txt");
     std::size_t k = 0;
     for (double p, a, b; in >> p >> a >> b; ++k)

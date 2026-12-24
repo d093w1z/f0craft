@@ -137,9 +137,10 @@ int main() {
 
     // A take an octave low, scored through the API with the part moved down with it.
     const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/f0craft-fit-panel-test";
-    assert(std::system(("rm -rf " + dir + " && mkdir -p " + dir).c_str()) == 0);
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
     std::ofstream(dir + "/fit.py") << kScript;
-    assert(std::system((std::string("cd ") + FIT_ROOT + " && PYTHONPATH=. .venv/bin/python " + dir + "/fit.py " + dir).c_str()) == 0);
+    assert(python_in(FIT_ROOT, dir + "/fit.py", {dir}) == 0);
     std::ifstream in(dir + "/out.json");
     const auto all = json::parse(in);
     const auto& w = all["written"]["summary"];

@@ -1,6 +1,7 @@
 // Practising: one take, stored by the API against a song, is scored here the same against the song and against
 // a project made from it (notes hidden, one corrected that stays, one missed, one wrong, one extra, begun later).
 #include "practice.hpp"
+#include "portable.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -66,9 +67,10 @@ int main() {
     te::Engine engine(std::make_unique<te::PropertyStorage>("f0craft-practise-test"), nullptr, std::make_unique<Behaviour>());
 
     const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/f0craft-practise-test";
-    assert(std::system(("rm -rf " + dir + " && mkdir -p " + dir).c_str()) == 0);
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
     std::ofstream(dir + "/practise.py") << kScript;
-    assert(std::system((std::string("cd ") + F0CRAFT_ROOT + " && PYTHONPATH=. .venv/bin/python " + dir + "/practise.py " + dir).c_str()) == 0);
+    assert(python_in(F0CRAFT_ROOT, dir + "/practise.py", {dir}) == 0);
     std::ifstream in(dir + "/out.json");
     const auto all = json::parse(in);
     const auto& body = all["body"];

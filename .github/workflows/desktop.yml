@@ -65,6 +65,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with: {name: F0Craft-windows, path: F0Craft-setup.exe, retention-days: 14}
+      # Some tests run the Python part: the project's own environment.
+      - run: |
+          irm https://astral.sh/uv/install.ps1 | iex
+          Add-Content $env:GITHUB_PATH "$HOME\.local\bin"
+          $env:PATH += ";$HOME\.local\bin"
+          uv sync --frozen
       # The same tests as on Linux. A failure is told in a public note: the tests that failed, then what they said.
       - run: |
           cmake --build build-desktop -- -k 0 *> tests-build.log

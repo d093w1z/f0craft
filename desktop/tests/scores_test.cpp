@@ -2,6 +2,7 @@
 // triplets, a tie over a bar line, a chord, a long note under a melody); the notes below the hidden limit are
 // left out and counted; a tab marks what the instrument cannot play.
 #include "scores.hpp"
+#include "portable.hpp"
 
 #include <algorithm>
 #include <array>
@@ -36,14 +37,12 @@ int main() {
     assert(s.left_out == 1);
 
     const std::string dir = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/f0craft-scores-test";
-    assert(std::system(("mkdir -p " + dir).c_str()) == 0);
+    std::filesystem::create_directories(dir);
     std::ofstream(dir + "/a.musicxml") << s.text;
-    const std::string py = std::string("cd ") + F0CRAFT_ROOT + " && PYTHONPATH=. .venv/bin/python -c \""
-        "import sys\n"
+    assert(python_in(F0CRAFT_ROOT, "import sys\n"
         "from core.musicxml_file import document_from_musicxml\n"
         "d = document_from_musicxml(sys.argv[1])\n"
-        "[print(n.pitch_midi, n.start_sec, n.duration_sec) for t in d.tracks for n in t.notes]\" " + dir + "/a.musicxml > " + dir + "/out.txt";
-    assert(std::system(py.c_str()) == 0);
+        "[print(n.pitch_midi, n.start_sec, n.duration_sec) for t in d.tracks for n in t.notes]", {dir + "/a.musicxml"}, dir + "/out.txt") == 0);
 
     std::vector<std::array<double, 3>> got, want;
     std::ifstream in(dir + "/out.txt");
