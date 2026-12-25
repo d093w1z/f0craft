@@ -81,7 +81,7 @@ jobs:
       # Some tests run the Python part: the project's own environment.
       - run: |
           pip install uv *> uv.log
-          if (-not $LASTEXITCODE) { uv sync --frozen --no-install-package essentia *>> uv.log }  # essentia has no Windows build
+          if (-not $LASTEXITCODE) { uv sync --frozen --no-install-package essentia --no-install-package vamp *>> uv.log }  # no Windows build of either
           if ($LASTEXITCODE) {
             $text = ((Get-Content uv.log -Tail 25) -join "`n")
             if ($text.Length -gt 3500) { $text = $text.Substring($text.Length - 3500) }
