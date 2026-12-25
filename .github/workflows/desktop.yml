@@ -80,10 +80,16 @@ jobs:
         with: {name: F0Craft-windows, path: F0Craft-setup.exe, retention-days: 14}
       # Some tests run the Python part: the project's own environment.
       - run: |
-          irm https://astral.sh/uv/install.ps1 | iex
-          Add-Content $env:GITHUB_PATH "$HOME\.local\bin"
-          $env:PATH += ";$HOME\.local\bin"
-          uv sync --frozen
+          pip install uv *> uv.log
+          if (-not $LASTEXITCODE) { uv sync --frozen *>> uv.log }
+          if ($LASTEXITCODE) {
+            $text = ((Get-Content uv.log -Tail 25) -join "`n")
+            if ($text.Length -gt 3500) { $text = $text.Substring($text.Length - 3500) }
+            $text = $text -replace '%', '%25' -replace "`r", '' -replace "`n", '%0A'
+            Write-Host "::error title=Windows uv failed::$text"
+            exit 1
+          }
+          Add-Content $env:GITHUB_PATH "$PWD\.venv\Scripts"
       # The same tests as on Linux. A failure is told in a public note: the tests that failed, then what they said.
       - run: |
           cmake --build build-desktop -- -k 0 *> tests-build.log
